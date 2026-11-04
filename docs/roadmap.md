@@ -136,6 +136,16 @@ Needs Stripe (test-mode keys to start).
 
 In production, nodes would share a private network with the control plane (no tunnel), images would go through a registry with layer dedupe instead of `docker save`/`load`, and a node agent would report capacity and health.
 
+## Realtime updates ✓
+
+Design: [system design §4.11](../../neocloud-paas-system-design.md). One WebSocket per client (`GET /v1/stream`) multiplexes topics: `deployment:<id>`, `deploy-logs:<id>`, `service:<id>`, `service-logs:<id>`, `environment:<id>`, `run:<id>`, `run-logs:<id>`.
+
+- **State** comes from Postgres: a trigger on deployments, services, job runs and backups notifies `neo_changes` on every status or error change, whatever code made it; each API instance listens and fans the new state out.
+- **Logs** come from NATS: the process writing a build/deploy or run log publishes each chunk with its byte offset, and the log collector publishes containers' output. A subscriber joining mid-deploy gets the file from its offset and then live chunks, with no gaps or duplicates (checked byte for byte against the file, for early and late joiners).
+- **Security**: topics are authorized at subscribe with the same workspace visibility as reads (another workspace's IDs aren't found); the handshake needs a session or token, and refuses other sites' origins.
+- **Dashboard**: deployment, run, service and environment pages update in place (logs appended, badges changed) and reload once when something finishes; without WebSockets they reload every few seconds as before.
+- **CLI**: `neo deploy`, `neo redeploy`, `neo db restart` and point-in-time restores follow the stream, falling back to polling.
+
 ## Phase 5d: Firecracker (next)
 
 Apps run as Firecracker microVMs instead of containers: OCI images converted to root filesystems, a small init, tap networking, and a node agent starting and stopping them. Firecracker needs Linux with KVM: bare-metal servers in production; locally, this Mac's VM (nested virtualization needs an M3 or later, so not the M2 Pro mini).

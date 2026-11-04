@@ -41,6 +41,7 @@ type server struct {
 	github          *githubApp    // nil unless the GitHub App is configured
 	oauthStates     sync.Map      // nonce → oauthState, for GitHub sign-in and connection flows
 	recoveries      sync.Map      // service ID → recovery: databases being restored to a point in time
+	hub             *streamHub    // WebSocket subscribers (realtime.go)
 	dashboardURL    string        // where invitation links point
 	sourceRetention time.Duration // source archives older than this are deleted
 }
@@ -84,6 +85,7 @@ func main() {
 		railpack:     env("RAILPACK_BIN", ".tools/bin/railpack"),
 		logins:       &loginLimiter{fails: map[string][]time.Time{}},
 		mail:         newMailer(),
+		hub:          &streamHub{topics: map[string]map[*streamClient]bool{}},
 		dashboardURL: env("DASHBOARD_URL", "http://localhost:8080"),
 	}
 	if s.keys, err = loadKeyring(db, s.dataDir); err != nil {
@@ -144,6 +146,7 @@ func main() {
 	go s.runReaper()
 	go s.runBuildCleanup()
 	go s.runPITRBackups()
+	go s.listenChanges()
 	go s.rebindPorts()
 
 	rt := &router{mux: http.NewServeMux(), s: s}
@@ -251,6 +254,8 @@ func main() {
 	rt.HandleFunc("POST /v1/auth/github/device/poll", s.handlePollDevice)
 	rt.HandleFunc("POST /webhooks/github", s.handleGitHubWebhook)
 	rt.HandleFunc("GET /v1/nodes", s.handleNodes)
+	rt.HandleFunc("GET /v1/stream", s.handleStream)
+	rt.HandleFunc("GET /assets/live.js", handleLiveJS)
 	rt.HandleFunc("GET /v1/audit", s.handleAudit)
 	rt.HandleFunc("GET /v1/usage", s.handleUsage)
 

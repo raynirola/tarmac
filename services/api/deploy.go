@@ -141,7 +141,7 @@ func (s *server) runDeployment(ctx context.Context, d Deployment, serviceID stri
 		return
 	}
 	defer f.Close()
-	log := deployLog{f}
+	log := deployLog{s.liveLog(f, deployLogSubject(d.ID))} // streamed to subscribers as it's written
 	if plan.Reason != "" {
 		log.step("%s", plan.Reason)
 	}

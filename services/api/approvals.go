@@ -43,7 +43,7 @@ func (s *server) appendLog(id, line string) error {
 	if err != nil {
 		return err
 	}
-	_, err = f.WriteString(line)
+	_, err = s.liveLog(f, deployLogSubject(id)).Write([]byte(line))
 	return errors.Join(err, f.Close())
 }
 

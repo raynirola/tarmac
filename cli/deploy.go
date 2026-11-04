@@ -75,10 +75,15 @@ func deploy(args []string) error {
 	return follow(d)
 }
 
-// follow streams a deployment's log until it's live or done for.
+// follow streams a deployment's log until it's live or done for: over the platform's
+// WebSocket stream, or by polling if that can't connect.
 func follow(d deployment) error {
 	fmt.Printf("Deployment %s (%s): %s/deployments/%s\n\n", d.ID, d.Service, apiURL, d.ID)
-	offset := "0"
+	var printed int64
+	if settled, err := followStream(d, &printed); err == nil {
+		return report(settled)
+	}
+	offset := fmt.Sprint(printed)
 	for {
 		resp, err := http.Get(fmt.Sprintf("%s/v1/deployments/%s/logs?offset=%s", apiURL, d.ID, offset))
 		if err != nil {
@@ -90,33 +95,41 @@ func follow(d deployment) error {
 		io.Copy(os.Stdout, resp.Body)
 		resp.Body.Close()
 		offset = resp.Header.Get("X-Next-Offset")
-
-		switch resp.Header.Get("X-Deployment-Status") {
-		case "live":
-			switch {
-			case d.URL != "" && d.ServiceType == "app":
-				fmt.Printf("\n✓ %s is live at %s\n", d.Service, d.URL)
-			case d.ServiceType == "cron":
-				fmt.Printf("\n✓ %s is deployed and runs on its schedule (`neo run -s %s` to run it now)\n", d.Service, d.Service)
-			default:
-				fmt.Printf("\n✓ %s is running\n", d.Service)
-			}
-			return nil
-		case "superseded":
-			fmt.Printf("\n✓ deployed, and already replaced by a newer deployment\n")
-			return nil
-		case "failed":
-			return fmt.Errorf("deployment failed; full log at %s/deployments/%s", apiURL, d.ID)
-		case "cancelled":
-			return fmt.Errorf("deployment %s was cancelled", d.ID)
-		case "rejected":
-			return fmt.Errorf("deployment %s was rejected", d.ID)
-		case "awaiting_approval":
-			fmt.Printf("\n⏸ %s/%s is protected; %s waits for approval: neo approve %s (or the dashboard)\n", d.Project, d.Environment, d.ID, d.ID)
-			return nil
+		if status := resp.Header.Get("X-Deployment-Status"); !inProgress(status) {
+			d.Status = status
+			return report(d)
 		}
 		time.Sleep(700 * time.Millisecond)
 	}
+}
+
+// report says how a settled deployment ended.
+func report(d deployment) error {
+	switch d.Status {
+	case "live":
+		switch {
+		case d.URL != "" && d.ServiceType == "app":
+			fmt.Printf("\n✓ %s is live at %s\n", d.Service, d.URL)
+		case d.ServiceType == "cron":
+			fmt.Printf("\n✓ %s is deployed and runs on its schedule (`neo run -s %s` to run it now)\n", d.Service, d.Service)
+		default:
+			fmt.Printf("\n✓ %s is running\n", d.Service)
+		}
+		return nil
+	case "superseded":
+		fmt.Printf("\n✓ deployed, and already replaced by a newer deployment\n")
+		return nil
+	case "failed":
+		return fmt.Errorf("deployment failed; full log at %s/deployments/%s", apiURL, d.ID)
+	case "cancelled":
+		return fmt.Errorf("deployment %s was cancelled", d.ID)
+	case "rejected":
+		return fmt.Errorf("deployment %s was rejected", d.ID)
+	case "awaiting_approval":
+		fmt.Printf("\n⏸ %s/%s is protected; %s waits for approval: neo approve %s (or the dashboard)\n", d.Project, d.Environment, d.ID, d.ID)
+		return nil
+	}
+	return fmt.Errorf("deployment %s is %s", d.ID, d.Status)
 }
 
 // followAll follows the redeploys a config change triggered, one after another.

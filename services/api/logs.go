@@ -144,6 +144,9 @@ func (c *logCollector) read(meta logLine, stream string, r io.Reader, since time
 		}
 		l := meta
 		l.TS, l.Stream, l.Line = t.UTC(), stream, text
+		if c.s.nc != nil { // live tail for stream subscribers (realtime.go)
+			c.s.nc.Publish(serviceLogSubject(meta.Service), []byte(text+"\n"))
+		}
 		select {
 		case c.lines <- l:
 		default: // falling behind: drop rather than block the container's output

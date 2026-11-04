@@ -424,7 +424,16 @@ func restorePointInTime(t target, when, name, toEnv string) error {
 	}
 	fmt.Printf("Restoring %s as it was at %s into a new database, %s/%s.\nFetching a base backup and replaying the log", t.Service, when, env, svc.Name)
 	dst := target{t.Project, env, svc.Name}
-	for {
+	if status, errMsg, err := waitService(dst); err == nil {
+		if status == "failed" {
+			fmt.Println()
+			return fmt.Errorf("restoring failed: %s", errMsg)
+		}
+		fmt.Printf("\n✓ %s is ready, with %s's data as of %s. %s keeps running unchanged.\n", svc.Name, t.Service, when, t.Service)
+		fmt.Printf("  Point a service at it: neo db unlink %s --from <service> && neo db link %s --to <service>\n", t.Service, svc.Name)
+		return nil
+	}
+	for { // the stream isn't available: poll
 		time.Sleep(2 * time.Second)
 		if err := getJSON(dst.servicePath(), &svc); err != nil {
 			return err

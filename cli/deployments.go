@@ -273,7 +273,15 @@ func restartService(t target) error {
 		return err
 	}
 	fmt.Printf("Restarting %s", t)
-	for {
+	if status, errMsg, err := waitService(t); err == nil {
+		if status == "failed" {
+			fmt.Println()
+			return fmt.Errorf("%s didn't start: %s", t.Service, errMsg)
+		}
+		fmt.Printf("\n✓ %s is %s\n", t.Service, status)
+		return nil
+	}
+	for { // the stream isn't available: poll
 		time.Sleep(2 * time.Second)
 		var svc service
 		if err := getJSON(t.servicePath(), &svc); err != nil {

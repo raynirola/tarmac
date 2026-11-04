@@ -186,7 +186,7 @@ func (s *server) executeRun(run Run, svc Service, d Deployment) {
 	f, err := os.OpenFile(s.runLogPath(run.ID), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err == nil {
 		defer f.Close()
-		err = s.runJob(ctx, run, svc, d, deployLog{f})
+		err = s.runJob(ctx, run, svc, d, deployLog{s.liveLog(f, runLogSubject(run.ID))})
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			code := exit.ExitCode()
@@ -203,7 +203,7 @@ func (s *server) executeRun(run Run, svc Service, d Deployment) {
 		}
 	}
 	if f != nil {
-		deployLog{f}.step("run %s: %s", status, orNone(errMsg))
+		deployLog{s.liveLog(f, runLogSubject(run.ID))}.step("run %s: %s", status, orNone(errMsg))
 	}
 	if err := s.finishRun(bg, run.ID, status, exitCode, errMsg); err != nil {
 		slog.Error("recording run result", "run", run.ID, "err", err)

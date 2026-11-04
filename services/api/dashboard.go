@@ -131,7 +131,7 @@ func (s *server) pageEnvironment(w http.ResponseWriter, r *http.Request) {
 	}
 	show := need(r.Context(), roleDeveloper) == nil // values are secrets
 	s.render(w, r, envPage, map[string]any{
-		"Title": p.Name + " · " + e.Name, "Refresh": refresh, "Project": p, "Env": e, "Services": svcs,
+		"Title": p.Name + " · " + e.Name, "Refresh": refresh, "Topics": "environment:" + e.ID, "Project": p, "Env": e, "Services": svcs,
 		"Shared": visibleVars(shared, show), "EnvVars": visibleVars(envVars, show), "Approvals": approvals,
 		"Engines": engineChoices(), "Apps": apps,
 	})
@@ -146,7 +146,8 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 		pageErr(w, err)
 		return
 	}
-	data := map[string]any{"Title": svc.Name + " · " + svc.Project + " · " + svc.Environment, "Svc": svc}
+	data := map[string]any{"Title": svc.Name + " · " + svc.Project + " · " + svc.Environment, "Svc": svc,
+		"Topics": "service:" + svc.ID + " service-logs:" + svc.ID}
 	if all, err := s.listServices(r.Context(), svc.env); err == nil {
 		data["LinkChoices"] = linkChoices(svc, all)
 	}
@@ -300,7 +301,7 @@ func (s *server) pageDeployment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.render(w, r, deploymentPage, map[string]any{
-		"Title": d.Service + " · " + d.ID, "Refresh": inProgress(d.Status), "D": d, "PromoteTo": others, "CanApprove": need(r.Context(), roleAdmin) == nil,
+		"Title": d.Service + " · " + d.ID, "Refresh": inProgress(d.Status), "Topics": "deployment:" + d.ID + " deploy-logs:" + d.ID, "D": d, "PromoteTo": others, "CanApprove": need(r.Context(), roleAdmin) == nil,
 		"Log": string(log), "Runtime": runtime,
 	})
 }
@@ -452,7 +453,7 @@ func (s *server) pageRun(w http.ResponseWriter, r *http.Request) {
 		pageErr(w, err)
 		return
 	}
-	s.render(w, r, runPage, map[string]any{"Title": run.Service + " · run " + run.ID, "Refresh": run.Status == runRunning, "Run": run, "Log": string(log)})
+	s.render(w, r, runPage, map[string]any{"Title": run.Service + " · run " + run.ID, "Refresh": run.Status == runRunning, "Topics": "run:" + run.ID + " run-logs:" + run.ID, "Run": run, "Log": string(log)})
 }
 
 func duration(start time.Time, end *time.Time) string {
@@ -727,7 +728,7 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-{{if .Refresh}}<meta http-equiv="refresh" content="2">{{end}}
+{{if .Refresh}}<noscript><meta http-equiv="refresh" content="2"></noscript>{{end}}
 <title>{{.Title}} · neocloud</title>
 <style>
   :root { --bg: #fafafa; --fg: #18181b; --muted: #71717a; --line: #e4e4e7; --card: #fff;
@@ -818,7 +819,7 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
   h3 { font-size: .9rem; margin: 1.2rem 0 .5rem; color: var(--muted); font-weight: 500; }
 </style>
 </head>
-<body>
+<body{{if .Topics}} data-topics="{{.Topics}}"{{end}}{{if .Refresh}} data-live="1"{{end}}>
 <header><div><span><a class="brand" href="/">neocloud</a> <span class="crumbs">{{template "crumbs" .}}</span></span>
 {{with .Me}}<span class="me">
   <form method="post" action="/workspace/switch"><select name="slug" onchange="this.form.submit()" aria-label="Workspace">
@@ -831,6 +832,7 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
 {{template "content" .}}</main>
 <script>for (const el of document.querySelectorAll("pre.log")) el.scrollTop = el.scrollHeight;</script>
 <script src="/assets/dashboard.js" defer></script>
+<script src="/assets/live.js" defer></script>
 </body>
 </html>{{end}}
 {{define "crumbs"}}{{end}}
@@ -898,7 +900,7 @@ const envHTML = `{{define "crumbs"}}<a href="/">projects</a> / {{.Project.Name}}
 {{range .Services}}<tr>
   <td><a href="/p/{{$.Project.Name}}/{{$.Env.Name}}/{{.Name}}"><strong>{{.Name}}</strong></a></td>
   <td><span class="type">{{.Type}}{{if .Engine}} · {{.Engine}} {{.Version}}{{end}}</span></td>
-  <td><span class="badge {{.Status}}">{{.Status}}</span></td>
+  <td><span class="badge {{.Status}}" data-service="{{.ID}}">{{.Status}}</span></td>
   <td>{{if and .URL .Live}}<a href="{{.URL}}" target="_blank">{{.URL}}</a>{{else if .Schedule}}<code class="muted">{{.Schedule}}</code> <span class="muted">UTC</span>{{else}}<code class="muted">{{.PrivateHost}}</code>{{end}}</td>
   <td class="muted">{{with .Latest}}{{ago .CreatedAt}}{{end}}</td>
 </tr>{{end}}
@@ -949,7 +951,7 @@ const envHTML = `{{define "crumbs"}}<a href="/">projects</a> / {{.Project.Name}}
 
 const serviceHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{{.Svc.Project}}/{{.Svc.Environment}}">{{.Svc.Project}}</a> / {{.Svc.Environment}}{{end}}
 {{define "content"}}{{$svc := printf "/p/%s/%s/%s" .Svc.Project .Svc.Environment .Svc.Name}}
-<h1>{{.Svc.Name}} <span class="type">{{.Svc.Type}}{{if .Svc.Engine}} · {{.Svc.Engine}} {{.Svc.Version}}{{end}}</span> <span class="badge {{.Svc.Status}}">{{.Svc.Status}}</span></h1>
+<h1>{{.Svc.Name}} <span class="type">{{.Svc.Type}}{{if .Svc.Engine}} · {{.Svc.Engine}} {{.Svc.Version}}{{end}}</span> <span class="badge {{.Svc.Status}}" data-service="{{.Svc.ID}}"{{if .Svc.Engine}} data-reload="1"{{end}}>{{.Svc.Status}}</span></h1>
 {{if .Svc.Error}}<p class="{{if eq .Svc.Status "provisioning"}}muted{{else}}err{{end}}">{{.Svc.Error}}</p>{{end}}
 {{if and .Svc.Engine (ne .Svc.Status "provisioning")}}<div class="actions"><form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/restart"><button{{if eq .Svc.Status "failed"}} class="primary"{{end}}>Restart</button></form>
   <span class="muted">{{if eq .Svc.Status "failed"}}Starts it again on its data.{{else}}Recreates its container on the same data (a few seconds' outage).{{end}}</span></div>{{end}}
@@ -1044,7 +1046,7 @@ const serviceHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{
 <tr><th>Deployment</th><th>Status</th><th>Trigger</th><th>Created</th><th></th></tr>
 {{range .Deployments}}<tr>
   <td><a href="/deployments/{{.ID}}"><code>{{.ID}}</code></a></td>
-  <td><span class="badge {{.Status}}">{{.Status}}</span></td>
+  <td><span class="badge {{.Status}}" data-deployment="{{.ID}}">{{.Status}}</span></td>
   <td class="muted">{{.Trigger}}{{if .RollbackOf}} of {{.RollbackOf}}{{end}}</td>
   <td class="muted">{{ago .CreatedAt}}</td>
   <td class="wrap err">{{.Error}}</td>
@@ -1165,7 +1167,7 @@ Reference other services' variables with <code>${{"{{"}}postgres.DATABASE_URL}}<
 {{if .Searched}}{{if .LogErr}}<p class="err">{{.LogErr}}</p>{{else if .LogResults}}<pre class="log">{{range .LogResults}}<span class="muted">{{.TS.Format "Jan 02 15:04:05"}} {{with .Deployment}}{{.}}{{else}}{{.Container}}{{end}}{{if eq .Stream "stderr"}} err{{end}}</span> {{.Line}}
 {{end}}</pre><p class="muted">Newest first, up to 200 lines. Logs are kept 7 days. From the terminal: <code>neo logs --search "{{.LogQuery}}" -s {{.Svc.Name}}</code></p>
 {{else}}<p class="muted">No matching lines.</p>{{end}}
-{{else if .Logs}}<pre class="log">{{.Logs}}</pre>{{end}}
+{{else if .Logs}}<pre class="log" data-log="service-logs:{{.Svc.ID}}">{{.Logs}}</pre>{{end}}
 {{if or (and .CanEdit (not .Svc.Engine)) .CanAdmin}}<h2 id="delete">Delete</h2>
 <form class="card form" method="post" action="{{$svc}}/delete" onsubmit="return confirm('Delete ' + {{.Svc.Name}} + '?{{if .Svc.Engine}} Its data and backups are deleted.{{else}} It stops serving, and its volumes are deleted.{{end}}')">
   <button class="danger">Delete {{.Svc.Name}}</button><p class="hint" style="flex-basis:auto">{{if .Svc.Engine}}Deletes its data and backups. Unlink it from every service first.{{else}}Stops it and deletes its deployments' containers and volumes.{{end}}</p></form>{{end}}
@@ -1173,7 +1175,7 @@ Reference other services' variables with <code>${{"{{"}}postgres.DATABASE_URL}}<
 
 const runHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{{.Run.Project}}/{{.Run.Environment}}">{{.Run.Project}}</a> / {{.Run.Environment}} / <a href="/p/{{.Run.Project}}/{{.Run.Environment}}/{{.Run.Service}}">{{.Run.Service}}</a>{{end}}
 {{define "content"}}
-<h1>Run <code>{{.Run.ID}}</code> <span class="badge {{if eq .Run.Status "succeeded"}}live{{else if eq .Run.Status "running"}}building{{else}}failed{{end}}">{{.Run.Status}}</span></h1>
+<h1>Run <code>{{.Run.ID}}</code> <span class="badge {{if eq .Run.Status "succeeded"}}live{{else if eq .Run.Status "running"}}building{{else}}failed{{end}}" data-run="{{.Run.ID}}" data-reload="1">{{.Run.Status}}</span></h1>
 {{if .Run.Error}}<p class="err">{{.Run.Error}}</p>{{end}}
 <div class="card"><dl>
   <dt>Job</dt><dd><a href="/p/{{.Run.Project}}/{{.Run.Environment}}/{{.Run.Service}}">{{.Run.Service}}</a></dd>
@@ -1183,12 +1185,12 @@ const runHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{{.Ru
   {{with .Run.ExitCode}}<dt>Exit code</dt><dd>{{.}}</dd>{{end}}
 </dl></div>
 <h2>Output</h2>
-<pre class="log">{{or .Log "Starting..."}}</pre>
+<pre class="log" data-log="run-logs:{{.Run.ID}}" data-offset="{{len .Log}}">{{or .Log "Starting..."}}</pre>
 {{end}}`
 
 const deploymentHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{{.D.Project}}/{{.D.Environment}}">{{.D.Project}}</a> / {{.D.Environment}} / <a href="/p/{{.D.Project}}/{{.D.Environment}}/{{.D.Service}}">{{.D.Service}}</a>{{end}}
 {{define "content"}}
-<h1>Deployment <code>{{.D.ID}}</code> <span class="badge {{.D.Status}}">{{.D.Status}}</span></h1>
+<h1>Deployment <code>{{.D.ID}}</code> <span class="badge {{.D.Status}}" data-deployment="{{.D.ID}}" data-reload="1">{{.D.Status}}</span></h1>
 <div class="actions">
   {{if and (eq .D.Status "awaiting_approval") .CanApprove}}<form method="post" action="/deployments/{{.D.ID}}/approve"><button class="primary">Approve and deploy</button></form>
   <form method="post" action="/deployments/{{.D.ID}}/reject"><button>Reject</button></form>{{end}}
@@ -1216,6 +1218,6 @@ const deploymentHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/
 </dl></div>
 <p class="muted">Rolling back restores this image with exactly this configuration.</p>
 <h2>Build and deploy log</h2>
-<pre class="log">{{or .Log "Waiting to start..."}}</pre>
+<pre class="log" data-log="deploy-logs:{{.D.ID}}" data-offset="{{len .Log}}">{{or .Log "Waiting to start..."}}</pre>
 {{if .Runtime}}<h2>Runtime logs</h2><pre class="log">{{.Runtime}}</pre>{{end}}
 {{end}}`
