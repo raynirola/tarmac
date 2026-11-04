@@ -23,6 +23,7 @@ func (s *server) dashboardRoutes(mux *router) {
 	mux.HandleFunc("GET /p/{project}/{env}", s.pageEnvironment)
 	mux.HandleFunc("GET /p/{project}/{env}/{service}", s.pageService)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/redeploy", s.actionRedeploy)
+	mux.HandleFunc("POST /p/{project}/{env}/{service}/restart", s.actionRestart)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/run", s.actionRun)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/console", s.actionConsole)
 	mux.HandleFunc("GET /runs/{id}", s.pageRun)
@@ -302,6 +303,18 @@ func (s *server) pageDeployment(w http.ResponseWriter, r *http.Request) {
 		"Title": d.Service + " · " + d.ID, "Refresh": inProgress(d.Status), "D": d, "PromoteTo": others, "CanApprove": need(r.Context(), roleAdmin) == nil,
 		"Log": string(log), "Runtime": runtime,
 	})
+}
+
+func (s *server) actionRestart(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.pathService(r)
+	if err == nil {
+		_, err = s.restartService(context.WithoutCancel(r.Context()), svc)
+	}
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	http.Redirect(w, r, fmt.Sprintf("/p/%s/%s/%s", svc.env.project.Name, svc.env.Name, svc.Name), http.StatusSeeOther)
 }
 
 func (s *server) actionRedeploy(w http.ResponseWriter, r *http.Request) {
@@ -937,7 +950,9 @@ const envHTML = `{{define "crumbs"}}<a href="/">projects</a> / {{.Project.Name}}
 const serviceHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{{.Svc.Project}}/{{.Svc.Environment}}">{{.Svc.Project}}</a> / {{.Svc.Environment}}{{end}}
 {{define "content"}}{{$svc := printf "/p/%s/%s/%s" .Svc.Project .Svc.Environment .Svc.Name}}
 <h1>{{.Svc.Name}} <span class="type">{{.Svc.Type}}{{if .Svc.Engine}} · {{.Svc.Engine}} {{.Svc.Version}}{{end}}</span> <span class="badge {{.Svc.Status}}">{{.Svc.Status}}</span></h1>
-{{if .Svc.Error}}<p class="err">{{.Svc.Error}}</p>{{end}}
+{{if .Svc.Error}}<p class="{{if eq .Svc.Status "provisioning"}}muted{{else}}err{{end}}">{{.Svc.Error}}</p>{{end}}
+{{if and .Svc.Engine (ne .Svc.Status "provisioning")}}<div class="actions"><form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/restart"><button{{if eq .Svc.Status "failed"}} class="primary"{{end}}>Restart</button></form>
+  <span class="muted">{{if eq .Svc.Status "failed"}}Starts it again on its data.{{else}}Recreates its container on the same data (a few seconds' outage).{{end}}</span></div>{{end}}
 {{if not .Svc.Engine}}<div class="actions">
   {{if and .Svc.Live (eq .Svc.Type "cron")}}<form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/run"><button class="primary">Run now</button></form>{{end}}
   {{if .Svc.Live}}<form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/redeploy"><button{{if ne .Svc.Type "cron"}} class="primary"{{end}}>Redeploy</button></form>{{end}}

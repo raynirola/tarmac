@@ -181,6 +181,7 @@ func main() {
 	rt.HandleFunc("POST "+svcPath+"/deployments", s.handleUpload)
 	rt.HandleFunc("GET "+svcPath+"/deployments", s.handleListDeployments)
 	rt.HandleFunc("POST "+svcPath+"/redeploy", s.handleRedeploy)
+	rt.HandleFunc("POST "+svcPath+"/restart", s.handleRestart)
 	rt.HandleFunc("POST "+svcPath+"/rebuild", s.handleRebuild)
 	rt.HandleFunc("GET "+svcPath+"/backups", s.handleListBackups)
 	rt.HandleFunc("POST "+svcPath+"/backups", s.handleStartBackup)
@@ -314,11 +315,15 @@ func (s *server) recoverInterrupted(ctx context.Context) error {
 	if names, err := labelled(ctx, "label=neo.run"); err == nil {
 		containers = append(containers, names...)
 	}
-	engineContainers, err := s.failInterruptedServices(ctx)
+	resume, engineContainers, err := s.interruptedServices(ctx)
 	for _, c := range append(containers, engineContainers...) {
 		if c != "" {
 			docker(ctx, io.Discard, "rm", "-f", c)
 		}
+	}
+	for _, id := range resume {
+		slog.Info("resuming a database that was starting when the API stopped", "service", id)
+		go s.provisionEngine(id)
 	}
 	return err
 }

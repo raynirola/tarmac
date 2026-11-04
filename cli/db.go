@@ -277,6 +277,12 @@ func dbCmd(args []string) error {
 		}
 		return nil
 
+	case "restart":
+		if len(pos) != 1 {
+			return errors.New("usage: neo db restart <name>")
+		}
+		return restartService(target{t.Project, t.Environment, pos[0]})
+
 	case "pitr":
 		if len(pos) == 2 && (pos[1] == "on" || pos[1] == "off") {
 			if pos[1] == "off" {

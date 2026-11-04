@@ -92,6 +92,7 @@ databases, caches, queues and storage
   neo db settings <name>                  engine settings: eviction, persistence, dead letters, TTLs
   neo db set <name> key=value ...         change them (e.g. maxmemory-policy=allkeys-lru)
   neo db replicas <name> <count>          Postgres read replicas, at <name>-replica
+  neo db restart <name>                   start a database again on its data (e.g. after it failed)
   neo db pitr <name> [on | off]           point-in-time restore: archive the log continuously (Postgres)
   neo db restore <name> --to-time "2026-11-04 08:39:09" [--into name] [--to-env env]
                                           a new database with the data as it was then (UTC)
@@ -111,6 +112,7 @@ deployments
   neo logs [-f] [--deployment id | --run id]   runtime output
   neo logs --search <text> [--since 6h] [--stream stderr] [--all]   search 7 days of output (--all: whole environment)
   neo redeploy                            run the live image again with the current config
+  neo restart [service]                   start it again: a database on its data (e.g. after a failure), an app redeployed
   neo rollback <deployment>               restore an earlier image and its exact config
   neo cancel <deployment>
   neo rebuild                             build the live deployment's source again
@@ -148,7 +150,7 @@ func main() {
 		"signup":  signupCmd, "login": loginCmd, "logout": logoutCmd, "whoami": whoami, "workspace": workspaceCmd,
 		"workspaces": workspaceCmd, "members": membersCmd, "join": joinCmd, "tokens": tokensCmd, "audit": auditCmd, "usage": usageCmd,
 		"password": passwordCmd, "github": githubCmd, "nodes": nodesCmd, "notify": notifyCmd, "notifications": notifyCmd,
-		"deployments": deployments, "logs": logs, "redeploy": redeploy, "rollback": rollback, "cancel": cancelCmd,
+		"deployments": deployments, "logs": logs, "redeploy": redeploy, "restart": restartCmd, "rollback": rollback, "cancel": cancelCmd,
 		"health": health,
 	}
 	if cmd == "help" || cmd == "-h" || cmd == "--help" {

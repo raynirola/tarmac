@@ -360,14 +360,29 @@ func (s *server) ports(ctx context.Context, query string) (map[int]bool, error) 
 
 // failInterruptedServices marks engine provisioning cut short by an API restart as
 // failed and returns the containers it had started.
-func (s *server) failInterruptedServices(ctx context.Context) ([]string, error) {
+// interruptedServices finds databases that were starting when the API stopped. Most are
+// resumed (starting is repeatable: the container is recreated on the same data); one
+// being restored to a point in time can't be, and is failed. It returns the ones to
+// resume and the half-started containers to remove.
+func (s *server) interruptedServices(ctx context.Context) (resume, containers []string, err error) {
 	rows, err := s.db.Query(ctx,
-		`UPDATE services SET status = $1, error = 'interrupted: the API restarted while provisioning'
-		 WHERE status = $2 RETURNING container`, svcFailed, svcProvisioning)
+		`UPDATE services SET status = $1, error = 'interrupted while restoring to a point in time: delete it and restore again', restoring = false
+		 WHERE status = $2 AND restoring RETURNING container`, svcFailed, svcProvisioning)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	if containers, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		return nil, nil, err
+	}
+	rows, err = s.db.Query(ctx, `SELECT id FROM services WHERE status = $1 AND engine <> ''`, svcProvisioning)
+	if err != nil {
+		return nil, nil, err
+	}
+	resume, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	for _, id := range resume {
+		containers = append(containers, "neo-"+id) // engineContainer: recreated when it resumes
+	}
+	return resume, containers, err
 }
 
 // --- links

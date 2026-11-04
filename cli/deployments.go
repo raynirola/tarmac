@@ -242,3 +242,51 @@ func searchLogs(t target, text, since, stream, deployment string, limit int, all
 	}
 	return nil
 }
+
+// restartCmd starts a service again: a database is recreated on its data (and this waits
+// for it), an app or worker is redeployed.
+func restartCmd(args []string) error {
+	flags := flag.NewFlagSet("restart", flag.ExitOnError)
+	tf := addTargetFlags(flags)
+	pos := parseFlags(flags, args)
+	t := tf.resolve(".")
+	if len(pos) == 1 {
+		t.Service = pos[0]
+	}
+	return restartService(t)
+}
+
+func restartService(t target) error {
+	req, _ := http.NewRequest(http.MethodPost, apiURL+t.servicePath()+"/restart", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return unreachable(err)
+	}
+	if resp.StatusCode == http.StatusCreated { // an app or worker: a redeploy
+		var d deployment
+		if err := decode(resp, &d); err != nil {
+			return err
+		}
+		return follow(d)
+	}
+	if err := decode(resp, nil); err != nil {
+		return err
+	}
+	fmt.Printf("Restarting %s", t)
+	for {
+		time.Sleep(2 * time.Second)
+		var svc service
+		if err := getJSON(t.servicePath(), &svc); err != nil {
+			return err
+		}
+		switch svc.Status {
+		case "ready":
+			fmt.Printf("\n✓ %s is ready\n", t.Service)
+			return nil
+		case "failed":
+			fmt.Println()
+			return fmt.Errorf("%s didn't start: %s", t.Service, svc.Error)
+		}
+		fmt.Print(".")
+	}
+}

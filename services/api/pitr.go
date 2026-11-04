@@ -141,7 +141,8 @@ func (s *server) finishRecovery(ctx context.Context, svc Service, container stri
 		return err
 	}
 	s.recoveries.Delete(svc.ID)
-	return nil
+	_, err := s.db.Exec(ctx, `UPDATE services SET restoring = false WHERE id = $1`, svc.ID)
+	return err
 }
 
 // withArchiver runs an archiver command in a throwaway container, for archives whose
@@ -451,7 +452,7 @@ func (s *server) restorePITR(ctx context.Context, src Service, target time.Time,
 	if err != nil {
 		return svc, err
 	}
-	if _, err := s.db.Exec(ctx, `UPDATE services SET pitr = true, pitr_since = now() WHERE id = $1`, svc.ID); err != nil {
+	if _, err := s.db.Exec(ctx, `UPDATE services SET pitr = true, pitr_since = now(), restoring = true WHERE id = $1`, svc.ID); err != nil {
 		return svc, err
 	}
 	s.recoveries.Store(svc.ID, recovery{from: archive, backup: base.Name, target: target})

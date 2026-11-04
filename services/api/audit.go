@@ -43,6 +43,7 @@ var auditActions = map[string]string{
 	"POST /v1/projects/{project}/environments/{env}/services/{service}/links":                "service.link",
 	"DELETE /v1/projects/{project}/environments/{env}/services/{service}/links/{target}":     "service.unlink",
 	"POST /v1/projects/{project}/environments/{env}/services/{service}/deployments":          "deploy",
+	"POST /v1/projects/{project}/environments/{env}/services/{service}/restart":              "service.restart",
 	"POST /v1/projects/{project}/environments/{env}/services/{service}/redeploy":             "deployment.redeploy",
 	"POST /v1/projects/{project}/environments/{env}/services/{service}/rebuild":              "deployment.rebuild",
 	"POST /v1/projects/{project}/environments/{env}/services/{service}/runs":                 "job.run",
@@ -80,6 +81,7 @@ var auditActions = map[string]string{
 	"DELETE /v1/tokens/{id}": "token.revoke",
 	"POST /v1/auth/logout":   "account.logout",
 	// Dashboard actions
+	"POST /p/{project}/{env}/{service}/restart":                   "service.restart",
 	"POST /p/{project}/{env}/{service}/redeploy":                  "deployment.redeploy",
 	"POST /p/{project}/{env}/{service}/rebuild":                   "deployment.rebuild",
 	"POST /p/{project}/{env}/{service}/run":                       "job.run",

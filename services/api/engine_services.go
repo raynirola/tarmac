@@ -27,6 +27,9 @@ const (
 	engineReadyTimeout = 2 * time.Minute
 )
 
+// startRetries are the waits between attempts to start a database before it's marked failed.
+var startRetries = []time.Duration{5 * time.Second, 20 * time.Second, 60 * time.Second}
+
 var envPrefixPattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,30}$`)
 
 func (s *server) handleEngines(w http.ResponseWriter, r *http.Request) {
@@ -111,15 +114,34 @@ func (s *server) createEngineService(ctx context.Context, env Environment, engin
 // to it while it was starting. It runs in the background.
 func (s *server) provisionEngine(id string) {
 	ctx := context.Background()
-	svc, err := s.serviceByID(ctx, id)
-	if err == nil {
-		err = s.startEngine(ctx, svc)
-	}
-	if err != nil {
-		slog.Error("provisioning", "service", id, "err", err)
+	var svc Service
+	var err error
+	// Starting is repeatable (the container is recreated on the same data), so a failure
+	// that may be passing (a node briefly unreachable, an image pull) is retried.
+	for attempt := 1; ; attempt++ {
+		if svc, err = s.serviceByID(ctx, id); errors.Is(err, errNotFound) {
+			return // deleted meanwhile
+		}
+		if err == nil {
+			docker(ctx, io.Discard, "rm", "-f", engineContainer(svc)) // a running one, when restarting
+			err = s.startEngine(ctx, svc)
+		}
+		if err == nil {
+			break
+		}
+		slog.Error("starting a database", "service", id, "attempt", attempt, "err", err)
 		docker(ctx, io.Discard, "rm", "-f", engineContainer(svc))
-		s.setServiceState(ctx, id, svcFailed, err.Error())
-		return
+		if attempt > len(startRetries) {
+			s.setServiceState(ctx, id, svcFailed, err.Error())
+			return
+		}
+		if _, restoring := s.recoveries.Load(id); restoring {
+			// A restore fetches its data first: start that over, rather than starting on half of it.
+			docker(ctx, io.Discard, "volume", "rm", "-f", engineVolume(svc))
+		}
+		wait := startRetries[attempt-1]
+		s.setServiceState(ctx, id, svcProvisioning, fmt.Sprintf("starting failed (try %d of %d), trying again in %s: %v", attempt, len(startRetries)+1, wait, err))
+		time.Sleep(wait)
 	}
 
 	// Redeploy linked services before reporting ready, so a client that sees "ready"
@@ -369,4 +391,44 @@ func (s *server) handleUnlink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"deployment": d})
+}
+
+// restartService starts a service again: a database's container is recreated on its
+// data (with the same retries as provisioning), an app or worker is redeployed.
+func (s *server) restartService(ctx context.Context, svc Service) (*Deployment, error) {
+	if !svc.engineBacked() {
+		return s.redeploy(ctx, svc)
+	}
+	var restoring bool
+	if err := s.db.QueryRow(ctx, `SELECT restoring FROM services WHERE id = $1`, svc.ID).Scan(&restoring); err != nil {
+		return nil, err
+	}
+	switch {
+	case svc.Status == svcProvisioning:
+		return nil, conflictf("%s is already starting", svc.Name)
+	case restoring:
+		return nil, conflictf("%s's restore to a point in time didn't finish, so its data is incomplete: delete it and restore again", svc.Name)
+	}
+	if err := s.setServiceState(ctx, svc.ID, svcProvisioning, ""); err != nil {
+		return nil, err
+	}
+	go s.provisionEngine(svc.ID)
+	return nil, nil
+}
+
+func (s *server) handleRestart(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.pathService(r)
+	var d *Deployment
+	if err == nil {
+		d, err = s.restartService(context.WithoutCancel(r.Context()), svc)
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if d != nil {
+		writeJSON(w, http.StatusCreated, d)
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
 }
