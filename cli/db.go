@@ -28,6 +28,8 @@ func dbCmd(args []string) error {
 	yes := flags.Bool("yes", false, "don't ask for confirmation")
 	toTime := flags.String("to-time", "", `point-in-time restore: the moment, e.g. "2026-11-04 08:39:09" (UTC)`)
 	toEnv := flags.String("to-env", "", "point-in-time restore: the environment for the restored database (default: the same)")
+	tunnelOnly := flags.Bool("tunnel", false, "connect: keep a local port open for GUI clients instead of opening the client")
+	localPort := flags.Int("port", 0, "connect: the local port (default: any free one)")
 	pos := parseFlags(flags, args)
 	t := tf.resolve(".")
 
@@ -92,6 +94,12 @@ func dbCmd(args []string) error {
 		}
 		fmt.Printf("Linked to %s.\n", *linkTo)
 		return followLatest(target{t.Project, t.Environment, *linkTo})
+
+	case "connect":
+		if len(pos) != 1 {
+			return errors.New("usage: neo db connect <name> [--tunnel] [--port N]")
+		}
+		return dbConnect(target{t.Project, t.Environment, pos[0]}, *tunnelOnly, *localPort)
 
 	case "info":
 		if len(pos) != 1 {

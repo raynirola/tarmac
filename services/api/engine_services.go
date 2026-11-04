@@ -238,7 +238,9 @@ func (s *server) startEngine(ctx context.Context, svc Service) error {
 			"--network", envNetwork(svc.env), "--network-alias", svc.Name,
 			"--label", "neo.service=" + svc.ID, "--label", "neo.engine=" + svc.Engine,
 			"--env-file", envFile, "-v", engineVolume(svc) + ":" + spec.DataDir,
-			"-p", fmt.Sprintf("127.0.0.1:%d:%d", port, spec.Port)} // for tools on this machine, not other containers
+			// For tools and tunnels, not other containers: loopback here; a remote node's own
+			// address, which only the platform reaches (through the SOCKS proxy).
+			"-p", fmt.Sprintf("%s:%d:%d", publishIP(n), port, spec.Port)}
 		if spec.Entrypoint != "" {
 			args = append(args, "--entrypoint", spec.Entrypoint)
 		}

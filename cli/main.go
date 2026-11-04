@@ -83,6 +83,8 @@ databases, caches, queues and storage
   neo add <engine> [name] [--link service] [--prefix P] [--version v]
                                           same as neo db create
   neo db info <name>                      connection details
+  neo db connect <name> [--tunnel]        open psql (or the engine's client) through a tunnel;
+                                          --tunnel keeps a local port open for GUI clients
   neo db link <name> [--to service] [--prefix P]   give a service its variables, and redeploy
   neo db unlink <name> [--from service]
   neo db backup <name>                    back up now (Postgres, MySQL)

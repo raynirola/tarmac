@@ -59,20 +59,22 @@ type MetricPoint struct {
 	P95MS    float64 `json:"p95_ms"`
 }
 
-// metricSeries returns one point per minute for the last `minutes`, gaps filled with zeros.
-func (s *server) metricSeries(ctx context.Context, serviceID string, minutes int) ([]MetricPoint, error) {
-	params := map[string]string{"svc": serviceID, "m": strconv.Itoa(minutes)}
+// metricSeries returns one point per step over the last span, gaps filled with zeros.
+// CPU and memory are averages over each step; requests and errors are totals.
+func (s *server) metricSeries(ctx context.Context, serviceID string, span, step time.Duration) ([]MetricPoint, error) {
+	n := int(span / step)
+	end := time.Now().UTC().Truncate(step)
+	start := end.Add(-time.Duration(n-1) * step)
+	params := map[string]string{"svc": serviceID, "step": strconv.Itoa(int(step.Seconds())), "from": strconv.FormatInt(start.Unix(), 10)}
 	byMinute := map[int64]*MetricPoint{}
-	end := time.Now().UTC().Truncate(time.Minute)
-	start := end.Add(-time.Duration(minutes-1) * time.Minute)
-	points := make([]MetricPoint, minutes)
+	points := make([]MetricPoint, n)
 	for i := range points {
-		points[i].T = start.Add(time.Duration(i) * time.Minute).Unix()
+		points[i].T = start.Add(time.Duration(i) * step).Unix()
 		byMinute[points[i].T] = &points[i]
 	}
 	err := s.chQuery(ctx, `SELECT toUnixTimestamp(t) t, sum(c) cpu, sum(m) / 1048576 mem FROM (
-			SELECT toStartOfMinute(ts) t, container, avg(cpu_pct) c, avg(mem_bytes) m FROM metrics
-			WHERE service_id = {svc:String} AND ts > now() - INTERVAL {m:UInt32} MINUTE GROUP BY t, container
+			SELECT toStartOfInterval(ts, INTERVAL {step:UInt32} SECOND) t, container, avg(cpu_pct) c, avg(mem_bytes) m FROM metrics
+			WHERE service_id = {svc:String} AND ts >= fromUnixTimestamp({from:UInt32}) GROUP BY t, container
 		) GROUP BY t`, params, func(line []byte) error {
 		var r struct {
 			T   int64   `json:"t"`
@@ -90,9 +92,9 @@ func (s *server) metricSeries(ctx context.Context, serviceID string, minutes int
 	if err != nil {
 		return nil, err
 	}
-	err = s.chQuery(ctx, `SELECT toUnixTimestamp(toStartOfMinute(ts)) t, count() requests, countIf(status >= 500) errors,
-			quantile(0.95)(duration_ms) p95 FROM access_logs
-		WHERE service_id = {svc:String} AND ts > now() - INTERVAL {m:UInt32} MINUTE GROUP BY t`, params, func(line []byte) error {
+	err = s.chQuery(ctx, `SELECT toUnixTimestamp(toStartOfInterval(ts, INTERVAL {step:UInt32} SECOND)) t, count() requests,
+			countIf(status >= 500) errors, quantile(0.95)(duration_ms) p95 FROM access_logs
+		WHERE service_id = {svc:String} AND ts >= fromUnixTimestamp({from:UInt32}) GROUP BY t`, params, func(line []byte) error {
 		var r struct {
 			T        int64   `json:"t"`
 			Requests int     `json:"requests"`
@@ -132,7 +134,7 @@ func (s *server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		if minutes == 0 {
 			minutes = 60
 		}
-		points, err = s.metricSeries(r.Context(), svc.ID, min(max(minutes, 5), 24*60))
+		points, err = s.metricSeries(r.Context(), svc.ID, time.Duration(min(max(minutes, 5), 24*60))*time.Minute, time.Minute)
 	}
 	if err != nil {
 		writeErr(w, err)

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,6 +38,9 @@ func (s *server) dashboardRoutes(mux *router) {
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/rebuild", s.actionRebuild)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/backup", s.actionBackup)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/pitr", s.actionSetPITR)
+	mux.HandleFunc("POST /p/{project}/{env}/{service}/vacuum", s.actionVacuum)
+	mux.HandleFunc("POST /p/{project}/{env}/{service}/extensions", s.actionExtension)
+	mux.HandleFunc("POST /p/{project}/{env}/{service}/password/rotate", s.actionRotatePassword)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/pitr/restore", s.actionRestorePITR)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/github", s.actionLinkRepo)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/github/unlink", s.actionUnlinkRepo)
@@ -193,7 +197,26 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if e, ok := engines.Get(svc.Engine); ok {
-			data["Injects"] = sortedKeys(e.AppEnv(svc.Credentials, svc.Name, 0))
+			injects := sortedKeys(e.AppEnv(svc.Credentials, svc.Name, 0))
+			data["Injects"], data["RefKey"] = injects, ""
+			for _, k := range injects { // what the Connect panel suggests referencing
+				if strings.HasSuffix(k, "_URL") && !strings.Contains(k, "READ") {
+					data["RefKey"] = k
+					break
+				}
+			}
+		}
+		if svc.Engine == "postgres" && svc.Status == svcReady {
+			ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+			if st, err := s.postgresStats(ctx, svc); err == nil {
+				data["PG"] = st
+			} else {
+				data["PGErr"] = err.Error()
+			}
+			if exts, err := s.postgresExtensions(ctx, svc); err == nil {
+				data["Extensions"] = exts
+			}
+			cancel()
 		}
 	} else {
 		deps, err := s.listDeployments(r.Context(), svc.ID, 20)
@@ -238,8 +261,26 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 		data["Logs"], _ = dockerOutput(r.Context(), "logs", "--tail", "100", logsFrom)
 	}
 	// Metrics and network logs come from ClickHouse; the page works without them.
-	if points, err := s.metricSeries(r.Context(), svc.ID, 60); err == nil {
-		data["Tiles"] = metricTiles(svc, points)
+	rng := metricRanges[0]
+	for _, m := range metricRanges {
+		if m.Key == r.URL.Query().Get("range") {
+			rng = m
+		}
+	}
+	data["Range"], data["Ranges"] = rng, metricRanges
+	if points, err := s.metricSeries(r.Context(), svc.ID, rng.Span, rng.Step); err == nil {
+		data["Tiles"] = metricTiles(svc, points, rng)
+	}
+	if svc.engineBacked() && svc.Container != "" { // how much of the disk its data takes
+		if e, ok := engines.Get(svc.Engine); ok {
+			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			if out, err := dockerOutput(ctx, "exec", svc.Container, "du", "-sk", e.Container(svc.Version, svc.Credentials).DataDir); err == nil {
+				if kb, err := strconv.ParseInt(strings.Fields(out)[0], 10, 64); err == nil {
+					data["Tiles"] = append(data["Tiles"].([]tile), tile{Label: "Disk", Value: humanBytes(kb * 1024), Note: "its data, on its volume"})
+				}
+			}
+			cancel()
+		}
 	}
 	if svc.Type == typeApp {
 		if reqs, err := s.requestLogs(r.Context(), svc.ID, "", 25); err == nil {
@@ -424,13 +465,27 @@ func (s *server) actionConsole(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, fmt.Sprintf("/p/%s/%s/%s?console=%s#console", svc.env.project.Name, svc.env.Name, svc.Name, token), http.StatusSeeOther)
 }
 
-// tile is one metric: its latest complete minute as a headline, and an hour of history.
+// tile is one metric: its latest complete step as a headline, and the range's history.
 type tile struct {
-	Label, Value string
-	Chart        template.HTML
+	Label, Value, Note string
+	Chart              template.HTML
 }
 
-func metricTiles(svc Service, points []MetricPoint) []tile {
+// metricRange is a span of history the metrics show, in points of one step each.
+type metricRange struct {
+	Key, Label, Over string
+	Span, Step       time.Duration
+}
+
+var metricRanges = []metricRange{
+	{"1h", "1h", "the last hour", time.Hour, time.Minute},
+	{"6h", "6h", "the last 6 hours", 6 * time.Hour, 5 * time.Minute},
+	{"1d", "1d", "the last day", 24 * time.Hour, 15 * time.Minute},
+	{"7d", "7d", "the last 7 days", 7 * 24 * time.Hour, 2 * time.Hour},
+}
+
+func metricTiles(svc Service, points []MetricPoint, rng metricRange) []tile {
+	perMin := rng.Step.Minutes() // requests and errors are totals per step; show them per minute
 	series := []struct {
 		label  string
 		get    func(MetricPoint) float64
@@ -439,9 +494,9 @@ func metricTiles(svc Service, points []MetricPoint) []tile {
 	}{
 		{"CPU", func(p MetricPoint) float64 { return p.CPU }, func(v float64) string { return fmt.Sprintf("%.1f%%", v) }, false},
 		{"Memory", func(p MetricPoint) float64 { return p.MemoryMB }, func(v float64) string { return fmt.Sprintf("%.0f MB", v) }, false},
-		{"Requests / min", func(p MetricPoint) float64 { return float64(p.Requests) }, func(v float64) string { return fmt.Sprintf("%.0f", v) }, true},
+		{"Requests / min", func(p MetricPoint) float64 { return float64(p.Requests) / perMin }, func(v float64) string { return fmt.Sprintf("%.3g", v) }, true},
 		{"p95 latency", func(p MetricPoint) float64 { return p.P95MS }, func(v float64) string { return fmt.Sprintf("%.0f ms", v) }, true},
-		{"5xx / min", func(p MetricPoint) float64 { return float64(p.Errors) }, func(v float64) string { return fmt.Sprintf("%.0f", v) }, true},
+		{"5xx / min", func(p MetricPoint) float64 { return float64(p.Errors) / perMin }, func(v float64) string { return fmt.Sprintf("%.3g", v) }, true},
 	}
 	var tiles []tile
 	for _, m := range series {
@@ -456,7 +511,7 @@ func metricTiles(svc Service, points []MetricPoint) []tile {
 		if len(values) >= 2 {
 			latest = values[len(values)-2] // the current minute is still filling up
 		}
-		tiles = append(tiles, tile{Label: m.label, Value: m.format(latest), Chart: sparkline(m.label, "the last hour", points, values, m.format)})
+		tiles = append(tiles, tile{Label: m.label, Value: m.format(latest), Chart: sparkline(m.label, rng.Over, points, values, m.format)})
 	}
 	return tiles
 }
@@ -480,7 +535,11 @@ func sparkline(label, over string, points []MetricPoint, values []float64, forma
 	for i, v := range values {
 		x, y := float64(i)*step, h-pad-v/top*(h-2*pad)
 		fmt.Fprintf(&line, "%.1f,%.1f ", x, y)
-		at := time.Unix(points[i].T, 0).UTC().Format("15:04")
+		layout := "15:04"
+		if points[len(points)-1].T-points[0].T > 86400 {
+			layout = "Jan 2 15:04"
+		}
+		at := time.Unix(points[i].T, 0).UTC().Format(layout)
 		fmt.Fprintf(&hits, `<rect class="hit" x="%.1f" y="0" width="%.1f" height="%.0f"><title>%s UTC · %s</title></rect>`,
 			x-step/2, step, h, at, template.HTMLEscapeString(format(v)))
 	}
@@ -976,6 +1035,8 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
   .head-actions { display: flex; align-items: center; gap: .5rem; }
   .seg { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
   .seg button { width: 2rem; height: calc(2.25rem - 6px); padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); display: grid; place-items: center; }
+  .seg a { display: grid; place-items: center; min-width: 2.2rem; height: calc(2rem - 6px); padding: 0 .5rem; border-radius: 6px; color: var(--muted); text-decoration: none; font-size: .82rem; }
+  .seg a:hover { color: var(--fg); } .seg a[aria-current] { background: var(--tab); color: var(--fg); font-weight: 500; }
   .seg button svg { fill: currentColor; } .seg button[aria-pressed=true] { background: var(--tab); color: var(--fg); }
   .pgrid-head { display: none; }
   .pgrid.list { grid-template-columns: 1fr; gap: 0; background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
@@ -996,6 +1057,14 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
     .pgrid.list .pcard-url, .pgrid.list .pcard-trend { display: none; }
     .pgrid.list .pcard-foot { grid-column: 1 / -1; }
   }
+  .tile .value .of { font-size: .9rem; font-weight: 400; color: var(--muted); }
+  .stats.three { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: .8rem; }
+  .copyline { display: flex; align-items: center; gap: .6rem; margin: .35rem 0 .6rem; padding: .45rem .6rem; background: var(--tab); border-radius: 8px; }
+  .copyline code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; }
+  dialog.modal .form .full > strong { display: block; margin-bottom: .2rem; }
+  .extlist { max-height: 22rem; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+  .extrow { display: flex; align-items: center; gap: .8rem; margin: 0; padding: .55rem .7rem; font-size: .86rem; }
+  .extrow + .extrow { border-top: 1px solid var(--line); } .extrow > div { flex: 1; min-width: 0; } .extrow button { height: 2rem; }
   table.recent td.what { max-width: 26rem; overflow: hidden; text-overflow: ellipsis; }
   table.recent a { text-decoration: none; color: var(--fg); } table.recent a:hover { text-decoration: underline; }
   @media (max-width: 760px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
@@ -1055,6 +1124,16 @@ document.addEventListener("click", (e) => {
     d?.showModal();
   }
   if (close) close.closest("dialog")?.close();
+});
+// Copy buttons (data-copy="text") and list filters (data-filter="#list": hides rows that don't match).
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-copy]");
+  if (!b) return;
+  navigator.clipboard?.writeText(b.dataset.copy).then(() => { const was = b.textContent; b.textContent = "Copied"; setTimeout(() => (b.textContent = was), 1200); });
+});
+for (const input of document.querySelectorAll("[data-filter]")) input.addEventListener("input", () => {
+  const q = input.value.trim().toLowerCase();
+  for (const row of document.querySelector(input.dataset.filter).children) row.hidden = q !== "" && !row.textContent.toLowerCase().includes(q);
 });
 // Menus float above the page (cards would clip them), and close on scroll.
 for (const m of document.querySelectorAll("details.menu")) m.addEventListener("toggle", () => {
@@ -1265,14 +1344,26 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
 {{define "content"}}{{$svc := printf "/p/%s/%s/%s" .Svc.Project .Svc.Environment .Svc.Name}}
 <h1>{{.Svc.Name}} <span class="type">{{.Svc.Type}}{{if .Svc.Engine}} · {{.Svc.Engine}} {{.Svc.Version}}{{end}}</span> <span class="badge {{.Svc.Status}}" data-service="{{.Svc.ID}}"{{if .Svc.Engine}} data-reload="1"{{end}}>{{.Svc.Status}}</span></h1>
 {{if .Svc.Error}}<p class="{{if eq .Svc.Status "provisioning"}}muted{{else}}err{{end}}">{{.Svc.Error}}</p>{{end}}
-{{if and .Svc.Engine (ne .Svc.Status "provisioning")}}<div class="actions"><form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/restart"><button{{if eq .Svc.Status "failed"}} class="primary"{{end}} title="{{if eq .Svc.Status "failed"}}Starts it again on its data{{else}}Recreates its container on the same data (a few seconds' outage){{end}}">Restart</button></form></div>{{end}}
+{{if and .Svc.Engine (ne .Svc.Status "provisioning")}}<div class="actions"><button type="button" data-modal="connect">Connect</button><form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/restart"><button{{if eq .Svc.Status "failed"}} class="primary"{{end}} title="{{if eq .Svc.Status "failed"}}Starts it again on its data{{else}}Recreates its container on the same data (a few seconds' outage){{end}}">Restart</button></form></div>{{end}}
 {{if not .Svc.Engine}}<div class="actions">
   {{if .CanEdit}}<button type="button" data-modal="deploy"{{if not .Svc.Live}} class="primary"{{end}}>{{if .Svc.Live}}Deploy new code{{else}}Deploy{{end}}</button>{{end}}
   {{if and .Svc.Live (eq .Svc.Type "cron")}}<form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/run"><button class="primary">Run now</button></form>{{end}}
   {{if .Svc.Live}}<form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/redeploy"><button{{if ne .Svc.Type "cron"}} class="primary"{{end}}>Redeploy</button></form>{{end}}
   {{if and .Svc.Live .Svc.Live.HasSource}}<form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/rebuild"><button>Rebuild</button></form>{{end}}
 </div>{{end}}
-<nav class="tabbar" aria-label="Sections"><a href="#overview">Overview</a>{{if not .Svc.Engine}}<a href="#vars">Variables</a>{{end}}{{if or .CanPITR .CanBackup}}<a href="#data">Backups</a>{{end}}<a href="#config">Settings</a><a href="#output">Logs</a></nav>
+<nav class="tabbar" aria-label="Sections"><a href="#overview">Overview</a>{{if eq .Svc.Engine "postgres"}}<a href="#stats">Stats</a>{{end}}{{if not .Svc.Engine}}<a href="#vars">Variables</a>{{end}}{{if or .CanPITR .CanBackup}}<a href="#data">Backups</a>{{end}}<a href="#config">Settings</a><a href="#output">Logs</a></nav>
+{{if .Svc.Engine}}<dialog class="modal wide" id="connect" aria-labelledby="connect-title"><h2 id="connect-title">Connect to {{.Svc.Name}}</h2>
+<div class="form"><div class="full"><strong>From a service in {{.Svc.Environment}}</strong>
+  <p class="hint">Link them, under Used by, to give a service every variable{{with .Injects}} ({{len .}}){{end}}; or reference one in its variables:</p>
+  {{with .RefKey}}<div class="copyline"><code>${{"{{"}}{{$.Svc.Name}}.{{.}}}}</code><button type="button" class="link" data-copy="${{"{{"}}{{$.Svc.Name}}.{{.}}}}">Copy</button></div>{{end}}
+  <p class="hint">Inside {{.Svc.Environment}} it's at <code>{{.Svc.PrivateHost}}</code>, on its private network only.</p></div></div>
+<div class="form"><div class="full"><strong>From your machine</strong>
+  <p class="hint">An encrypted tunnel through neocloud, with no public port. This opens {{if eq .Svc.Engine "postgres"}}psql{{else}}a local port{{end}}:</p>
+  <div class="copyline"><code>neo db connect {{.Svc.Name}} -p {{.Svc.Project}} -e {{.Svc.Environment}}</code><button type="button" class="link" data-copy="neo db connect {{.Svc.Name}} -p {{.Svc.Project}} -e {{.Svc.Environment}}">Copy</button></div>
+  <p class="hint">For a GUI client like TablePlus, DBeaver or pgAdmin, keep a tunnel open on a local port and connect to the URL it prints:</p>
+  <div class="copyline"><code>neo db connect {{.Svc.Name}} -p {{.Svc.Project}} -e {{.Svc.Environment}} --tunnel</code><button type="button" class="link" data-copy="neo db connect {{.Svc.Name}} -p {{.Svc.Project}} -e {{.Svc.Environment}} --tunnel">Copy</button></div>
+  {{with .MaskedURL}}<p class="hint">Or directly, on this computer: <code>{{.}}</code></p>{{end}}</div></div>
+<div class="modal-actions"><button type="button" data-close>Close</button></div></dialog>{{end}}
 {{if and (not .Svc.Engine) .CanEdit}}<dialog class="modal wide" id="deploy" aria-labelledby="deploy-title"><h2 id="deploy-title">Deploy {{.Svc.Name}}</h2>
 <form class="form" id="deploy-folder" method="post" enctype="multipart/form-data" action="{{$svc}}/deploy">
   <label>A folder on this computer<input type="file" name="files" webkitdirectory multiple required></label>
@@ -1331,8 +1422,9 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
 </tr>{{end}}
 </table></div>
 {{end}}
-{{if .Tiles}}<h2 id="metrics">Metrics <span class="muted" style="font-weight:400">· last hour, all replicas</span></h2>
-<div class="tiles">{{range .Tiles}}<div class="tile"><div class="label">{{.Label}}</div><div class="value">{{.Value}}</div>{{.Chart}}</div>{{end}}</div>{{end}}
+{{if .Tiles}}<div class="section-head"><h2 id="metrics">Metrics <span class="muted" style="font-weight:400">· {{.Range.Over}}{{if not .Svc.Engine}}, all replicas{{end}}</span></h2>
+  <div class="seg" role="group" aria-label="Time range">{{range .Ranges}}<a href="?range={{.Key}}#overview"{{if eq .Key $.Range.Key}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}</div></div>
+<div class="tiles">{{range .Tiles}}<div class="tile"><div class="label">{{.Label}}</div><div class="value">{{.Value}}</div>{{.Chart}}{{with .Note}}<div class="sub">{{.}}</div>{{end}}</div>{{end}}</div>{{end}}
 {{if .Svc.Engine}}<div class="section-head"><h2 id="links">Used by</h2>{{if and .CanEdit .LinkChoices}}<button type="button" data-modal="link-app">Link a service</button>{{end}}</div>
 <div class="card">{{if .Svc.LinkedBy}}<table>{{range .Svc.LinkedBy}}<tr><td><a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{.}}">{{.}}</a></td>
   {{if $.CanEdit}}<td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions">⋯</summary><div class="menu-body"><form method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{.}}/links/{{$.Svc.Name}}/remove" onsubmit="return confirm('Unlink ' + {{.}} + '? It loses the variables and redeploys if it\'s live.')"><input type="hidden" name="back" value="{{$svc}}"><button class="link bad">Unlink</button></form></div></details></td>{{end}}</tr>{{end}}</table>
@@ -1345,6 +1437,47 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
   <p class="hint">It redeploys with the connection variables if it's live.</p>
   {{template "modal-actions" "Link"}}</form></dialog>{{end}}{{end}}
 </section>
+{{if eq .Svc.Engine "postgres"}}<section class="tab" data-tab="stats">
+{{with .PGErr}}<p class="err">{{.}}</p>{{end}}
+{{if not .PG}}{{if not .PGErr}}<p class="muted">Stats appear once {{.Svc.Name}} is ready.</p>{{end}}{{end}}
+{{with .PG}}
+<div class="tiles stats">
+  <div class="tile"><div class="label">Connections</div><div class="value">{{.Connections.Total}} <span class="of">/ {{.Connections.Max}}</span></div>
+    <div class="sub">{{.Connections.Active}} active · {{.Connections.Idle}} idle{{if .Connections.IdleTxn}} · <span class="bad">{{.Connections.IdleTxn}} idle in transaction</span>{{end}}</div></div>
+  <div class="tile"><div class="label">Cache hit</div><div class="value">{{.CacheHitText}}</div><div class="sub">reads served from memory</div></div>
+  <div class="tile"><div class="label">Database</div><div class="value">{{bytes .Size.Database}}</div>
+    <div class="sub">{{bytes .Size.Tables}} tables · {{bytes .Size.Indexes}} indexes · {{bytes .System}} system</div></div>
+  <div class="tile"><div class="label">Write-ahead log</div><div class="value">{{bytes .Size.WAL}}</div><div class="sub">recent changes, kept for recovery</div></div>
+</div>
+<div class="section-head"><h2 id="queries">Query statistics</h2>{{if and $.CanEdit (not .QueryStats)}}<form method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}/settings"><input type="hidden" name="setting.query_stats" value="on"><button class="primary">Enable</button></form>{{end}}</div>
+{{if .QueryStats}}{{if .Queries}}<div class="card scroll"><table><tr><th>Query</th><th class="num">Calls</th><th class="num">Total</th><th class="num">Mean</th><th class="num">Rows</th></tr>
+{{range .Queries}}<tr><td class="wrap"><code>{{.Query}}</code></td><td class="num">{{.Calls}}</td><td class="num muted">{{num .TotalMS}} ms</td><td class="num muted">{{num .MeanMS}} ms</td><td class="num muted">{{.Rows}}</td></tr>{{end}}
+</table></div><p class="muted">The 10 queries that took the most time in total, since the database last started.</p>
+{{else}}<div class="card"><p class="pad muted">No queries recorded yet.</p></div>{{end}}
+{{else}}<div class="card"><p class="pad muted">Turn on <code>pg_stat_statements</code> to see the slowest and most frequent queries. The database restarts once (a few seconds).</p></div>{{end}}
+<h2>Tables</h2>
+{{if .Tables}}<div class="card scroll"><table><tr><th>Table</th><th class="num">Rows</th><th class="num">Data</th><th class="num">Indexes</th><th class="num">Seq scans</th><th class="num">Index scans</th></tr>
+{{range .Tables}}<tr><td><code>{{.Qualified}}</code></td><td class="num">{{.Rows}}</td><td class="num muted">{{bytes .Data}}</td><td class="num muted">{{bytes .Indexes}}</td><td class="num muted">{{.SeqScan}}</td><td class="num muted">{{.IdxScan}}</td></tr>{{end}}
+</table></div>{{else}}<div class="card"><p class="pad muted">No tables yet.</p></div>{{end}}
+<div class="section-head"><h2 id="vacuum">Vacuum health</h2>{{if $.CanEdit}}<form method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}/vacuum"><button>Vacuum all</button></form>{{end}}</div>
+<div class="tiles stats three">
+  <div class="tile"><div class="label">Dead rows</div><div class="value">{{.DeadRows}}</div><div class="sub">left by updates and deletes</div></div>
+  <div class="tile"><div class="label">Tables needing a vacuum</div><div class="value{{if .Bloated}} bad{{end}}">{{.Bloated}}</div><div class="sub">over 20% dead rows</div></div>
+  <div class="tile"><div class="label">Freeze risk</div><div class="value{{if .FreezeRisk}} bad{{end}}">{{.FreezeRisk}}</div><div class="sub">tables near transaction ID wraparound</div></div>
+</div>
+{{with .ByDead}}<div class="card scroll"><table><tr><th>Table</th><th class="num">Dead rows</th><th class="num">Dead</th><th>Last vacuum</th><th class="num">XID age</th>{{if $.CanEdit}}<th></th>{{end}}</tr>
+{{range .}}<tr><td><code>{{.Qualified}}</code>{{if .Bloated}} <span class="badge failed">needs vacuum</span>{{end}}</td><td class="num">{{.Dead}}</td><td class="num muted">{{printf "%.1f" .DeadPct}}%</td>
+<td class="muted">{{with .Vacuumed}}{{ago .}}{{else}}never{{end}}</td><td class="num muted">{{.XIDAge}}</td>
+{{if $.CanEdit}}<td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions for {{.Qualified}}">⋯</summary><div class="menu-body">
+  <form method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}/vacuum"><input type="hidden" name="table" value="{{.Qualified}}"><button class="link">Vacuum {{.Name}}</button></form></div></details></td>{{end}}</tr>{{end}}
+</table></div>{{else}}<p class="muted">No dead rows: nothing to vacuum.</p>{{end}}
+<h2 id="indexes">Unused indexes</h2>
+{{if .UnusedIndexes}}<div class="card scroll"><table><tr><th>Index</th><th>Table</th><th class="num">Size</th></tr>
+{{range .UnusedIndexes}}<tr><td><code>{{.Name}}</code></td><td class="muted">{{.Table}}</td><td class="num muted">{{bytes .Size}}</td></tr>{{end}}
+</table></div><p class="muted">Never scanned since statistics were last reset: candidates for removal, as each one slows writes. Primary keys and unique indexes aren't listed.</p>
+{{else}}<div class="card"><p class="pad muted">Every index has been used.</p></div>{{end}}
+{{end}}
+</section>{{end}}
 {{if not .Svc.Engine}}<section class="tab" data-tab="vars">
 {{template "vars" (dict "Vars" .OwnVars "Edit" .CanEdit "Action" (print $svc "/variables") "Back" $svc "What" "service"
   "ID" "service-vars" "Level" "h2" "Title" "Variables")}}
@@ -1420,6 +1553,22 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
 <td>{{if not $.CanEdit}}<code>{{$v}}</code>{{else if .Choices}}<select name="setting.{{.Key}}">{{range .Choices}}<option{{if eq . $v}} selected{{end}}>{{.}}</option>{{end}}</select>{{else}}<input name="setting.{{.Key}}" value="{{$v}}" style="width:9rem">{{end}}</td>
 <td class="muted wrap">{{.Description}} <span class="muted">(default <code>{{.Default}}</code>)</span></td></tr>{{end}}
 </table>{{if .CanEdit}}<div class="form"><button class="primary">Save settings</button><p class="hint" style="flex-basis:auto">They apply right away, without a restart where the engine allows.</p></div></form>{{else}}</div>{{end}}{{end}}
+{{if eq .Svc.Engine "postgres"}}<h2 id="credentials">Credentials</h2>
+<div class="card rows">
+<div class="row"><div class="what"><strong>User</strong><span><code>{{index .Svc.Credentials "user"}}</code> on database <code>{{index .Svc.Credentials "database"}}</code></span></div></div>
+<div class="row"><div class="what"><strong>Password</strong><span>Regenerating it redeploys linked services with the new one; connections already open keep working until they close.</span></div>
+  {{if .CanAdmin}}<form class="how" method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/password/rotate" onsubmit="return confirm('Give ' + {{.Svc.Name}} + ' a new password? Linked services redeploy with it.')"><button>Regenerate</button></form>{{end}}</div>
+</div>
+{{with .Extensions}}<div class="section-head"><h2 id="extensions">Extensions</h2>{{if $.CanEdit}}<button type="button" data-modal="add-extension">Add extension</button>{{end}}</div>
+<div class="card"><table class="kv">{{range .}}{{if .Installed}}<tr><td><code>{{.Name}}</code></td><td class="muted wrap">{{.Comment}} <span class="muted">· v{{.Installed}}</span></td>
+  {{if $.CanEdit}}<td class="end">{{if ne .Name "plpgsql"}}<details class="menu row-menu"><summary class="kebab" aria-label="Actions for {{.Name}}">⋯</summary><div class="menu-body">
+    <form method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}/extensions" onsubmit="return confirm('Uninstall ' + {{.Name}} + '? Anything that uses it stops working.')"><input type="hidden" name="name" value="{{.Name}}"><input type="hidden" name="remove" value="1"><button class="link bad">Uninstall</button></form></div></details>{{end}}</td>{{end}}</tr>{{end}}{{end}}</table></div>
+{{if $.CanEdit}}<dialog class="modal wide" id="add-extension" aria-labelledby="add-extension-title"><h2 id="add-extension-title">Add an extension</h2>
+<div class="form"><input type="search" placeholder="Search extensions" aria-label="Search extensions" data-filter="#extension-list" class="full" autocomplete="off">
+<div class="extlist full" id="extension-list">{{range .}}{{if not .Installed}}<form class="extrow" method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}/extensions"><input type="hidden" name="name" value="{{.Name}}">
+  <div><code>{{.Name}}</code> <span class="muted">v{{.Version}}</span><br><span class="muted">{{.Comment}}</span></div><button>Install</button></form>{{end}}{{end}}</div></div>
+<div class="modal-actions"><button type="button" data-close>Close</button></div></dialog>{{end}}{{end}}
+{{end}}
 {{if eq .Svc.Engine "postgres"}}<h2 id="replicas">Read replicas</h2>
 <div class="card"><p class="pad">{{if .Svc.ReadReplicas}}{{.Svc.ReadReplicas}} streaming at <code>{{.Svc.Name}}-replica</code>; linked services get <code>DATABASE_READ_URL</code> and <code>DB_READ_HOST</code>.{{else}}<span class="muted">None. Hot standbys take read queries off the primary.</span>{{end}}</p>
 {{if .CanEdit}}<form class="form" method="post" action="{{$svc}}/settings"><label>Replicas<input name="read_replicas" type="number" min="0" max="5" value="{{.Svc.ReadReplicas}}" style="width:6rem"></label><button>Save</button></form>{{end}}</div>{{end}}

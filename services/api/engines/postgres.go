@@ -34,6 +34,52 @@ func (postgres) Container(version string, c Credentials) Container {
 	}
 }
 
+// Settings are applied with ALTER SYSTEM, which keeps them in the data directory, and a
+// reload; the few that need a restart (marked) get one (Restarter).
+func (postgres) Settings() []Setting {
+	size, duration := `^[0-9]+(kB|MB|GB)$`, `^[0-9]+(ms|s|min|h)?$`
+	return []Setting{
+		{Key: "max_connections", Default: "100", Pattern: `^[1-9][0-9]{0,4}$`, Description: "Most client connections at once (restarts the database)"},
+		{Key: "shared_buffers", Default: "128MB", Pattern: size, Description: "Memory for caching table and index pages (restarts the database)"},
+		{Key: "work_mem", Default: "4MB", Pattern: size, Description: "Memory for each sort or hash in a query, before it spills to disk"},
+		{Key: "maintenance_work_mem", Default: "64MB", Pattern: size, Description: "Memory for VACUUM, CREATE INDEX and similar"},
+		{Key: "effective_cache_size", Default: "4GB", Pattern: size, Description: "The planner's estimate of memory available for caching"},
+		{Key: "statement_timeout", Default: "0", Pattern: duration, Description: "Cancel statements that run longer; 0 for no limit"},
+		{Key: "idle_in_transaction_session_timeout", Default: "0", Pattern: duration, Description: "End sessions left idle inside a transaction; 0 for never"},
+		{Key: "log_min_duration_statement", Default: "-1", Pattern: `^(-1|[0-9]+(ms|s|min)?)$`, Description: "Log statements slower than this; -1 for none"},
+		{Key: "query_stats", Default: "off", Choices: []string{"off", "on"}, Description: "Track query performance with pg_stat_statements (restarts the database)"},
+	}
+}
+
+func (postgres) Configure(*Container, Credentials, map[string]string) {}
+
+func (postgres) ApplyCommands(c Credentials, s map[string]string) [][]string {
+	sql := func(stmt string) []string {
+		return []string{"psql", "-U", c["user"], "-d", c["database"], "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", stmt}
+	}
+	var cmds [][]string
+	for _, st := range (postgres{}).Settings() {
+		if st.Key == "query_stats" {
+			continue
+		}
+		cmds = append(cmds, sql(fmt.Sprintf("ALTER SYSTEM SET %s = '%s'", st.Key, s[st.Key]))) // values match a Pattern: no quotes
+	}
+	if s["query_stats"] == "on" {
+		cmds = append(cmds, sql("ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements'"))
+	} else {
+		cmds = append(cmds, sql("ALTER SYSTEM RESET shared_preload_libraries"))
+	}
+	cmds = append(cmds, sql("SELECT pg_reload_conf()"))
+	if s["query_stats"] == "on" {
+		cmds = append(cmds, sql("CREATE EXTENSION IF NOT EXISTS pg_stat_statements"))
+	}
+	return cmds
+}
+
+func (postgres) PendingRestart(c Credentials) []string {
+	return []string{"psql", "-U", c["user"], "-d", c["database"], "-XAtc", "SELECT count(*) > 0 FROM pg_settings WHERE pending_restart"}
+}
+
 func (postgres) BuildHints() map[string]string {
 	return map[string]string{"RAILPACK_PHP_EXTENSIONS": "pdo_pgsql,pgsql"}
 }

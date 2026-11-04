@@ -114,6 +114,13 @@ type Configurable interface {
 	ApplyCommands(c Credentials, s map[string]string) [][]string
 }
 
+// Restarter is optionally implemented by Configurable engines some of whose settings only
+// take effect on a restart. PendingRestart is a command run inside the container, after
+// ApplyCommands, that prints "t" when a restart is needed.
+type Restarter interface {
+	PendingRestart(c Credentials) []string
+}
+
 // Effective fills in defaults for settings the user hasn't changed.
 func Effective(e Engine, overrides map[string]string) map[string]string {
 	conf, ok := e.(Configurable)

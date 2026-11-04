@@ -92,7 +92,15 @@ func (s *server) applyEngineSettings(ctx context.Context, svc Service) error {
 		return nil
 	}
 	if cmds := conf.ApplyCommands(svc.Credentials, engines.Effective(e, svc.SettingOverrides)); cmds != nil {
-		return runInContainer(ctx, svc.Container, cmds)
+		if err := runInContainer(ctx, svc.Container, cmds); err != nil {
+			return err
+		}
+		if r, ok := e.(engines.Restarter); ok {
+			if out, err := dockerOutput(ctx, append([]string{"exec", svc.Container}, r.PendingRestart(svc.Credentials)...)...); err == nil && out == "t" {
+				return s.restartForSettings(ctx, svc, e)
+			}
+		}
+		return nil
 	}
 	slog.Info("recreating to apply settings", "service", svc.Name)
 	if err := s.setServiceState(ctx, svc.ID, svcProvisioning, ""); err != nil {
@@ -101,6 +109,24 @@ func (s *server) applyEngineSettings(ctx context.Context, svc Service) error {
 	docker(ctx, io.Discard, "rm", "-f", engineContainer(svc))
 	if err := s.startEngine(ctx, svc); err != nil {
 		s.setServiceState(ctx, svc.ID, svcFailed, err.Error())
+		return err
+	}
+	return s.setServiceState(ctx, svc.ID, svcReady, "")
+}
+
+// restartForSettings restarts an engine's container in place, on the same data, for
+// settings it only reads at startup.
+func (s *server) restartForSettings(ctx context.Context, svc Service, e engines.Engine) error {
+	slog.Info("restarting to apply settings", "service", svc.Name)
+	if err := s.setServiceState(ctx, svc.ID, svcProvisioning, "restarting to apply settings"); err != nil {
+		return err
+	}
+	err := docker(ctx, io.Discard, "restart", svc.Container)
+	if err == nil {
+		err = waitFor(ctx, svc.Container, e.ReadyCheck(svc.Credentials), engineReadyTimeout)
+	}
+	if err != nil {
+		s.setServiceState(ctx, svc.ID, svcFailed, "restarting to apply settings: "+err.Error())
 		return err
 	}
 	return s.setServiceState(ctx, svc.ID, svcReady, "")
