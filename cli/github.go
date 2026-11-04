@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
+	"time"
 )
 
 type repoLink struct {
@@ -14,6 +18,7 @@ type repoLink struct {
 	Repo, Branch                  string
 	RootDir                       string `json:"root_dir"`
 	Previews                      bool
+	WaitForCI                     bool `json:"wait_for_ci"`
 }
 
 func githubCmd(args []string) error {
@@ -22,6 +27,7 @@ func githubCmd(args []string) error {
 	branch := flags.String("branch", "", "branch to deploy (default: the repository's default branch)")
 	dir := flags.String("dir", "", "build from this subdirectory (monorepos)")
 	previews := flags.Bool("previews", false, "a preview environment for each pull request into the branch")
+	waitCI := flags.Bool("wait-for-ci", false, "deploy pushes only once the commit's checks pass")
 	noDeploy := flags.Bool("no-deploy", false, "link without deploying the branch's latest commit now")
 	worker := flags.Bool("worker", false, "create the service as a worker if it doesn't exist")
 	pos := parseFlags(flags, args)
@@ -64,7 +70,11 @@ func githubCmd(args []string) error {
 			if l.RootDir != "" {
 				repo += " (" + l.RootDir + ")"
 			}
-			fmt.Fprintf(tw, "%s/%s/%s\t%s\t%s\t%s\n", l.Project, l.Environment, l.Service, repo, l.Branch, onOff(l.Previews))
+			branch := l.Branch
+			if l.WaitForCI {
+				branch += " (after CI)"
+			}
+			fmt.Fprintf(tw, "%s/%s/%s\t%s\t%s\t%s\n", l.Project, l.Environment, l.Service, repo, branch, onOff(l.Previews))
 		}
 		return tw.Flush()
 	case pos[0] == "repos":
@@ -92,7 +102,7 @@ func githubCmd(args []string) error {
 		if *worker {
 			typ = "worker"
 		}
-		body := map[string]any{"repo": pos[1], "branch": *branch, "dir": *dir, "previews": *previews, "deploy": !*noDeploy}
+		body := map[string]any{"repo": pos[1], "branch": *branch, "dir": *dir, "previews": *previews, "wait_for_ci": *waitCI, "deploy": !*noDeploy}
 		var resp struct {
 			GitHub     *repoLink   `json:"github"`
 			Deployment *deployment `json:"deployment"`
@@ -103,6 +113,9 @@ func githubCmd(args []string) error {
 		}
 		l := resp.GitHub
 		fmt.Printf("Linked %s to %s: pushes to %s deploy it", t, l.Repo, l.Branch)
+		if l.WaitForCI {
+			fmt.Print(" once CI passes")
+		}
 		if l.Previews {
 			fmt.Printf(", and pull requests into %s get preview environments", l.Branch)
 		}
@@ -115,6 +128,17 @@ func githubCmd(args []string) error {
 			return follow(*resp.Deployment)
 		}
 		return nil
+	case pos[0] == "deploy" && len(pos) <= 2:
+		t := tf.resolve(".")
+		ref := ""
+		if len(pos) == 2 {
+			ref = pos[1]
+		}
+		var d deployment
+		if err := sendJSON(http.MethodPost, t.servicePath()+"/github/deploy", map[string]string{"ref": ref}, &d); err != nil {
+			return err
+		}
+		return follow(d)
 	case pos[0] == "unlink":
 		t := tf.resolve(".")
 		if err := sendJSON(http.MethodDelete, t.servicePath()+"/github", nil, nil); err != nil {
@@ -129,7 +153,7 @@ func githubCmd(args []string) error {
 		fmt.Println("Disconnected. The app is still installed on GitHub; uninstall it there too if you're done with it.")
 		return nil
 	}
-	return errors.New("usage: neo github [status | repos | link owner/repo [--branch b] [--dir d] [--previews] | unlink | disconnect <installation>]")
+	return errors.New("usage: neo github [status | repos | link owner/repo [--branch b] [--dir d] [--previews] [--wait-for-ci] | deploy [ref] | unlink | disconnect <installation>]")
 }
 
 func onOff(b bool) string {
@@ -137,4 +161,43 @@ func onOff(b bool) string {
 		return "on"
 	}
 	return "off"
+}
+
+// githubLogin signs in with GitHub's device flow: the platform holds the device code and
+// hands back a neocloud token once the code is entered at GitHub.
+func githubLogin() error {
+	var start struct {
+		Handle          string `json:"handle"`
+		UserCode        string `json:"user_code"`
+		VerificationURI string `json:"verification_uri"`
+		ExpiresIn       int    `json:"expires_in"`
+		Interval        int    `json:"interval"`
+	}
+	if err := sendJSON(http.MethodPost, "/v1/auth/github/device", nil, &start); err != nil {
+		return err
+	}
+	fmt.Printf("Open %s and enter the code:\n\n    %s\n\nWaiting for GitHub...", start.VerificationURI, start.UserCode)
+	host, _ := os.Hostname()
+	deadline := time.Now().Add(time.Duration(start.ExpiresIn) * time.Second)
+	for time.Now().Before(deadline) {
+		time.Sleep(time.Duration(max(start.Interval, 5)) * time.Second)
+		req, _ := json.Marshal(map[string]string{"handle": start.Handle, "token_name": "neo CLI on " + host})
+		resp, err := http.Post(apiURL+"/v1/auth/github/device/poll", "application/json", bytes.NewReader(req))
+		if err != nil {
+			return unreachable(err)
+		}
+		if resp.StatusCode == http.StatusAccepted {
+			resp.Body.Close()
+			fmt.Print(".")
+			continue
+		}
+		fmt.Println()
+		var auth authResponse
+		if err := decode(resp, &auth); err != nil {
+			return err
+		}
+		return saveLogin(auth)
+	}
+	fmt.Println()
+	return errors.New("the code expired; run neo login --github again")
 }

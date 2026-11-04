@@ -106,6 +106,11 @@ func authenticate(path string, body map[string]string) error {
 	if err := sendJSON(http.MethodPost, path, body, &resp); err != nil {
 		return err
 	}
+	return saveLogin(resp)
+}
+
+// saveLogin keeps a sign-in's token and picks its first workspace.
+func saveLogin(resp authResponse) error {
 	c := credentials{Token: resp.Token, Email: resp.User.Email}
 	if len(resp.Workspaces) > 0 {
 		c.Workspace = resp.Workspaces[0].Slug
@@ -156,6 +161,11 @@ func signupCmd(args []string) error {
 }
 
 func loginCmd(args []string) error {
+	for _, a := range args {
+		if a == "--github" || a == "-github" {
+			return githubLogin()
+		}
+	}
 	body, err := emailAndPassword(args, "login")
 	if err != nil {
 		return err

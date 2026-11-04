@@ -275,6 +275,7 @@ var publicRoutes = map[string]bool{
 	"GET /login": true, "POST /login": true, "GET /signup": true, "POST /signup": true, "GET /invite/{token}": true,
 	"GET /forgot": true, "POST /forgot": true, "GET /reset/{token}": true, "POST /reset/{token}": true,
 	"POST /webhooks/github": true, "GET /login/github": true, "GET /github/callback": true,
+	"POST /v1/auth/github/device": true, "POST /v1/auth/github/device/poll": true,
 }
 
 // Routes for a signed-in user that don't act in a workspace.

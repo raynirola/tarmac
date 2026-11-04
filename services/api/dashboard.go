@@ -36,6 +36,7 @@ func (s *server) dashboardRoutes(mux *router) {
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/backup", s.actionBackup)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/github", s.actionLinkRepo)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/github/unlink", s.actionUnlinkRepo)
+	mux.HandleFunc("POST /p/{project}/{env}/{service}/github/deploy", s.actionDeployRef)
 }
 
 func (s *server) pageHome(w http.ResponseWriter, r *http.Request) {
@@ -465,7 +466,8 @@ func (s *server) actionLinkRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	link, d, err := s.linkRepo(context.WithoutCancel(r.Context()), svc,
-		linkRequest{Repo: r.FormValue("repo"), Branch: r.FormValue("branch"), Dir: r.FormValue("dir"), Previews: r.FormValue("previews") != ""})
+		linkRequest{Repo: r.FormValue("repo"), Branch: r.FormValue("branch"), Dir: r.FormValue("dir"), Previews: r.FormValue("previews") != "",
+			WaitForCI: r.FormValue("wait_for_ci") != ""})
 	if link != nil {
 		auditNote(r.Context(), "repo", link.Repo)
 		auditNote(r.Context(), "branch", link.Branch)
@@ -483,6 +485,20 @@ func (s *server) actionLinkRepo(w http.ResponseWriter, r *http.Request) {
 		flash += " Deploying its latest commit failed: " + err.Error()
 	}
 	http.Redirect(w, r, fmt.Sprintf("/p/%s/%s/%s?flash=%s", svc.env.project.Name, svc.env.Name, svc.Name, url.QueryEscape(flash)), http.StatusSeeOther)
+}
+
+func (s *server) actionDeployRef(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.pathService(r)
+	var d *Deployment
+	if err == nil {
+		d, err = s.deployRef(context.WithoutCancel(r.Context()), svc, r.FormValue("ref"))
+	}
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	auditNote(r.Context(), "ref", r.FormValue("ref"))
+	http.Redirect(w, r, "/deployments/"+d.ID, http.StatusSeeOther)
 }
 
 func (s *server) actionUnlinkRepo(w http.ResponseWriter, r *http.Request) {
@@ -774,12 +790,17 @@ const serviceHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{
   <dt>Repository</dt><dd><a href="https://github.com/{{.Repo}}" target="_blank">{{.Repo}}</a>{{with .RootDir}} <span class="muted">/{{.}}</span>{{end}}</dd>
   <dt>Deploys</dt><dd>every push to <code>{{.Branch}}</code></dd>
   <dt>Previews</dt><dd>{{if .Previews}}a preview environment for each pull request into <code>{{.Branch}}</code>{{else}}<span class="muted">off</span>{{end}}</dd>
-</dl><form method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}/github/unlink" style="margin:.4rem 0 0"><button class="link">Unlink</button></form></div>
+  {{if .WaitForCI}}<dt>CI</dt><dd>pushes deploy once the commit's checks pass</dd>{{end}}
+</dl><div class="actions" style="margin:.6rem 0 0">
+  <form method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}/github/deploy" class="console" style="margin:0"><input name="ref" placeholder="branch, tag or commit (default {{.Branch}})" style="max-width:18rem"><button>Deploy from GitHub</button></form>
+  <form method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}/github/unlink" style="margin:0"><button class="link">Unlink</button></form></div>
+<p class="muted" style="margin:.4rem 0 0">Skip a push with <code>[skip deploy]</code> in the commit message.</p></div>
 {{else}}{{if .CanLink}}<form class="card" method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/github" style="padding:.8rem">
   <div class="actions console" style="margin:0 0 .6rem"><input name="repo" list="repos" placeholder="owner/repo" required>
   <datalist id="repos">{{range .Repos}}<option value="{{.FullName}}">{{end}}</datalist>
   <input name="branch" placeholder="branch (default branch)" style="max-width:12rem"><input name="dir" placeholder="subdirectory (optional)" style="max-width:12rem"></div>
   <label class="muted" style="display:inline-flex;gap:.4rem;align-items:center;margin:0 1rem .6rem 0"><input type="checkbox" name="previews" value="1"> a preview environment for each pull request</label>
+  <label class="muted" style="display:inline-flex;gap:.4rem;align-items:center;margin:0 1rem .6rem 0"><input type="checkbox" name="wait_for_ci" value="1"> wait for CI to pass</label>
   <button class="primary">Link and deploy</button></form>
 {{else}}<p class="muted">Connect GitHub on the <a href="/workspace#github">workspace page</a> to deploy this service on every push.</p>{{end}}{{end}}
 {{end}}

@@ -59,11 +59,13 @@ func (s *server) takeOAuthState(r *http.Request) (oauthState, error) {
 	if nonce == "" || err != nil || c.Value != nonce {
 		return oauthState{}, badRequestf("this GitHub sign-in didn't start here, or took too long; try again")
 	}
-	v, ok := s.oauthStates.LoadAndDelete(nonce)
-	if !ok || time.Now().After(v.(oauthState).expires) {
+	v, _ := s.oauthStates.Load(nonce)
+	st, ok := v.(oauthState)
+	if !ok || st.purpose == "confirm" || time.Now().After(st.expires) {
 		return oauthState{}, badRequestf("this GitHub sign-in expired; try again")
 	}
-	return v.(oauthState), nil
+	s.oauthStates.Delete(nonce)
+	return st, nil
 }
 
 func (s *server) needGitHub(w http.ResponseWriter) bool {
@@ -222,12 +224,9 @@ func (s *server) installCallback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) pendingInstall(nonce string) (oauthState, bool) {
-	v, ok := s.oauthStates.Load(nonce)
-	if !ok {
-		return oauthState{}, false
-	}
-	st := v.(oauthState)
-	return st, st.purpose == "confirm" && time.Now().Before(st.expires)
+	v, _ := s.oauthStates.Load(nonce)
+	st, ok := v.(oauthState)
+	return st, ok && st.purpose == "confirm" && time.Now().Before(st.expires)
 }
 
 // pageConfirmInstall asks to connect an installation to the current workspace.
@@ -440,8 +439,9 @@ type linkRequest struct {
 	Repo     string `json:"repo"`     // owner/name
 	Branch   string `json:"branch"`   // default: the repository's default branch
 	Dir      string `json:"dir"`      // build from this subdirectory
-	Previews bool   `json:"previews"` // pull requests into the branch get preview environments
-	Deploy   *bool  `json:"deploy"`   // deploy the branch's latest commit now (default true)
+	Previews  bool  `json:"previews"`    // pull requests into the branch get preview environments
+	WaitForCI bool  `json:"wait_for_ci"` // pushes deploy once the commit's checks pass
+	Deploy    *bool `json:"deploy"`      // deploy the branch's latest commit now (default true)
 }
 
 // linkRepo links a service to a repository branch, and deploys its latest commit.
@@ -492,23 +492,78 @@ func (s *server) linkRepo(ctx context.Context, svc Service, req linkRequest) (*R
 	if err != nil {
 		return nil, nil, err
 	}
-	if _, err := s.db.Exec(ctx, `INSERT INTO service_repos (service_id, installation_id, repo, repo_id, branch, root_dir, previews)
-		VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (service_id) DO UPDATE SET installation_id = EXCLUDED.installation_id,
-		repo = EXCLUDED.repo, repo_id = EXCLUDED.repo_id, branch = EXCLUDED.branch, root_dir = EXCLUDED.root_dir, previews = EXCLUDED.previews`,
-		svc.ID, inst, repo.FullName, repo.ID, branch, dir, req.Previews); err != nil {
+	if _, err := s.db.Exec(ctx, `INSERT INTO service_repos (service_id, installation_id, repo, repo_id, branch, root_dir, previews, wait_for_ci)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (service_id) DO UPDATE SET installation_id = EXCLUDED.installation_id,
+		repo = EXCLUDED.repo, repo_id = EXCLUDED.repo_id, branch = EXCLUDED.branch, root_dir = EXCLUDED.root_dir, previews = EXCLUDED.previews,
+		wait_for_ci = EXCLUDED.wait_for_ci`,
+		svc.ID, inst, repo.FullName, repo.ID, branch, dir, req.Previews, req.WaitForCI); err != nil {
 		return nil, nil, err
 	}
 	link, err := s.repoLink(ctx, svc.ID)
 	if err != nil || (req.Deploy != nil && !*req.Deploy) {
 		return link, nil, err
 	}
+	c := commitOf(head, repo.FullName, branch, inst)
+	d, err := s.deployCommit(ctx, svc, c, dir, fmt.Sprintf("linked to %s: deploying %s on %s: %s", repo.FullName, c.Short(), branch, c.Message))
+	return link, d, err
+}
+
+func commitOf(head ghCommit, repo, branch string, inst int64) GitCommit {
 	author := head.Commit.Author.Name
 	if head.Author != nil && head.Author.Login != "" {
 		author = head.Author.Login
 	}
-	c := GitCommit{Repo: repo.FullName, SHA: head.SHA, Branch: branch, Message: firstLine(head.Commit.Message), Author: author, Installation: inst}
-	d, err := s.deployCommit(ctx, svc, c, dir, fmt.Sprintf("linked to %s: deploying %s on %s: %s", repo.FullName, c.Short(), branch, c.Message))
-	return link, d, err
+	return GitCommit{Repo: repo, SHA: head.SHA, Branch: branch, Message: firstLine(head.Commit.Message), Author: author, Installation: inst}
+}
+
+// deployRef deploys a branch, tag or commit of the service's repository now, e.g. to
+// go back to an older commit, or to deploy without pushing.
+func (s *server) deployRef(ctx context.Context, svc Service, ref string) (*Deployment, error) {
+	link, err := s.repoLink(ctx, svc.ID)
+	if err != nil {
+		return nil, err
+	}
+	if link == nil {
+		return nil, conflictf("%s isn't linked to a repository; neo github link owner/repo first", svc.Name)
+	}
+	if ref = strings.TrimSpace(ref); ref == "" {
+		ref = link.Branch
+	}
+	head, err := s.github.commit(ctx, link.Installation, link.Repo, ref)
+	if isGitHubStatus(err, http.StatusNotFound) || isGitHubStatus(err, http.StatusUnprocessableEntity) {
+		return nil, notFoundf("%s has no branch, tag or commit %s", link.Repo, ref)
+	}
+	if err != nil {
+		return nil, err
+	}
+	branch := ""
+	if ref == link.Branch {
+		branch = ref
+	}
+	c := commitOf(head, link.Repo, branch, link.Installation)
+	return s.deployCommit(ctx, svc, c, link.RootDir, fmt.Sprintf("deploying %s of %s by request (%s): %s", c.Short(), link.Repo, ref, c.Message))
+}
+
+// handleDeployRef deploys {"ref"?} (default: the linked branch's latest commit).
+func (s *server) handleDeployRef(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Ref string }
+	if r.ContentLength > 0 {
+		if err := decodeJSON(r, &req); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	svc, err := s.pathService(r)
+	var d *Deployment
+	if err == nil {
+		d, err = s.deployRef(context.WithoutCancel(r.Context()), svc, req.Ref)
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	auditNote(r.Context(), "ref", req.Ref)
+	writeJSON(w, http.StatusCreated, d)
 }
 
 func (s *server) unlinkRepo(ctx context.Context, svc Service) error {
@@ -645,4 +700,101 @@ func (s *server) handleUnlinkRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// expireOAuthStates forgets sign-ins and connections that were never finished.
+func (s *server) expireOAuthStates() {
+	s.oauthStates.Range(func(k, v any) bool {
+		var expires time.Time
+		switch x := v.(type) {
+		case oauthState:
+			expires = x.expires
+		case deviceSession:
+			expires = x.expires
+		}
+		if time.Now().After(expires) {
+			s.oauthStates.Delete(k)
+		}
+		return true
+	})
+}
+
+// --- signing in from the CLI with GitHub's device flow
+
+type deviceSession struct {
+	code    deviceCode
+	expires time.Time
+	next    time.Time // GitHub's minimum polling interval
+}
+
+// handleStartDevice starts a device sign-in. The CLI gets a handle and the code to type
+// at GitHub; the device code itself never leaves the server.
+func (s *server) handleStartDevice(w http.ResponseWriter, r *http.Request) {
+	if s.github == nil {
+		writeErr(w, notFoundf("GitHub isn't configured on this platform"))
+		return
+	}
+	dc, err := s.github.startDevice(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	handle, _ := newSecret("neod_")
+	interval := time.Duration(max(dc.Interval, 5)) * time.Second
+	s.oauthStates.Store(handle, deviceSession{code: dc, expires: time.Now().Add(time.Duration(dc.ExpiresIn) * time.Second), next: time.Now().Add(interval)})
+	writeJSON(w, http.StatusCreated, map[string]any{"handle": handle, "user_code": dc.UserCode, "verification_uri": dc.VerificationURI,
+		"expires_in": dc.ExpiresIn, "interval": int(interval.Seconds())})
+}
+
+// handlePollDevice takes {"handle", "token_name"?}: 202 while waiting, then the same
+// response as a password login.
+func (s *server) handlePollDevice(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Handle    string `json:"handle"`
+		TokenName string `json:"token_name"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	v, ok := s.oauthStates.Load(req.Handle)
+	ds, isDevice := v.(deviceSession)
+	if !ok || !isDevice || !strings.HasPrefix(req.Handle, "neod_") || time.Now().After(ds.expires) {
+		s.oauthStates.Delete(req.Handle)
+		writeErr(w, badRequestf("that sign-in expired; run neo login --github again"))
+		return
+	}
+	if time.Now().Before(ds.next) {
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "pending"})
+		return
+	}
+	ds.next = time.Now().Add(time.Duration(max(ds.code.Interval, 5)) * time.Second)
+	s.oauthStates.Store(req.Handle, ds)
+	token, err := s.github.pollDevice(r.Context(), ds.code.DeviceCode)
+	if errors.Is(err, errDevicePending) {
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "pending"})
+		return
+	}
+	if err != nil {
+		s.oauthStates.Delete(req.Handle)
+		writeErr(w, err)
+		return
+	}
+	s.oauthStates.Delete(req.Handle)
+	gu, err := s.github.user(r.Context(), token)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	u, err := s.githubSignIn(r.Context(), gu, nil)
+	if err != nil {
+		s.auditAs(r, User{Email: gu.Email}, "", "account.login", "github:"+gu.Login, http.StatusForbidden, map[string]any{"error": err.Error()})
+		writeErr(w, err)
+		return
+	}
+	if req.TokenName == "" {
+		req.TokenName = "neo CLI"
+	}
+	s.auditAs(r, u, "", "account.login", u.Email, http.StatusOK, map[string]any{"via": "github", "github": gu.Login, "token": req.TokenName})
+	s.respondWithToken(w, r, u, req.TokenName, http.StatusOK)
 }

@@ -411,3 +411,159 @@ func (g *githubApp) comment(ctx context.Context, installation int64, fullName st
 	err = g.call(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/issues/%d/comments", fullName, pr), token, map[string]string{"body": body}, &out)
 	return out.ID, err
 }
+
+// --- GitHub Deployments: the "View deployment" button on commits and pull requests
+
+// createDeployment records a deployment of sha to environment on GitHub. It never
+// blocks on the repository's own status checks (required_contexts is empty).
+func (g *githubApp) createDeployment(ctx context.Context, installation int64, fullName, sha, environment, description string, transient, production bool) (int64, error) {
+	token, err := g.installationToken(ctx, installation)
+	if err != nil {
+		return 0, err
+	}
+	var out struct {
+		ID int64 `json:"id"`
+	}
+	err = g.call(ctx, http.MethodPost, "/repos/"+fullName+"/deployments", token, map[string]any{
+		"ref": sha, "environment": environment, "description": description, "auto_merge": false, "required_contexts": []string{},
+		"transient_environment": transient, "production_environment": production,
+	}, &out)
+	return out.ID, err
+}
+
+// deploymentStatus moves a GitHub deployment along: queued, in_progress, success,
+// failure, error or inactive. A success marks the environment's earlier ones inactive.
+func (g *githubApp) deploymentStatus(ctx context.Context, installation int64, fullName string, id int64, state, environmentURL, logURL, description string) error {
+	token, err := g.installationToken(ctx, installation)
+	if err != nil {
+		return err
+	}
+	if len(description) > 140 {
+		description = description[:137] + "..."
+	}
+	body := map[string]any{"state": state, "log_url": logURL, "description": description, "auto_inactive": true}
+	if environmentURL != "" {
+		body["environment_url"] = environmentURL
+	}
+	return g.call(ctx, http.MethodPost, fmt.Sprintf("/repos/%s/deployments/%d/statuses", fullName, id), token, body, nil)
+}
+
+// --- CI: the check suites on a commit
+
+type checkSuite struct {
+	Status     string `json:"status"`     // queued, in_progress, completed
+	Conclusion string `json:"conclusion"` // success, failure, neutral, cancelled, skipped, timed_out, action_required...
+	App        struct {
+		Slug string `json:"slug"`
+		Name string `json:"name"`
+	} `json:"app"`
+	LatestCheckRuns int `json:"latest_check_runs_count"`
+}
+
+func (g *githubApp) checkSuites(ctx context.Context, installation int64, fullName, sha string) ([]checkSuite, error) {
+	token, err := g.installationToken(ctx, installation)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		CheckSuites []checkSuite `json:"check_suites"`
+	}
+	err = g.call(ctx, http.MethodGet, "/repos/"+fullName+"/commits/"+sha+"/check-suites?per_page=100", token, nil, &out)
+	return out.CheckSuites, err
+}
+
+// ciResult sums up a commit's CI: suites from other apps that ran checks. ok and done
+// are both false while any is still going.
+func (g *githubApp) ciResult(suites []checkSuite) (done, ok bool, summary string) {
+	var ran, failed []string
+	for _, cs := range suites {
+		if cs.App.Slug == g.slug || cs.LatestCheckRuns == 0 {
+			continue // ours, or a suite GitHub made that nothing ran in
+		}
+		if cs.Status != "completed" {
+			return false, false, cs.App.Name + " is still running"
+		}
+		ran = append(ran, cs.App.Name)
+		switch cs.Conclusion {
+		case "success", "neutral", "skipped":
+		default:
+			failed = append(failed, cs.App.Name+" "+cs.Conclusion)
+		}
+	}
+	if len(failed) > 0 {
+		return true, false, strings.Join(failed, ", ")
+	}
+	if len(ran) == 0 {
+		return false, false, "no checks have run yet"
+	}
+	return true, true, strings.Join(ran, ", ") + " passed"
+}
+
+// --- device flow: signing in from the CLI. The device code stays on the server; the
+// CLI only ever sees the short user code.
+
+type deviceCode struct {
+	DeviceCode      string `json:"device_code"`
+	UserCode        string `json:"user_code"`
+	VerificationURI string `json:"verification_uri"`
+	ExpiresIn       int    `json:"expires_in"`
+	Interval        int    `json:"interval"`
+}
+
+func (g *githubApp) startDevice(ctx context.Context) (deviceCode, error) {
+	var dc deviceCode
+	err := g.oauthPost(ctx, "/login/device/code", url.Values{"client_id": {g.clientID}}, &dc)
+	if err == nil && dc.DeviceCode == "" {
+		err = badRequestf("GitHub didn't start a device sign-in; is Device Flow enabled in the app's settings?")
+	}
+	return dc, err
+}
+
+var errDevicePending = errors.New("authorization pending")
+
+// pollDevice returns a user token once the user has entered the code, errDevicePending
+// until then.
+func (g *githubApp) pollDevice(ctx context.Context, deviceCode string) (string, error) {
+	var out struct {
+		AccessToken string `json:"access_token"`
+		Error       string `json:"error"`
+	}
+	if err := g.oauthPost(ctx, "/login/oauth/access_token", url.Values{"client_id": {g.clientID}, "device_code": {deviceCode},
+		"grant_type": {"urn:ietf:params:oauth:grant-type:device_code"}}, &out); err != nil {
+		return "", err
+	}
+	switch out.Error {
+	case "":
+		return out.AccessToken, nil
+	case "authorization_pending", "slow_down":
+		return "", errDevicePending
+	case "expired_token":
+		return "", badRequestf("the code expired; run neo login --github again")
+	case "access_denied":
+		return "", &apiError{http.StatusForbidden, "GitHub sign-in was cancelled"}
+	default:
+		return "", badRequestf("GitHub sign-in failed: %s", strings.ReplaceAll(out.Error, "_", " "))
+	}
+}
+
+func (g *githubApp) oauthPost(ctx context.Context, path string, form url.Values, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, g.web+path, strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	resp, err := g.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var e struct {
+		Error string `json:"error"`
+	}
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if json.Unmarshal(b, &e) == nil && e.Error == "device_flow_disabled" {
+		return badRequestf("Device Flow isn't enabled for the GitHub app; tick \"Enable Device Flow\" in its settings")
+	}
+	return json.Unmarshal(b, out)
+}

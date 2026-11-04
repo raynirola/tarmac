@@ -44,6 +44,18 @@ type GitCommit struct {
 	Author       string `json:"author,omitempty"`
 	PR           int    `json:"pr,omitempty"`
 	Installation int64  `json:"installation"`
+	Deployment   int64  `json:"github_deployment,omitempty"` // GitHub's record of it, for the "View deployment" button
+}
+
+// skipDeploy reports whether a commit message asks not to deploy it.
+func skipDeploy(message string) bool {
+	m := strings.ToLower(message)
+	for _, marker := range []string{"[skip deploy]", "[deploy skip]", "[no deploy]", "[skip ci]", "[ci skip]"} {
+		if strings.Contains(m, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c GitCommit) Short() string {
@@ -69,6 +81,7 @@ type RepoLink struct {
 	Branch       string    `json:"branch"`
 	RootDir      string    `json:"root_dir,omitempty"`
 	Previews     bool      `json:"previews"`
+	WaitForCI    bool      `json:"wait_for_ci"`
 	Installation int64     `json:"installation"`
 	CreatedAt    time.Time `json:"created_at"`
 	repoID       int64
@@ -76,8 +89,8 @@ type RepoLink struct {
 
 func (s *server) repoLink(ctx context.Context, serviceID string) (*RepoLink, error) {
 	var l RepoLink
-	err := s.db.QueryRow(ctx, `SELECT repo, branch, root_dir, previews, installation_id, created_at, repo_id FROM service_repos WHERE service_id = $1`,
-		serviceID).Scan(&l.Repo, &l.Branch, &l.RootDir, &l.Previews, &l.Installation, &l.CreatedAt, &l.repoID)
+	err := s.db.QueryRow(ctx, `SELECT repo, branch, root_dir, previews, wait_for_ci, installation_id, created_at, repo_id FROM service_repos WHERE service_id = $1`,
+		serviceID).Scan(&l.Repo, &l.Branch, &l.RootDir, &l.Previews, &l.WaitForCI, &l.Installation, &l.CreatedAt, &l.repoID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -191,8 +204,19 @@ func archiveDir(dir, dst string) error {
 	return errors.Join(err, tw.Close(), gz.Close(), f.Close())
 }
 
+// githubEnvironment names a service's environment on GitHub, e.g. shop/production/web.
+func githubEnvironment(svc Service) string {
+	return fmt.Sprintf("%s/%s/%s", svc.env.project.Name, svc.env.Name, svc.Name)
+}
+
 // deployCommit builds and deploys a commit to a service.
 func (s *server) deployCommit(ctx context.Context, svc Service, c GitCommit, rootDir, reason string) (*Deployment, error) {
+	id, err := s.github.createDeployment(ctx, c.Installation, c.Repo, c.SHA, githubEnvironment(svc), firstLine(reason),
+		svc.env.ExpiresAt != nil, svc.env.IsDefault)
+	if err != nil {
+		slog.Warn("creating a GitHub deployment; deploying without one", "repo", c.Repo, "err", err)
+	}
+	c.Deployment = id
 	src, key, err := s.prepareSource(ctx, c, rootDir)
 	if err != nil {
 		s.failedCommit(ctx, svc, c, err)
@@ -210,8 +234,12 @@ func (s *server) deployCommit(ctx context.Context, svc Service, c GitCommit, roo
 // failedCommit reports a commit that couldn't even start deploying.
 func (s *server) failedCommit(ctx context.Context, svc Service, c GitCommit, err error) {
 	slog.Warn("deploying from GitHub", "service", svc.Name, "repo", c.Repo, "sha", c.Short(), "err", err)
-	s.github.setStatus(context.WithoutCancel(ctx), c.Installation, c.Repo, c.SHA, "error",
-		fmt.Sprintf("%s/p/%s/%s/%s", s.dashboardURL, svc.env.project.Name, svc.env.Name, svc.Name), err.Error(), statusContext(svc))
+	ctx = context.WithoutCancel(ctx)
+	page := fmt.Sprintf("%s/p/%s/%s/%s", s.dashboardURL, svc.env.project.Name, svc.env.Name, svc.Name)
+	s.github.setStatus(ctx, c.Installation, c.Repo, c.SHA, "error", page, err.Error(), statusContext(svc))
+	if c.Deployment != 0 {
+		s.github.deploymentStatus(ctx, c.Installation, c.Repo, c.Deployment, "error", "", page, err.Error())
+	}
 }
 
 func statusContext(svc Service) string {
@@ -234,29 +262,36 @@ func (s *server) reportToGitHub(ctx context.Context, d Deployment, event string)
 		if err != nil {
 			return
 		}
-		target := s.dashboardURL + "/deployments/" + d.ID
-		state, desc := "pending", ""
+		logURL := s.dashboardURL + "/deployments/" + d.ID
+		target, envURL := logURL, ""
+		state, ghState, desc := "pending", "in_progress", ""
 		switch event {
 		case "deploy.started":
 			desc = "building and deploying"
 		case "deploy.awaiting_approval":
-			desc = svc.env.Name + " is protected: waiting for approval"
+			ghState, desc = "queued", svc.env.Name+" is protected: waiting for approval"
 		case "deploy.approved":
 			desc = "approved; building and deploying"
 		case "deploy.succeeded":
-			state, desc = "success", "deployed"
+			state, ghState, desc = "success", "success", "deployed"
 			if d.URL != "" {
-				state, desc, target = "success", "live at "+d.URL, d.URL
+				desc, target, envURL = "live at "+d.URL, d.URL, d.URL
 			}
 		case "deploy.failed":
-			state, desc = "failure", firstLine(d.Error)
+			state, ghState, desc = "failure", "failure", firstLine(d.Error)
 		case "deploy.rejected":
-			state, desc = "error", "rejected"
+			state, ghState, desc = "error", "error", "rejected"
 		default:
 			return
 		}
-		if err := s.github.setStatus(ctx, d.Git.Installation, d.Git.Repo, d.Git.SHA, state, target, desc, statusContext(svc)); err != nil {
+		g := d.Git
+		if err := s.github.setStatus(ctx, g.Installation, g.Repo, g.SHA, state, target, desc, statusContext(svc)); err != nil {
 			slog.Warn("reporting a commit status", "deployment", d.ID, "err", err)
+		}
+		if g.Deployment != 0 {
+			if err := s.github.deploymentStatus(ctx, g.Installation, g.Repo, g.Deployment, ghState, envURL, logURL, desc); err != nil {
+				slog.Warn("reporting a GitHub deployment status", "deployment", d.ID, "err", err)
+			}
 		}
 	}()
 }
@@ -310,6 +345,8 @@ func (s *server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 			err = s.onPullRequest(ctx, body)
 		case "installation":
 			err = s.onInstallation(ctx, body)
+		case "check_suite":
+			err = s.onCheckSuite(ctx, body)
 		}
 		if err != nil {
 			slog.Warn("GitHub webhook", "event", event, "delivery", delivery, "err", err)
@@ -340,15 +377,18 @@ type pushEvent struct {
 
 // linkedServices are the services linked to a repository's branch, through an installation.
 func (s *server) linkedServices(ctx context.Context, installation, repoID int64, branch string, previewsOnly bool) ([]Service, []RepoLink, error) {
-	rows, err := s.db.Query(ctx, `SELECT sr.service_id, sr.root_dir FROM service_repos sr
+	rows, err := s.db.Query(ctx, `SELECT sr.service_id, sr.root_dir, sr.wait_for_ci FROM service_repos sr
 		WHERE sr.installation_id = $1 AND sr.repo_id = $2 AND sr.branch = $3 AND (sr.previews OR NOT $4)`, installation, repoID, branch, previewsOnly)
 	if err != nil {
 		return nil, nil, err
 	}
-	type row struct{ id, dir string }
+	type row struct {
+		id, dir string
+		ci      bool
+	}
 	found, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 		var x row
-		return x, r.Scan(&x.id, &x.dir)
+		return x, r.Scan(&x.id, &x.dir, &x.ci)
 	})
 	if err != nil {
 		return nil, nil, err
@@ -360,7 +400,7 @@ func (s *server) linkedServices(ctx context.Context, installation, repoID int64,
 		if err != nil {
 			return nil, nil, err
 		}
-		svcs, links = append(svcs, svc), append(links, RepoLink{RootDir: x.dir})
+		svcs, links = append(svcs, svc), append(links, RepoLink{RootDir: x.dir, WaitForCI: x.ci})
 	}
 	return svcs, links, nil
 }
@@ -387,16 +427,28 @@ func (s *server) onPush(ctx context.Context, body []byte) error {
 	}
 	for i, svc := range svcs {
 		ctx := withWorkspace(ctx, svc.env.project.WorkspaceID)
-		reason := fmt.Sprintf("push %s to %s by %s: %s", c.Short(), branch, c.Author, c.Message)
-		d, err := s.deployCommit(ctx, svc, c, links[i].RootDir, reason)
+		target := fmt.Sprintf("%s/%s/%s", svc.env.project.Name, svc.env.Name, svc.Name)
 		details := map[string]any{"repo": c.Repo, "sha": c.Short(), "branch": branch, "by": c.Author}
+		reason := fmt.Sprintf("push %s to %s by %s: %s", c.Short(), branch, c.Author, c.Message)
+		if ev.HeadCommit != nil && skipDeploy(ev.HeadCommit.Message) {
+			s.auditSystem(svc.env.project.WorkspaceID, "github.push_skipped", target, details)
+			continue
+		}
+		if links[i].WaitForCI {
+			if err := s.awaitCI(ctx, svc, c, reason); err != nil {
+				details["error"] = err.Error()
+			}
+			s.auditSystem(svc.env.project.WorkspaceID, "github.push_waiting_for_ci", target, details)
+			continue
+		}
+		d, err := s.deployCommit(ctx, svc, c, links[i].RootDir, reason)
 		if d != nil {
 			details["deployment"] = d.ID
 		}
 		if err != nil {
 			details["error"] = err.Error()
 		}
-		s.auditSystem(svc.env.project.WorkspaceID, "github.push", fmt.Sprintf("%s/%s/%s", svc.env.project.Name, svc.env.Name, svc.Name), details)
+		s.auditSystem(svc.env.project.WorkspaceID, "github.push", target, details)
 	}
 	return nil
 }
@@ -543,6 +595,7 @@ func (s *server) deletePreview(ctx context.Context, base Environment, repoID int
 	if err != nil {
 		return err
 	}
+	s.retireGitHubDeployments(ctx, e)
 	if err := s.teardownEnvironment(ctx, e); err != nil {
 		return err
 	}
@@ -638,4 +691,113 @@ func (s *server) onInstallation(ctx context.Context, body []byte) error {
 		s.auditSystem(ws, "github.uninstalled", ev.Installation.Account.Login, nil)
 	}
 	return err
+}
+
+// retireGitHubDeployments marks an environment's latest GitHub deployments inactive, so
+// pull requests stop offering a link to a preview that's gone.
+func (s *server) retireGitHubDeployments(ctx context.Context, e Environment) {
+	rows, err := s.db.Query(ctx, `SELECT DISTINCT ON (d.service_id) d.git FROM deployments d JOIN services s ON s.id = d.service_id
+		WHERE s.environment_id = $1 AND d.git ? 'github_deployment' ORDER BY d.service_id, d.created_at DESC`, e.ID)
+	if err != nil {
+		return
+	}
+	commits, err := pgx.CollectRows(rows, pgx.RowTo[GitCommit])
+	if err != nil {
+		return
+	}
+	for _, c := range commits {
+		s.github.deploymentStatus(ctx, c.Installation, c.Repo, c.Deployment, "inactive", "", "", "preview deleted")
+	}
+}
+
+// --- waiting for CI
+
+// awaitCI holds a commit until its checks pass. A newer push replaces a waiting one.
+func (s *server) awaitCI(ctx context.Context, svc Service, c GitCommit, reason string) error {
+	if _, err := s.db.Exec(ctx, `INSERT INTO pending_commits (service_id, git, reason) VALUES ($1, $2, $3)
+		ON CONFLICT (service_id) DO UPDATE SET git = EXCLUDED.git, reason = EXCLUDED.reason, created_at = now()`, svc.ID, c, reason); err != nil {
+		return err
+	}
+	return s.github.setStatus(ctx, c.Installation, c.Repo, c.SHA, "pending",
+		fmt.Sprintf("%s/p/%s/%s/%s", s.dashboardURL, svc.env.project.Name, svc.env.Name, svc.Name), "waiting for CI to pass", statusContext(svc))
+}
+
+// onCheckSuite deploys waiting commits once all their checks have finished and passed,
+// and drops them if any failed.
+func (s *server) onCheckSuite(ctx context.Context, body []byte) error {
+	var ev struct {
+		Action     string `json:"action"`
+		CheckSuite struct {
+			HeadSHA string `json:"head_sha"`
+		} `json:"check_suite"`
+		Repository   ghRepo `json:"repository"`
+		Installation struct {
+			ID int64 `json:"id"`
+		} `json:"installation"`
+	}
+	if err := json.Unmarshal(body, &ev); err != nil {
+		return err
+	}
+	if ev.Action != "completed" {
+		return nil
+	}
+	return s.releaseCommit(ctx, ev.Installation.ID, ev.Repository.FullName, ev.CheckSuite.HeadSHA)
+}
+
+func (s *server) releaseCommit(ctx context.Context, installation int64, repo, sha string) error {
+	rows, err := s.db.Query(ctx, `SELECT service_id FROM pending_commits WHERE git->>'sha' = $1 AND git->>'repo' = $2 AND (git->>'installation')::bigint = $3`,
+		sha, repo, installation)
+	if err != nil {
+		return err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	suites, err := s.github.checkSuites(ctx, installation, repo, sha)
+	if err != nil {
+		return err
+	}
+	done, ok, summary := s.github.ciResult(suites)
+	if !done {
+		return nil
+	}
+	for _, id := range ids {
+		var c GitCommit
+		var reason string
+		// Claim it, so a second check_suite event can't deploy it twice.
+		err := s.db.QueryRow(ctx, `DELETE FROM pending_commits WHERE service_id = $1 AND git->>'sha' = $2 RETURNING git, reason`, id, sha).Scan(&c, &reason)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		svc, err := s.serviceByID(ctx, id)
+		if err != nil {
+			return err
+		}
+		ctx := withWorkspace(ctx, svc.env.project.WorkspaceID)
+		target := fmt.Sprintf("%s/%s/%s", svc.env.project.Name, svc.env.Name, svc.Name)
+		if !ok {
+			s.github.setStatus(ctx, c.Installation, c.Repo, c.SHA, "failure",
+				fmt.Sprintf("%s/p/%s", s.dashboardURL, target), "not deployed: "+summary, statusContext(svc))
+			s.auditSystem(svc.env.project.WorkspaceID, "github.ci_failed", target, map[string]any{"sha": c.Short(), "checks": summary})
+			continue
+		}
+		link, err := s.repoLink(ctx, svc.ID)
+		if err != nil || link == nil {
+			continue // unlinked while waiting
+		}
+		d, err := s.deployCommit(ctx, svc, c, link.RootDir, reason+" (CI: "+summary+")")
+		details := map[string]any{"repo": c.Repo, "sha": c.Short(), "checks": summary}
+		if d != nil {
+			details["deployment"] = d.ID
+		}
+		if err != nil {
+			details["error"] = err.Error()
+		}
+		s.auditSystem(svc.env.project.WorkspaceID, "github.push", target, details)
+	}
+	return nil
 }

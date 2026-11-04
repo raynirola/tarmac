@@ -22,6 +22,7 @@ the project's default environment, and the folder's name.
 
 account and workspace
   neo signup / neo login [--email e]      sign in (password from a prompt, or stdin); NEO_TOKEN for CI
+  neo login --github                      sign in with GitHub (enter a code at github.com)
   neo logout / neo whoami
   neo password forgot [--email e]         email a reset link
   neo password reset <link>               choose a new password
@@ -36,7 +37,9 @@ account and workspace
   neo notify test <name> / neo notify rm <name>
 
   neo deploy [dir] [--worker]             build and deploy a folder (creates what's missing)
-  neo github link owner/repo [--branch b] [--dir d] [--previews]   deploy on every push (and preview PRs)
+  neo github link owner/repo [--branch b] [--dir d] [--previews] [--wait-for-ci]
+                                          deploy on every push (and preview PRs); [skip deploy] skips one
+  neo github deploy [ref]                 deploy a branch, tag or commit now
   neo github [status | repos | unlink]    the workspace's GitHub connection and linked services
   neo link [-p project] [-e env] [-s service]   remember them for this folder
   neo unlink

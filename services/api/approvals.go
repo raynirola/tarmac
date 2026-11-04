@@ -193,6 +193,7 @@ func (s *server) runReaper() {
 		s.db.Exec(ctx, `DELETE FROM password_resets WHERE expires_at < now() - interval '1 day'`)
 		s.db.Exec(ctx, `DELETE FROM notification_deliveries WHERE at < now() - interval '30 days'`)
 		s.db.Exec(ctx, `DELETE FROM github_deliveries WHERE received_at < now() - interval '7 days'`)
+		s.expireOAuthStates()
 		rows, err := s.db.Query(ctx,
 			`SELECT p.workspace_id, p.slug, e.slug FROM environments e JOIN projects p ON p.id = e.project_id
 			 WHERE e.expires_at < now() AND NOT e.protected AND NOT e.is_default`)
