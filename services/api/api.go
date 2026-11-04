@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -42,7 +43,7 @@ func (s *server) handleCreateDeployment(w http.ResponseWriter, r *http.Request) 
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	go s.runDeployment(d, src)
+	go s.runDeployment(d, src, "")
 	writeJSON(w, http.StatusCreated, d)
 }
 
@@ -63,6 +64,39 @@ func (s *server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+// handleUpdateProject changes app settings: {"pre_deploy": "php artisan migrate --force"}.
+// They apply from the next deploy.
+func (s *server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !namePattern.MatchString(name) {
+		writeErr(w, badRequestf("invalid app name %q", name))
+		return
+	}
+	var req struct {
+		PreDeploy *string `json:"pre_deploy"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, badRequestf("invalid JSON: %v", err))
+		return
+	}
+	if err := s.ensureProject(r.Context(), name); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if req.PreDeploy != nil {
+		if err := s.setPreDeploy(r.Context(), name, *req.PreDeploy); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	p, err := s.getProject(r.Context(), name, 20)
+	if err != nil {
+		writeErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, p)

@@ -7,14 +7,18 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"neocloud/api/engines"
 )
 
 const (
@@ -42,10 +46,13 @@ func (s *server) lockApp(name string) *sync.Mutex {
 }
 
 // runDeployment builds src, starts it, and switches the app's route to it once it answers HTTP.
-// It runs in the background after the upload request returns.
-func (s *server) runDeployment(d Deployment, src string) {
+// With src empty it redeploys the live image instead, e.g. after a config change (reason).
+// It runs in the background after the request that created d returns.
+func (s *server) runDeployment(d Deployment, src, reason string) {
 	ctx := context.Background()
-	defer os.RemoveAll(src)
+	if src != "" {
+		defer os.RemoveAll(src)
+	}
 
 	mu := s.lockApp(d.Project)
 	mu.Lock()
@@ -58,6 +65,9 @@ func (s *server) runDeployment(d Deployment, src string) {
 	}
 	defer f.Close()
 	log := deployLog{f}
+	if reason != "" {
+		log.step("redeploying: %s", reason)
+	}
 
 	if err := s.deploy(ctx, d, src, log); err != nil {
 		log.step("deploy failed: %v", err)
@@ -68,12 +78,27 @@ func (s *server) runDeployment(d Deployment, src string) {
 }
 
 func (s *server) deploy(ctx context.Context, d Deployment, src string, log deployLog) error {
-	if err := s.setStatus(ctx, d.ID, statusBuilding, ""); err != nil {
-		return err
-	}
-	image := fmt.Sprintf("neo/%s:%s", d.Project, d.ID)
-	if err := s.build(ctx, image, src, log); err != nil {
-		return fmt.Errorf("build: %w", err)
+	var image string
+	if src == "" {
+		// Resolved under the app lock, so a deploy that finished while we waited isn't rolled back.
+		live, err := s.liveDeployment(ctx, d.Project)
+		if err != nil {
+			return fmt.Errorf("finding the live image to redeploy: %w", err)
+		}
+		image = live.Image
+		log.step("reusing image %s", image)
+	} else {
+		if err := s.setStatus(ctx, d.ID, statusBuilding, ""); err != nil {
+			return err
+		}
+		image = fmt.Sprintf("neo/%s:%s", d.Project, d.ID)
+		config, err := s.buildConfig(ctx, d.Project)
+		if err != nil {
+			return err
+		}
+		if err := s.build(ctx, image, src, config, log); err != nil {
+			return fmt.Errorf("build: %w", err)
+		}
 	}
 	if err := s.setImage(ctx, d.ID, image); err != nil {
 		return err
@@ -82,8 +107,29 @@ func (s *server) deploy(ctx context.Context, d Deployment, src string, log deplo
 	if err := s.setStatus(ctx, d.ID, statusDeploying, ""); err != nil {
 		return err
 	}
+	envFile, cleanup, nvars, err := s.containerEnv(ctx, d.Project)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
+	command, err := s.preDeploy(ctx, d.Project)
+	if err != nil {
+		return err
+	}
+	if command != "" {
+		log.step("running pre-deploy command: %s", command)
+		err := docker(ctx, log, "run", "--rm", "--label", "neo.app="+d.Project,
+			"--network", appNetwork(d.Project), "--env-file", envFile,
+			"--entrypoint", "/bin/sh", image, "-c", command)
+		if err != nil {
+			return fmt.Errorf("pre-deploy command failed (%w); the previous deployment keeps serving", err)
+		}
+	}
+
 	container := fmt.Sprintf("neo-%s-%s", d.Project, d.ID)
-	port, err := s.start(ctx, d, image, container, log)
+	log.step("starting container %s with %d environment variables", container, nvars)
+	port, err := s.start(ctx, d, image, container, envFile, log)
 	if err != nil {
 		return err
 	}
@@ -120,9 +166,42 @@ func (s *server) deploy(ctx context.Context, d Deployment, src string, log deplo
 	return nil
 }
 
+// buildConfig returns the variables for an app's Railpack build: hints from its attached
+// databases' engines (e.g. the PHP extensions their clients need), then the app's whole
+// environment, as on Railway. Frameworks like Laravel cache config at build time, so they
+// need the real values then; the cost is that such a cache can end up in the image.
+func (s *server) buildConfig(ctx context.Context, project string) ([]string, error) {
+	atts, err := s.attachments(ctx, project)
+	if err != nil {
+		return nil, err
+	}
+	var hints []map[string]string
+	for _, a := range atts {
+		if e, ok := engines.Get(a.Type); ok {
+			if h, ok := e.(engines.BuildHinter); ok {
+				hints = append(hints, h.BuildHints())
+			}
+		}
+	}
+	merged := engines.MergeBuildHints(hints...)
+
+	vars, err := s.appEnv(ctx, project)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range vars {
+		merged[v.Key] = v.Value
+	}
+	var config []string
+	for _, k := range slices.Sorted(maps.Keys(merged)) {
+		config = append(config, k+"="+merged[k])
+	}
+	return config, nil
+}
+
 // build turns src into an image: with the app's Dockerfile if it has one, otherwise
 // with a Railpack plan (language auto-detection) fed to BuildKit.
-func (s *server) build(ctx context.Context, image, src string, log deployLog) error {
+func (s *server) build(ctx context.Context, image, src string, config []string, log deployLog) error {
 	if _, err := os.Stat(filepath.Join(src, "Dockerfile")); err == nil {
 		log.step("building with Dockerfile")
 		return docker(ctx, log, "build", "--progress=plain", "-t", image, src)
@@ -130,24 +209,58 @@ func (s *server) build(ctx context.Context, image, src string, log deployLog) er
 
 	log.step("no Dockerfile found, detecting the app with Railpack")
 	plan := filepath.Join(src, "railpack-plan.json")
-	cmd := exec.CommandContext(ctx, s.railpack, "prepare", src, "--plan-out", plan, "--error-missing-start")
+	args := []string{"prepare", src, "--plan-out", plan, "--error-missing-start"}
+	for _, kv := range config {
+		if k, v, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "RAILPACK_") {
+			log.step("build config: %s=%s", k, v)
+		}
+		args = append(args, "--env", kv)
+	}
+	cmd := exec.CommandContext(ctx, s.railpack, args...)
 	cmd.Env = append(os.Environ(), "NO_COLOR=1")
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("railpack: %w", err)
 	}
 	log.step("building image")
-	return docker(ctx, log, "buildx", "build", "--progress=plain",
-		"--build-arg", "BUILDKIT_SYNTAX="+railpackFrontend, "-f", plan, "-t", image, "--load", src)
+	build := exec.CommandContext(ctx, "docker", "buildx", "build", "--progress=plain",
+		"--build-arg", "BUILDKIT_SYNTAX="+railpackFrontend, "-f", plan, "-t", image, "--load")
+	// Railpack plans read the variables given to prepare as BuildKit secrets.
+	build.Env = os.Environ()
+	for _, kv := range config {
+		k, _, _ := strings.Cut(kv, "=")
+		build.Args = append(build.Args, "--secret", "id="+k+",env="+k)
+		build.Env = append(build.Env, kv)
+	}
+	build.Args = append(build.Args, src)
+	build.Stdout, build.Stderr = log, log
+	return build.Run()
 }
 
-// start runs the image on a free host port and returns that port.
-func (s *server) start(ctx context.Context, d Deployment, image, container string, log deployLog) (int, error) {
+// containerEnv writes the app's environment to an env file and makes sure its
+// private network exists: everything a container of the app needs to run.
+func (s *server) containerEnv(ctx context.Context, project string) (envFile string, cleanup func(), n int, err error) {
+	vars, err := s.appEnv(ctx, project)
+	if err != nil {
+		return "", nil, 0, err
+	}
+	env := make(map[string]string, len(vars))
+	for _, v := range vars {
+		env[v.Key] = v.Value
+	}
+	if err := ensureNetwork(ctx, appNetwork(project)); err != nil {
+		return "", nil, 0, fmt.Errorf("creating app network: %w", err)
+	}
+	envFile, cleanup, err = writeEnvFile(env)
+	return envFile, cleanup, len(env), err
+}
+
+// start runs the image on the app's private network and a free host port, and returns that port.
+func (s *server) start(ctx context.Context, d Deployment, image, container, envFile string, log deployLog) (int, error) {
 	used, err := s.usedPorts(ctx)
 	if err != nil {
 		return 0, err
 	}
-	log.step("starting container %s", container)
 	for range 5 {
 		port := hostPortMin + rand.IntN(hostPortMax-hostPortMin+1)
 		if used[port] {
@@ -156,7 +269,8 @@ func (s *server) start(ctx context.Context, d Deployment, image, container strin
 		err = docker(ctx, log, "run", "-d", "--name", container,
 			"--restart", "unless-stopped", "--memory", "512m", "--cpus", "1",
 			"--label", "neo.app="+d.Project, "--label", "neo.deployment="+d.ID,
-			"-e", fmt.Sprintf("PORT=%d", appPort), "-p", fmt.Sprintf("%d:%d", port, appPort), image)
+			"--network", appNetwork(d.Project), "--env-file", envFile,
+			"-p", fmt.Sprintf("%d:%d", port, appPort), image)
 		if err == nil {
 			return port, nil
 		}
@@ -201,19 +315,48 @@ func (s *server) destroyProject(ctx context.Context, name string) error {
 	for _, c := range containers {
 		docker(ctx, io.Discard, "rm", "-f", c)
 	}
+	atts, err := s.attachments(ctx, name)
+	if err != nil {
+		return err
+	}
+	for _, a := range atts {
+		if a.db.Container != "" {
+			docker(ctx, io.Discard, "network", "disconnect", "-f", appNetwork(name), a.db.Container)
+		}
+	}
+	docker(ctx, io.Discard, "network", "rm", appNetwork(name))
 	if err := s.routes.Delete(ctx, name); err != nil {
 		return fmt.Errorf("removing route: %w", err)
 	}
 	return s.deleteProject(ctx, name)
 }
 
-// recoverInterrupted fails deploys that were mid-flight when the API last stopped.
+// recoverInterrupted fails deploys and database provisioning that were mid-flight
+// when the API last stopped, and removes the containers they had started.
 func (s *server) recoverInterrupted(ctx context.Context) error {
 	containers, err := s.failInterrupted(ctx)
-	for _, c := range containers {
+	if err != nil {
+		return err
+	}
+	dbContainers, err := s.failInterruptedDatabases(ctx)
+	for _, c := range append(containers, dbContainers...) {
 		if c != "" {
 			docker(ctx, io.Discard, "rm", "-f", c)
 		}
+	}
+	return err
+}
+
+func appNetwork(project string) string { return "neo-app-" + project }
+
+// ensureNetwork creates a Docker network if it doesn't exist yet.
+func ensureNetwork(ctx context.Context, name string) error {
+	if _, err := dockerOutput(ctx, "network", "inspect", name); err == nil {
+		return nil
+	}
+	_, err := dockerOutput(ctx, "network", "create", "--label", "neo.network=app", name)
+	if err != nil && strings.Contains(err.Error(), "already exists") {
+		return nil
 	}
 	return err
 }

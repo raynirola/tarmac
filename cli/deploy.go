@@ -1,0 +1,169 @@
+package main
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+func deploy(args []string) error {
+	flags := flag.NewFlagSet("deploy", flag.ExitOnError)
+	name := flags.String("name", "", "app name (default: the folder name)")
+	pos := parseFlags(flags, args)
+	dir := "."
+	if len(pos) > 0 {
+		dir = pos[0]
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	if *name == "" {
+		*name = slugify(filepath.Base(abs))
+	}
+
+	files, err := sourceFiles(abs)
+	if err != nil {
+		return err
+	}
+	if len(files) == 0 {
+		return fmt.Errorf("no files to deploy in %s", abs)
+	}
+	fmt.Printf("Deploying %s from %s (%d files)\n", *name, abs, len(files))
+
+	pr, pw := io.Pipe()
+	go func() { pw.CloseWithError(writeTarGz(pw, abs, files)) }()
+	resp, err := http.Post(apiURL+"/v1/projects/"+url.PathEscape(*name)+"/deployments", "application/gzip", pr)
+	if err != nil {
+		return unreachable(err)
+	}
+	var d deployment
+	if err := decode(resp, &d); err != nil {
+		return err
+	}
+	return follow(d)
+}
+
+// follow streams a deployment's log until it's live or has failed.
+func follow(d deployment) error {
+	fmt.Printf("Deployment %s: %s/deployments/%s\n\n", d.ID, apiURL, d.ID)
+	offset := "0"
+	for {
+		resp, err := http.Get(fmt.Sprintf("%s/v1/deployments/%s/logs?offset=%s", apiURL, d.ID, offset))
+		if err != nil {
+			return unreachable(err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			return decode(resp, nil)
+		}
+		io.Copy(os.Stdout, resp.Body)
+		resp.Body.Close()
+		offset = resp.Header.Get("X-Next-Offset")
+
+		switch resp.Header.Get("X-Deployment-Status") {
+		case "live":
+			fmt.Printf("\n✓ %s is live at %s\n", d.Project, d.URL)
+			return nil
+		case "superseded":
+			fmt.Printf("\n✓ deployed, and already replaced by a newer deployment\n")
+			return nil
+		case "failed":
+			return fmt.Errorf("deployment failed; full log at %s/deployments/%s", apiURL, d.ID)
+		}
+		time.Sleep(700 * time.Millisecond)
+	}
+}
+
+// followIfAny follows the redeploy a config change triggered, or explains why there's none.
+func followIfAny(d *deployment, app string) error {
+	if d == nil {
+		fmt.Printf("%s isn't deployed yet; the change applies on its first deploy.\n", app)
+		return nil
+	}
+	fmt.Printf("Redeploying %s...\n", app)
+	return follow(*d)
+}
+
+// sourceFiles lists the files to upload, relative to dir. In a git checkout it
+// honors .gitignore; otherwise (or if git lists nothing, e.g. inside an ignored
+// folder) it skips VCS and dependency folders.
+func sourceFiles(dir string) ([]string, error) {
+	var files []string
+	out, err := exec.Command("git", "-C", dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard").Output()
+	if err == nil {
+		for _, f := range strings.Split(string(out), "\x00") {
+			// ls-files also lists tracked files that were deleted from disk.
+			if info, err := os.Lstat(filepath.Join(dir, f)); f != "" && err == nil && info.Mode().IsRegular() {
+				files = append(files, f)
+			}
+		}
+		if len(files) > 0 {
+			return files, nil
+		}
+	}
+
+	skip := map[string]bool{".git": true, "node_modules": true, "vendor": true, ".venv": true, "__pycache__": true, ".DS_Store": true, ".env": true}
+	err = filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p != dir && skip[e.Name()] {
+			if e.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if e.Type().IsRegular() {
+			rel, _ := filepath.Rel(dir, p)
+			files = append(files, rel)
+		}
+		return nil
+	})
+	return files, err
+}
+
+func writeTarGz(w io.Writer, dir string, files []string) error {
+	gz := gzip.NewWriter(w)
+	tw := tar.NewWriter(gz)
+	for _, name := range files {
+		if err := addFile(tw, dir, name); err != nil {
+			return err
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	return gz.Close()
+}
+
+func addFile(tw *tar.Writer, dir, name string) error {
+	f, err := os.Open(filepath.Join(dir, name))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	h, err := tar.FileInfoHeader(info, "")
+	if err != nil {
+		return err
+	}
+	h.Name = filepath.ToSlash(name)
+	if err := tw.WriteHeader(h); err != nil {
+		return err
+	}
+	_, err = io.Copy(tw, f)
+	return err
+}
