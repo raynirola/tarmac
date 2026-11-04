@@ -1,0 +1,368 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"text/tabwriter"
+	"time"
+)
+
+type service struct {
+	Name         string      `json:"name"`
+	Type         string      `json:"type"`
+	Engine       string      `json:"engine"`
+	Version      string      `json:"version"`
+	Status       string      `json:"status"`
+	Error        string      `json:"error"`
+	URL          string      `json:"url"`
+	PrivateHost  string      `json:"private_host"`
+	StartCommand string      `json:"start_command"`
+	PreDeploy    string      `json:"pre_deploy"`
+	Live         *deployment `json:"live"`
+	Latest       *deployment `json:"latest"`
+	Links        []struct {
+		Target, Engine, Prefix string
+	} `json:"links"`
+	LinkedBy []string `json:"linked_by"`
+	ConnURL  string   `json:"connection_url"`
+}
+
+type environment struct {
+	Name     string    `json:"name"`
+	Default  bool      `json:"default"`
+	Services []service `json:"services"`
+}
+
+type project struct {
+	Name         string        `json:"name"`
+	Environments []environment `json:"environments"`
+}
+
+func table() *tabwriter.Writer { return tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0) }
+
+func ago(ts string) string {
+	t, err := time.Parse(time.RFC3339Nano, ts)
+	if err != nil {
+		return ts
+	}
+	switch d := time.Since(t); {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	}
+	return t.Format("Jan 2")
+}
+
+func status(args []string) error {
+	flags := flag.NewFlagSet("status", flag.ExitOnError)
+	tf := addTargetFlags(flags)
+	parseFlags(flags, args)
+	t := tf.resolve(".")
+	fmt.Printf("Target:   %s\n", t)
+	var svc service
+	if err := getJSON(t.servicePath(), &svc); err != nil {
+		fmt.Printf("Status:   %v\n(`neo deploy` creates it)\n", err)
+		return nil
+	}
+	fmt.Printf("Type:     %s%s\n", svc.Type, strings.TrimSpace(" "+svc.Engine+" "+svc.Version))
+	fmt.Printf("Status:   %s\n", svc.Status)
+	if svc.URL != "" {
+		fmt.Printf("URL:      %s\n", svc.URL)
+	}
+	fmt.Printf("Private:  %s (within %s)\n", svc.PrivateHost, t.Environment)
+	if svc.Live != nil {
+		fmt.Printf("Live:     %s, deployed %s\n", svc.Live.ID, ago(svc.Live.CreatedAt))
+	}
+	for _, l := range svc.Links {
+		as := ""
+		if l.Prefix != "" {
+			as = " as " + l.Prefix + "_*"
+		}
+		fmt.Printf("Linked:   %s (%s)%s\n", l.Target, l.Engine, as)
+	}
+	fmt.Printf("Dashboard: %s/p/%s/%s/%s\n", apiURL, t.Project, t.Environment, t.Service)
+	return nil
+}
+
+func openCmd(args []string) error {
+	flags := flag.NewFlagSet("open", flag.ExitOnError)
+	tf := addTargetFlags(flags)
+	parseFlags(flags, args)
+	t := tf.resolve(".")
+	fmt.Printf("%s/p/%s/%s/%s\n", apiURL, url.PathEscape(t.Project), url.PathEscape(t.Environment), url.PathEscape(t.Service))
+	return nil
+}
+
+func projects([]string) error {
+	var ps []project
+	if err := getJSON("/v1/projects", &ps); err != nil {
+		return err
+	}
+	if len(ps) == 0 {
+		fmt.Println("No projects yet. Run `neo deploy` in an app folder.")
+		return nil
+	}
+	tw := table()
+	fmt.Fprintln(tw, "PROJECT\tENVIRONMENTS")
+	for _, p := range ps {
+		var envs []string
+		for _, e := range p.Environments {
+			envs = append(envs, e.Name)
+		}
+		fmt.Fprintf(tw, "%s\t%s\n", p.Name, strings.Join(envs, ", "))
+	}
+	return tw.Flush()
+}
+
+func projectCmd(args []string) error {
+	flags := flag.NewFlagSet("project", flag.ExitOnError)
+	yes := flags.Bool("yes", false, "don't ask for confirmation")
+	env := flags.String("env", "production", "name of the project's first environment")
+	pos := parseFlags(flags, args)
+	if len(pos) != 2 || (pos[0] != "create" && pos[0] != "delete") {
+		return errors.New("usage: neo project create <name> [--env first-env] | neo project delete <name> [--yes]")
+	}
+	name := pos[1]
+	if pos[0] == "create" {
+		var p project
+		if err := sendJSON(http.MethodPost, "/v1/projects", map[string]string{"name": name, "environment": *env}, &p); err != nil {
+			return err
+		}
+		fmt.Printf("Created project %s with environment %s (its default).\n", p.Name, *env)
+		return nil
+	}
+	if err := confirm("This deletes "+name+": every environment, service, deployment and database with its data.", name, *yes); err != nil {
+		return err
+	}
+	if err := sendJSON(http.MethodDelete, "/v1/projects/"+url.PathEscape(name), nil, nil); err != nil {
+		return err
+	}
+	fmt.Println("Deleted project", name)
+	return nil
+}
+
+const envUsage = `usage:
+  neo env                                  list the project's environments
+  neo env create <name> [--from env] [--default]
+  neo env clone <from> <name> [--default]  copy services, variables and links; fresh databases
+  neo env rename <name> <new-name>         its apps' URLs follow
+  neo env default <name>                   make it the default (short URLs, used when -e is omitted)
+  neo env delete <name> [--yes]`
+
+func envCmd(args []string) error {
+	flags := flag.NewFlagSet("env", flag.ExitOnError)
+	tf := addTargetFlags(flags)
+	from := flags.String("from", "", "environment to clone services, variables and links from")
+	makeDefault := flags.Bool("default", false, "make the new environment the project's default")
+	yes := flags.Bool("yes", false, "don't ask for confirmation")
+	pos := parseFlags(flags, args)
+	t := tf.resolve(".")
+	verb := "list"
+	if len(pos) > 0 {
+		verb = pos[0]
+	}
+	envPath := func(name string) string { return t.projectPath() + "/environments/" + url.PathEscape(name) }
+
+	switch {
+	case verb == "list" && len(pos) <= 1:
+		var p project
+		if err := getJSON(t.projectPath(), &p); err != nil {
+			return err
+		}
+		tw := table()
+		fmt.Fprintln(tw, "ENVIRONMENT\tDEFAULT\tSERVICES")
+		for _, e := range p.Environments {
+			def := ""
+			if e.Default {
+				def = "★"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%d\n", e.Name, def, len(e.Services))
+		}
+		return tw.Flush()
+
+	case verb == "create" && len(pos) == 2, verb == "clone" && len(pos) == 3:
+		name, src := pos[1], *from
+		if verb == "clone" {
+			name, src = pos[2], pos[1]
+		}
+		var e environment
+		if err := sendJSON(http.MethodPost, t.projectPath()+"/environments",
+			map[string]any{"name": name, "from": src, "default": *makeDefault}, &e); err != nil {
+			return err
+		}
+		note := ""
+		if e.Default {
+			note = " (now the default)"
+		}
+		fmt.Printf("Created environment %s in %s%s.\n", e.Name, t.Project, note)
+		if src != "" {
+			fmt.Printf("Copied %s's services, variables and links; its databases are provisioning fresh and empty.\n", src)
+			fmt.Printf("Deploy apps into it with: neo deploy -e %s\n", e.Name)
+		}
+		return nil
+
+	case verb == "rename" && len(pos) == 3:
+		old, name := pos[1], pos[2]
+		if err := sendJSON(http.MethodPatch, envPath(old), map[string]string{"name": name}, nil); err != nil {
+			return err
+		}
+		// Keep folders linked to the old name working.
+		links := loadLinks()
+		for dir, l := range links {
+			if l.Project == t.Project && l.Environment == old {
+				l.Environment = name
+				links[dir] = l
+			}
+		}
+		if err := saveLinks(links); err != nil {
+			return err
+		}
+		fmt.Printf("Renamed %s/%s to %s; its apps' URLs moved with it.\n", t.Project, old, name)
+		return nil
+
+	case verb == "default" && len(pos) == 2:
+		if err := sendJSON(http.MethodPatch, envPath(pos[1]), map[string]bool{"default": true}, nil); err != nil {
+			return err
+		}
+		fmt.Printf("%s is now %s's default environment; its apps have the short URLs.\n", pos[1], t.Project)
+		return nil
+
+	case verb == "delete" && len(pos) == 2:
+		name := pos[1]
+		if err := confirm("This deletes "+t.Project+"/"+name+" with all its services and their data.", name, *yes); err != nil {
+			return err
+		}
+		if err := sendJSON(http.MethodDelete, envPath(name), nil, nil); err != nil {
+			return err
+		}
+		fmt.Println("Deleted environment", name)
+		return nil
+	}
+	return errors.New(envUsage)
+}
+
+func services(args []string) error {
+	flags := flag.NewFlagSet("services", flag.ExitOnError)
+	tf := addTargetFlags(flags)
+	parseFlags(flags, args)
+	t := tf.resolve(".")
+	var e environment
+	if err := getJSON(t.envPath(), &e); err != nil {
+		return err
+	}
+	if len(e.Services) == 0 {
+		fmt.Printf("No services in %s/%s yet.\n", t.Project, t.Environment)
+		return nil
+	}
+	tw := table()
+	fmt.Fprintln(tw, "SERVICE\tTYPE\tSTATUS\tURL / PRIVATE ADDRESS")
+	for _, s := range e.Services {
+		addr := s.PrivateHost
+		if s.URL != "" && s.Live != nil {
+			addr = s.URL
+		}
+		typ := s.Type
+		if s.Engine != "" {
+			typ += " (" + s.Engine + " " + s.Version + ")"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", s.Name, typ, s.Status, addr)
+	}
+	return tw.Flush()
+}
+
+func serviceCmd(args []string) error {
+	flags := flag.NewFlagSet("service", flag.ExitOnError)
+	tf := addTargetFlags(flags)
+	worker := flags.Bool("worker", false, "a worker (no HTTP) instead of an app")
+	start := flags.String("start", "", "start command, overriding the image's")
+	yes := flags.Bool("yes", false, "don't ask for confirmation")
+	pos := parseFlags(flags, args)
+	if len(pos) != 2 || (pos[0] != "create" && pos[0] != "delete") {
+		return errors.New(`usage: neo service create <name> [--worker] [--start "cmd"] | neo service delete <name> [--yes]`)
+	}
+	t := tf.resolve(".")
+	t.Service = pos[1]
+	if pos[0] == "delete" {
+		if err := confirm("This deletes "+t.String()+" and everything it runs.", t.Service, *yes); err != nil {
+			return err
+		}
+		if err := sendJSON(http.MethodDelete, t.servicePath(), nil, nil); err != nil {
+			return err
+		}
+		fmt.Println("Deleted service", t)
+		return nil
+	}
+	typ := "app"
+	if *worker {
+		typ = "worker"
+	}
+	var svc service
+	if err := sendJSON(http.MethodPost, t.envPath()+"/services",
+		map[string]string{"name": t.Service, "type": typ, "start_command": *start}, &svc); err != nil {
+		return err
+	}
+	fmt.Printf("Created %s %s. Deploy it with: neo deploy -s %s\n", svc.Type, t, svc.Name)
+	return nil
+}
+
+func configCmd(args []string) error {
+	flags := flag.NewFlagSet("config", flag.ExitOnError)
+	tf := addTargetFlags(flags)
+	pos := parseFlags(flags, args)
+	t := tf.resolve(".")
+	var svc service
+	if len(pos) == 0 {
+		if err := getJSON(t.servicePath(), &svc); err != nil {
+			return err
+		}
+	} else {
+		usage := errors.New(`usage: neo config set start|pre-deploy "<command>" (empty to clear)`)
+		if len(pos) < 2 || pos[0] != "set" {
+			return usage
+		}
+		field, ok := map[string]string{"start": "start_command", "pre-deploy": "pre_deploy"}[pos[1]]
+		if !ok {
+			return usage
+		}
+		if err := sendJSON(http.MethodPatch, t.servicePath(),
+			map[string]string{field: strings.Join(pos[2:], " ")}, &svc); err != nil {
+			return err
+		}
+		fmt.Println("Saved; it applies from the next deploy (`neo redeploy` to apply it now).")
+	}
+	orNone := func(s string) string {
+		if s == "" {
+			return "(default)"
+		}
+		return s
+	}
+	fmt.Printf("start:      %s\npre-deploy: %s\n", orNone(svc.StartCommand), orNone(svc.PreDeploy))
+	return nil
+}
+
+func health([]string) error {
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get(apiURL + "/healthz")
+	if err != nil {
+		return unreachable(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%s %s", resp.Status, body)
+	if resp.StatusCode != http.StatusOK {
+		return errors.New("platform unhealthy")
+	}
+	return nil
+}

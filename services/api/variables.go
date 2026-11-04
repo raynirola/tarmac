@@ -1,0 +1,261 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"net/http"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"neocloud/api/engines"
+)
+
+var envKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// serviceEnv resolves a service's environment. Later sources win:
+// project (shared) → environment → linked services → the service's own → platform.
+func (s *server) serviceEnv(ctx context.Context, svc Service) ([]EnvVar, error) {
+	byKey := map[string]EnvVar{}
+	add := func(vars map[string]string, source string) {
+		for k, v := range vars {
+			byKey[k] = EnvVar{k, v, source}
+		}
+	}
+	for _, scope := range []struct{ col, id, source string }{
+		{scopeProject, svc.env.project.ID, "project"},
+		{scopeEnvironment, svc.env.ID, "environment"},
+	} {
+		vars, err := s.variables(ctx, scope.col, scope.id)
+		if err != nil {
+			return nil, err
+		}
+		add(vars, scope.source)
+	}
+	links, err := s.links(ctx, svc)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range links {
+		add(linkEnv(l.target, l.Prefix), "link:"+l.Target)
+	}
+	own, err := s.variables(ctx, scopeService, svc.ID)
+	if err != nil {
+		return nil, err
+	}
+	add(own, "service")
+
+	platform := map[string]string{
+		"PORT":             strconv.Itoa(appPort),
+		"NEO_PROJECT":      svc.env.project.Name,
+		"NEO_ENVIRONMENT":  svc.env.Name,
+		"NEO_SERVICE":      svc.Name,
+		"NEO_PRIVATE_HOST": svc.Name,
+	}
+	if svc.Domain != "" {
+		platform["NEO_PUBLIC_URL"] = s.appURL(svc.Domain)
+	}
+	add(platform, "platform")
+
+	env := make([]EnvVar, 0, len(byKey))
+	for _, k := range slices.Sorted(maps.Keys(byKey)) {
+		env = append(env, byKey[k])
+	}
+	return env, nil
+}
+
+// linkEnv is what an engine-backed service injects into a service linked to it.
+// Services reach it on their environment's private network by its name.
+func linkEnv(target Service, prefix string) map[string]string {
+	e, ok := engines.Get(target.Engine)
+	if !ok {
+		return nil
+	}
+	env := e.AppEnv(target.Credentials, target.Name, e.Container(target.Version, target.Credentials).Port)
+	if prefix == "" {
+		return env
+	}
+	prefixed := make(map[string]string, len(env))
+	for k, v := range env {
+		prefixed[prefix+"_"+k] = v
+	}
+	return prefixed
+}
+
+// handleGetVariables lists a scope's variables. For a service that's everything it
+// gets, with sources; for a project or environment, just the ones set there.
+func (s *server) handleGetVariables(scope string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if scope == scopeService {
+			svc, err := s.pathService(r)
+			if err != nil {
+				writeErr(w, err)
+				return
+			}
+			env, err := s.serviceEnv(r.Context(), svc)
+			if err != nil {
+				writeErr(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, env)
+			return
+		}
+		id, source, err := s.pathScope(r, scope)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		vars, err := s.variables(r.Context(), scope, id)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		env := []EnvVar{}
+		for _, k := range slices.Sorted(maps.Keys(vars)) {
+			env = append(env, EnvVar{k, vars[k], source})
+		}
+		writeJSON(w, http.StatusOK, env)
+	}
+}
+
+// pathScope resolves the project or environment a variables request is about.
+func (s *server) pathScope(r *http.Request, scope string) (id, source string, err error) {
+	if scope == scopeProject {
+		p, err := s.pathProject(r)
+		return p.ID, "project", err
+	}
+	e, err := s.pathEnv(r)
+	return e.ID, "environment", err
+}
+
+// handleUpdateVariables applies {"set": {...}, "unset": [...]} to a scope, then redeploys
+// every live app and worker the change reaches, and returns those deployments.
+func (s *server) handleUpdateVariables(scope string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Set   map[string]string `json:"set"`
+			Unset []string          `json:"unset"`
+		}
+		if err := decodeJSON(r, &req); err != nil {
+			writeErr(w, err)
+			return
+		}
+		if err := checkVariables(req.Set, req.Unset); err != nil {
+			writeErr(w, err)
+			return
+		}
+		ctx := context.WithoutCancel(r.Context())
+
+		var id string
+		var affected []Service
+		var err error
+		switch scope {
+		case scopeProject:
+			var p Project
+			if p, err = s.pathProject(r); err == nil {
+				id = p.ID
+				for _, e := range p.Environments {
+					var svcs []Service
+					if svcs, err = s.listServices(ctx, e); err != nil {
+						break
+					}
+					affected = append(affected, svcs...)
+				}
+			}
+		case scopeEnvironment:
+			var e Environment
+			if e, err = s.pathEnv(r); err == nil {
+				id = e.ID
+				affected, err = s.listServices(ctx, e)
+			}
+		default:
+			var svc Service
+			if svc, err = s.pathService(r); err == nil {
+				id, affected = svc.ID, []Service{svc}
+			}
+		}
+		if err == nil {
+			err = s.updateVariables(ctx, scope, id, req.Set, req.Unset)
+		}
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+
+		changed := append(slices.Sorted(maps.Keys(req.Set)), prefixAll("-", req.Unset)...)
+		reason := "variables changed (" + strings.Join(changed, ", ") + ")"
+		deployments := []*Deployment{}
+		for _, svc := range affected {
+			if svc.engineBacked() {
+				continue
+			}
+			d, err := s.release(ctx, svc, reason)
+			if err != nil {
+				writeErr(w, err)
+				return
+			}
+			if d != nil {
+				deployments = append(deployments, d)
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"deployments": deployments})
+	}
+}
+
+func checkVariables(set map[string]string, unset []string) error {
+	if len(set) == 0 && len(unset) == 0 {
+		return badRequestf("nothing to change")
+	}
+	for k, v := range set {
+		if err := checkVariableKey(k); err != nil {
+			return err
+		}
+		if strings.ContainsAny(v, "\r\n") {
+			return badRequestf("%s: values can't contain newlines yet", k)
+		}
+	}
+	for _, k := range unset {
+		if err := checkVariableKey(k); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkVariableKey(k string) error {
+	if !envKeyPattern.MatchString(k) {
+		return badRequestf("%q isn't a valid variable name (letters, digits and _, not starting with a digit)", k)
+	}
+	if k == "PORT" || strings.HasPrefix(k, "NEO_") {
+		return badRequestf("%s is set by the platform", k)
+	}
+	return nil
+}
+
+func prefixAll(prefix string, ss []string) []string {
+	out := make([]string, len(ss))
+	for i, s := range ss {
+		out[i] = prefix + s
+	}
+	return out
+}
+
+// writeEnvFile writes env to a private temp file for `docker run --env-file`, so
+// values don't show up in process listings.
+func writeEnvFile(env map[string]string) (path string, cleanup func(), err error) {
+	f, err := os.CreateTemp("", "neo-env-*")
+	if err != nil {
+		return "", nil, err
+	}
+	for _, k := range slices.Sorted(maps.Keys(env)) {
+		fmt.Fprintf(f, "%s=%s\n", k, env[k])
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(f.Name())
+		return "", nil, err
+	}
+	return f.Name(), func() { os.Remove(f.Name()) }, nil
+}

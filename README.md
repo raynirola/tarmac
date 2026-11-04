@@ -1,75 +1,86 @@
 # neocloud
 
-A developer cloud platform (PaaS) in the style of Railway and Laravel Cloud: point it at your app's folder, and it builds it, runs it and gives it a URL. Design: [../neocloud-paas-system-design.md](../neocloud-paas-system-design.md).
+A developer cloud platform (PaaS) in the style of Railway and Laravel Cloud: point it at your app's folder, and it builds it, runs it and gives it a URL, along with databases, caches, workers and environments. Design: [../neocloud-paas-system-design.md](../neocloud-paas-system-design.md). Roadmap: [docs/roadmap.md](docs/roadmap.md).
 
 ```bash
 cd my-app
 neo deploy
+# Deploying ~/code/my-app to my-app/production/my-app (59 files)
 # ==> no Dockerfile found, detecting the app with Railpack
-#   ↳ Detected Node
 # ==> building image
-# ==> starting container neo-my-app-c922fa23f5
+# ==> starting app neo-svc_3f9a1c2b7e-c922fa23f5 with 9 variables
 # ==> waiting for the app to answer HTTP on $PORT (8080)
 # ✓ my-app is live at http://my-app.localhost
 ```
 
+## The model
+
+```
+Workspace ─► Project ─► Environment ─► Service ─► Deployment
+ (default)    shop       production     web (app)        live, superseded, rollback of ...
+                         staging        worker (worker)
+                                        postgres (database)
+                                        cache (cache)
+```
+
+- **Projects** hold **environments**, which you name however you like (`production`, `qa`, `alice-dev`...). The first one, `production` unless you pick another name, is the project's **default**: its apps get the short URLs, and commands use it when you don't pass `-e`.
+- **Services** live in an environment. They're **apps** (HTTP on `$PORT`, public URL), **workers** (no HTTP, must keep running), or engine-backed **databases** and **caches**.
+- Each environment has a **private network**: services reach each other by name (`postgres:5432`, `api:8080`), and other environments can't reach them at all.
+- Apps get a URL per environment: `web-shop.localhost` in the default environment, `web-shop-staging.localhost` in `staging`. A service named after its project gets just `shop.localhost`. URLs follow when you rename an environment or change the default.
+- **Deployments** keep a **configuration snapshot**: the variables, start command and pre-deploy command they ran with. You can **cancel** one, **redeploy**, or **roll back** to an old image *with* its old config.
+- One built-in workspace for now. Members, auth and billing come later ([roadmap](docs/roadmap.md), phase 4).
+
 ## What works today
 
-- **`neo deploy`**: uploads the folder (honors `.gitignore`), builds it and puts it live at `http://<app>.localhost`.
-- **Builds**: your `Dockerfile` if there is one, otherwise language auto-detection with [Railpack](https://railpack.com) (Node, Python, PHP/Laravel via FrankenPHP, Go, Ruby, Rust, Java, static sites, ...). Cached rebuilds take seconds.
-- **Zero-downtime redeploys**: the new version must answer HTTP before traffic switches to it. Then the old one is stopped. A failed deploy leaves the current version serving.
-- **Crash detection**: an app that exits or never listens on `$PORT` fails the deploy, and its output appears in the deploy log.
-- **Environment variables**: `neo env set KEY=value` redeploys the live image with the new values in seconds, with no rebuild.
-- **Managed databases**: Postgres, MySQL and Valkey (Redis-compatible). `neo db create postgres --attach my-app` provisions one, puts it on the app's private network and injects its connection variables (`DATABASE_URL`, plus `DB_*` for Laravel, `REDIS_*`, ...), then redeploys the app.
-- **Pre-deploy command**: e.g. migrations, run in a one-off container with the app's env before traffic switches. If it fails, the old version keeps serving.
-- **Dashboard** at http://localhost:8080: apps, databases, live URLs, deploy history, build logs, app logs, env sources.
-- **`neo apps`**, **`neo logs [-f] <app>`**, **`neo destroy <app>`**, **`neo status`**.
-- Apps keep serving if the API is down: the edge router works from the last routes it received.
+- **`neo deploy`** uploads a folder (honoring `.gitignore`), builds it with its `Dockerfile` or with [Railpack](https://railpack.com) auto-detection (Node, Python, PHP/Laravel, Go, Ruby, ...), and switches traffic only once the new version answers HTTP. A failed deploy leaves the current one serving.
+- **Folder links**: `neo link -p shop -s web` remembers which project, environment and service a folder deploys to. It's stored in `~/.config/neo/links.json`, not in your repo.
+- **Variables at three levels**: project-wide (`--shared`), environment-wide (`--env-wide`) and per service. Later levels win, then linked databases, then platform variables (`PORT`, `NEO_PROJECT`, `NEO_ENVIRONMENT`, `NEO_SERVICE`, `NEO_PUBLIC_URL`, ...). Changing variables redeploys exactly the live services they affect, with no rebuild.
+- **Databases and caches**: Postgres, MySQL and Valkey (Redis-compatible). Linking one injects its connection variables (`DATABASE_URL`, Laravel's `DB_*`, `REDIS_*`) and the PHP extensions its clients need.
+- **Workers**: same codebase, different start command, e.g. `php artisan queue:work`.
+- **Environment management**: create (`neo env create qa`), clone (`neo env clone production qa` copies services, variables and links, with fresh, empty databases), rename (`neo env rename qa test`, which moves the URLs live without restarting anything), change the default (`neo env default test`), and delete. A project always keeps at least one environment; deleting the default promotes the oldest remaining one.
+- **Pre-deploy commands** (e.g. migrations) run in a one-off container before traffic switches.
+- **Dashboard** at http://localhost:8080: projects, environment tabs, services, deployments with cancel, redeploy and rollback, build logs, runtime logs and configuration snapshots.
+- Apps keep serving if the API is down, and the API reconciles routes when it restarts.
 
-**Your app's one requirement:** listen for HTTP on the port in the `PORT` environment variable.
+**Your app's one requirement:** listen for HTTP on the port in the `PORT` environment variable (apps only).
+
+**Laravel** works with no setup beyond an `APP_KEY`: link Postgres or MySQL, deploy, and Railpack's start script runs the migrations.
+
+## Walkthrough
+
+```bash
+cd ~/code/shop                                  # a Laravel app
+neo link -p shop -s web                         # creates the project
+neo vars set --shared APP_KEY=base64:... APP_ENV=production LOG_CHANNEL=stderr
+neo db create postgres --link web               # provisions, links, injects DB_*
+neo db create valkey cache --link web           # REDIS_*
+neo deploy                                      # → http://web-shop.localhost
+
+neo service create worker --worker --start "php artisan queue:work"
+neo db link postgres --to worker
+neo deploy -s worker                            # same code, runs as a worker
+
+neo env clone production staging               # web, worker, postgres, cache
+neo deploy -e staging                           # → http://web-shop-staging.localhost
+neo deploy -e staging -s worker
+
+neo env rename staging qa                       # → http://web-shop-qa.localhost
+neo env default qa                              # qa gets web-shop.localhost
+neo env                                         # list, ★ marks the default
+
+neo deployments                                 # history for web in the default env
+neo rollback <deployment>                       # old image + its exact variables
+neo cancel <deployment>                         # stop a build in progress
+neo redeploy                                    # live image, current config
+neo services -e production
+neo vars -e production                          # every variable web gets there, with sources
+```
+
+`neo help` lists everything. Every command takes `-p/--project`, `-e/--env` and `-s/--service`. Without them it uses the folder's link, then the folder's name, the project's default environment, and the folder's name. `neo project create shop --env main` starts a project with an environment named `main`.
 
 ## Not built yet
 
-GitHub push-to-deploy, custom domains and HTTPS, multiple instances and autoscaling, background workers and cron, database backups, user accounts and teams, billing, encryption of env values and credentials at rest, and Firecracker isolation (apps run as Docker containers for now).
-
-## Databases and environment
-
-```bash
-neo db types                                   # postgres, mysql, valkey (+ versions)
-neo db create postgres --attach my-app         # provision, attach, redeploy my-app
-neo db create valkey cache --attach my-app     # a second database on the same app
-neo db attach shop-db --app my-app --prefix SHOP   # SHOP_DATABASE_URL, SHOP_DB_HOST, ...
-neo db info my-app-postgres                    # connection URL for psql/TablePlus on your Mac
-neo db detach shop-db --app my-app
-neo db destroy shop-db                         # asks you to type the name
-
-neo env --app my-app                           # every variable and where it comes from
-neo env set --app my-app APP_KEY=base64:...    # set and redeploy
-neo config set --app my-app pre-deploy "php artisan migrate --force"
-```
-
-- Each app has a private network. Attached databases join it under their own name (`my-app-postgres:5432`), and nothing else can reach them.
-- If two attached databases would set the same variable (Postgres and MySQL both set `DB_HOST`), attaching the second is refused until you give it a `--prefix`.
-- App variables override database variables. `PORT` is reserved.
-- Railpack builds see the app's variables as BuildKit secrets, as on Railway, because frameworks like Laravel cache config at build time. The catch: such a cache can end up in the image. `RAILPACK_*` variables configure the build.
-- **Laravel** works with no setup beyond an `APP_KEY`: attach Postgres or MySQL, deploy, and Railpack's start script runs the migrations.
-
-### Adding a database type
-
-Database types live in [services/api/engines](services/api/engines). To add one (MongoDB, ClickHouse, ...), write one file that implements `Engine`: its image and versions, how to generate credentials, its ready check, and the variables it injects into apps. Then register it in `init`. Provisioning, networking, attach/detach, env injection, the API, CLI and dashboard are shared and don't change. Engines can also implement `BuildHinter` to ask for build-time extras, the way Postgres asks for PHP's `pdo_pgsql`.
-
-```go
-func init() { engines.Register(mongo{}) }
-
-type mongo struct{}
-
-func (mongo) Type() string       { return "mongo" }
-func (mongo) Versions() []string { return []string{"8"} }
-func (mongo) Container(version string, c Credentials) Container {
-	return Container{Image: "mongo:" + version, Port: 27017, DataDir: "/data/db", Env: ...}
-}
-// ... Name, NewCredentials, ReadyCheck, URL, AppEnv
-```
+See [docs/roadmap.md](docs/roadmap.md). Next up (phase 2): scheduled jobs, queue and object storage engines, volumes, custom domains with HTTPS, metrics and alerts, network logs, a console, and `${{service.VAR}}` references. Later: preview environments, protection and approvals, database backups, restore and replicas (phase 3); auth, members and roles, audit log, GitHub integration, billing (phase 4); Firecracker and multi-host (phase 5).
 
 ## Run it
 
@@ -82,46 +93,51 @@ just up          # Postgres, NATS, Temporal, ClickHouse, Valkey, registry, S3
 just dev         # API + dashboard on :8080, edge router on :80
 ```
 
-Then deploy one of the examples, or any app of yours:
-
-```bash
-.tools/bin/neo deploy examples/node-hello     # Node, auto-detected
-.tools/bin/neo deploy examples/php-hello      # PHP, auto-detected (FrankenPHP)
-.tools/bin/neo deploy examples/docker-hello   # Dockerfile
-.tools/bin/neo deploy examples/node-db        # then: neo db create postgres --attach node-db
-.tools/bin/neo deploy ~/code/my-laravel-app
-```
-
-Add `.tools/bin` to your `PATH` to run plain `neo` from any folder:
+Add `.tools/bin` to your `PATH` to run `neo` from any folder:
 
 ```bash
 export PATH="$HOME/Developer/ideas/neocloud/.tools/bin:$PATH"
 ```
 
+Try the examples: `neo deploy examples/node-hello`, `examples/php-hello`, `examples/docker-hello`, and `examples/node-db`, then `neo db create postgres --link node-db -p node-db`.
+
 ## How it works
 
 ```
-neo deploy ──tar.gz──► API (:8080) ── records project + deployment in Postgres
+neo deploy ──tar.gz──► API (:8080) ── project/env/service/deployment in Postgres (versioned migrations)
                          │
-                         ├─ build:  Dockerfile → docker build
-                         │          otherwise  → railpack prepare → BuildKit
-                         ├─ run:    docker run in the Colima VM, PORT=8080, 512 MB / 1 CPU
-                         ├─ check:  wait for an HTTP response (or a crash)
-                         └─ route:  NATS KV "routes": app → 127.0.0.1:<port>
+                         ├─ config:  resolve variables (project → env → links → service → platform), snapshot them
+                         ├─ build:   Dockerfile → docker build
+                         │           otherwise  → railpack prepare → BuildKit (variables as secrets + secrets-hash)
+                         ├─ run:     docker run on the environment's network, under the service's name
+                         ├─ check:   apps answer HTTP; workers stay up
+                         └─ route:   NATS KV "routes": domain → 127.0.0.1:<port>   (apps only)
                                           │ (watched)
-browser ── http://<app>.localhost ──► edge router (:80) ──► app container
+browser ── http://web-shop.localhost ─► edge router (:80) ──► web's live container
 ```
 
 | Code | What it is |
 |---|---|
-| [services/api](services/api) | Control-plane API, deploy pipeline, databases, dashboard |
-| [services/api/engines](services/api/engines) | Database types: one file each |
-| [services/edge](services/edge) | Edge router: `<app>.localhost` → the live container |
+| [services/api](services/api) | Control-plane API, deploy pipeline, dashboard |
+| [services/api/migrations](services/api/migrations) | SQL migrations, applied in order on start |
+| [services/api/engines](services/api/engines) | Database and cache types: one file each |
+| [services/edge](services/edge) | Edge router: domain → live container |
 | [cli](cli) | `neo` CLI |
 | [examples](examples) | Sample apps |
-| [scripts](scripts) | Railpack install, Firecracker setup and smoke test |
+| [docs/roadmap.md](docs/roadmap.md) | Phases |
 
 Build workspaces and deploy logs are kept in `var/` (gitignored).
+
+### Adding a database, cache, queue or storage engine
+
+Write one file in [services/api/engines](services/api/engines) that implements `Engine`: its category, image and versions, how credentials are generated, its ready check, and the variables it injects. Then register it in `init`. Provisioning, private networking, linking, variable injection, environment cloning, the API, CLI and dashboard are shared and don't change. Engines can also implement `BuildHinter` to ask for build-time extras, the way Postgres asks for PHP's `pdo_pgsql`.
+
+### Things to know
+
+- Railpack builds get the service's variables (as BuildKit secrets, like Railway), because frameworks like Laravel cache config at build time. A `secrets-hash` build argument stops one environment's cached config from being reused in another's build. The catch: such a cache can end up in the image.
+- Variable values, database credentials and configuration snapshots aren't encrypted at rest yet.
+- Rolling back restores a deployment's image and configuration, not the service's settings. The next deploy uses the current variables again.
+- Docker networks, containers and volumes are named by ID, so renaming an environment never touches what's running. After a rename, running apps keep their old `NEO_ENVIRONMENT` and `NEO_PUBLIC_URL` until their next deploy.
 
 ## Local services
 
@@ -129,7 +145,7 @@ Build workspaces and deploy logs are kept in `var/` (gitignored).
 |---|---|---|
 | Dashboard / API | 8080 | |
 | Edge router | 80 | serves `*.localhost` |
-| Postgres 18 | 5432 | `neo` / `neo`, db `neo`; `just psql` |
+| Postgres 18 | 5432 | platform database; `neo` / `neo`; `just psql` |
 | NATS (JetStream) | 4222, monitor 8222 | holds the routes bucket |
 | Temporal dev server | 7233, UI http://localhost:8233 | not used by deploys yet |
 | ClickHouse | 8123, 9000 | `neo` / `neo` |
@@ -145,7 +161,7 @@ export DOCKER_CONFIG=$PWD/.docker DOCKER_HOST=unix://$HOME/.colima/neo/docker.so
 
 ## Firecracker (future app runtime)
 
-`just fc-setup` installs Firecracker in the VM, and `just fc-smoke` boots a microVM to its login prompt. Kernel and rootfs come from Firecracker's CI bucket, which lags releases, so the script falls back to the newest CI version that has them. Apps will move from containers to microVMs in a later phase.
+`just fc-setup` installs Firecracker in the VM, and `just fc-smoke` boots a microVM to its login prompt. Apps move from containers to microVMs in phase 5.
 
 ## Everyday commands
 

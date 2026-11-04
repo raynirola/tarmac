@@ -11,6 +11,7 @@ func init() { Register(postgres{}) }
 type postgres struct{}
 
 func (postgres) Type() string       { return "postgres" }
+func (postgres) Category() string   { return "database" }
 func (postgres) Name() string       { return "PostgreSQL" }
 func (postgres) Versions() []string { return []string{"18", "17", "16"} }
 

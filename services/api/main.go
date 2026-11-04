@@ -1,9 +1,14 @@
 // Command api is the neocloud control-plane API and dashboard.
+//
+// Resources nest as workspace → project → environment → service → deployment
+// (see docs/roadmap.md). Until auth lands there is one built-in workspace.
 package main
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -20,12 +25,13 @@ import (
 type server struct {
 	db           *pgxpool.Pool
 	nc           *nats.Conn
-	routes       jetstream.KeyValue // app name → "host:port", watched by the edge router
+	routes       jetstream.KeyValue // domain label → "host:port", watched by the edge router
 	dataDir      string             // build workspaces and deploy logs
-	appURLFormat string             // printf format taking the app name
+	appURLFormat string             // printf format taking a domain label
 	temporalAddr string
 	railpack     string   // path to the railpack binary
-	deployLocks  sync.Map // app name → *sync.Mutex, so each app runs one deploy at a time
+	deployLocks  sync.Map // service ID → chan struct{}: one deploy per service at a time
+	inFlight     sync.Map // deployment ID → inFlightDeploy
 }
 
 func main() {
@@ -36,7 +42,7 @@ func main() {
 		fatal("postgres config", err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(ctx, schema); err != nil {
+	if err := migrate(ctx, db); err != nil {
 		fatal("migrate", err)
 	}
 
@@ -69,32 +75,55 @@ func main() {
 		}
 	}
 	if err := s.recoverInterrupted(ctx); err != nil {
-		fatal("recover interrupted deployments", err)
+		fatal("recover interrupted work", err)
+	}
+	if err := s.reconcileRoutes(ctx); err != nil {
+		fatal("reconcile routes", err)
 	}
 
 	mux := http.NewServeMux()
+	const (
+		project = "/v1/projects/{project}"
+		envPath = project + "/environments/{env}"
+		svcPath = envPath + "/services/{service}"
+	)
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	mux.HandleFunc("GET /v1/engines", s.handleEngines)
+
 	mux.HandleFunc("GET /v1/projects", s.handleListProjects)
-	mux.HandleFunc("GET /v1/projects/{name}", s.handleGetProject)
-	mux.HandleFunc("PATCH /v1/projects/{name}", s.handleUpdateProject)
-	mux.HandleFunc("DELETE /v1/projects/{name}", s.handleDeleteProject)
-	mux.HandleFunc("POST /v1/projects/{name}/deployments", s.handleCreateDeployment)
-	mux.HandleFunc("GET /v1/projects/{name}/logs", s.handleAppLogs)
-	mux.HandleFunc("GET /v1/projects/{name}/env", s.handleGetEnv)
-	mux.HandleFunc("PATCH /v1/projects/{name}/env", s.handleUpdateEnv)
-	mux.HandleFunc("POST /v1/projects/{name}/attachments", s.handleAttach)
-	mux.HandleFunc("DELETE /v1/projects/{name}/attachments/{database}", s.handleDetach)
-	mux.HandleFunc("GET /v1/database-types", s.handleDatabaseTypes)
-	mux.HandleFunc("GET /v1/databases", s.handleListDatabases)
-	mux.HandleFunc("POST /v1/databases", s.handleCreateDatabase)
-	mux.HandleFunc("GET /v1/databases/{name}", s.handleGetDatabase)
-	mux.HandleFunc("DELETE /v1/databases/{name}", s.handleDeleteDatabase)
+	mux.HandleFunc("POST /v1/projects", s.handleCreateProject)
+	mux.HandleFunc("GET "+project, s.handleGetProject)
+	mux.HandleFunc("DELETE "+project, s.handleDeleteProject)
+	mux.HandleFunc("GET "+project+"/variables", s.handleGetVariables(scopeProject))
+	mux.HandleFunc("PATCH "+project+"/variables", s.handleUpdateVariables(scopeProject))
+
+	mux.HandleFunc("POST "+project+"/environments", s.handleCreateEnvironment)
+	mux.HandleFunc("GET "+envPath, s.handleGetEnvironment)
+	mux.HandleFunc("PATCH "+envPath, s.handleUpdateEnvironment)
+	mux.HandleFunc("DELETE "+envPath, s.handleDeleteEnvironment)
+	mux.HandleFunc("GET "+envPath+"/variables", s.handleGetVariables(scopeEnvironment))
+	mux.HandleFunc("PATCH "+envPath+"/variables", s.handleUpdateVariables(scopeEnvironment))
+
+	mux.HandleFunc("POST "+envPath+"/services", s.handleCreateService)
+	mux.HandleFunc("GET "+svcPath, s.handleGetService)
+	mux.HandleFunc("PATCH "+svcPath, s.handleUpdateService)
+	mux.HandleFunc("DELETE "+svcPath, s.handleDeleteService)
+	mux.HandleFunc("GET "+svcPath+"/variables", s.handleGetVariables(scopeService))
+	mux.HandleFunc("PATCH "+svcPath+"/variables", s.handleUpdateVariables(scopeService))
+	mux.HandleFunc("POST "+svcPath+"/links", s.handleLink)
+	mux.HandleFunc("DELETE "+svcPath+"/links/{target}", s.handleUnlink)
+	mux.HandleFunc("POST "+svcPath+"/deployments", s.handleUpload)
+	mux.HandleFunc("GET "+svcPath+"/deployments", s.handleListDeployments)
+	mux.HandleFunc("POST "+svcPath+"/redeploy", s.handleRedeploy)
+	mux.HandleFunc("GET "+svcPath+"/logs", s.handleServiceLogs)
+
 	mux.HandleFunc("GET /v1/deployments/{id}", s.handleGetDeployment)
 	mux.HandleFunc("GET /v1/deployments/{id}/logs", s.handleDeploymentLogs)
-	mux.HandleFunc("GET /{$}", s.handleDashboard)
-	mux.HandleFunc("GET /apps/{name}", s.handleAppPage)
-	mux.HandleFunc("GET /deployments/{id}", s.handleDeploymentPage)
-	mux.HandleFunc("GET /databases/{name}", s.handleDatabasePage)
+	mux.HandleFunc("GET /v1/deployments/{id}/runtime-logs", s.handleRuntimeLogs)
+	mux.HandleFunc("POST /v1/deployments/{id}/cancel", s.handleCancel)
+	mux.HandleFunc("POST /v1/deployments/{id}/rollback", s.handleRollback)
+
+	s.dashboardRoutes(mux)
 
 	addr := env("API_ADDR", ":8080")
 	slog.Info("api listening", "addr", addr)
@@ -139,14 +168,53 @@ func (s *server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, checks)
 }
 
+// recoverInterrupted fails deploys and provisioning that were mid-flight when the
+// API last stopped, and removes the containers they had started.
+func (s *server) recoverInterrupted(ctx context.Context) error {
+	containers, err := s.failInterrupted(ctx)
+	if err != nil {
+		return err
+	}
+	engineContainers, err := s.failInterruptedServices(ctx)
+	for _, c := range append(containers, engineContainers...) {
+		if c != "" {
+			docker(ctx, io.Discard, "rm", "-f", c)
+		}
+	}
+	return err
+}
+
+// reconcileRoutes makes the routes bucket match the live deployments: stale routes
+// (from deleted apps or older schemas) go, and every live app gets its route.
+func (s *server) reconcileRoutes(ctx context.Context) error {
+	want, err := s.liveRoutes(ctx)
+	if err != nil {
+		return err
+	}
+	keys, err := s.routes.Keys(ctx)
+	if err != nil && !errors.Is(err, jetstream.ErrNoKeysFound) {
+		return err
+	}
+	for _, k := range keys {
+		if _, ok := want[k]; !ok {
+			if err := s.routes.Delete(ctx, k); err != nil {
+				return err
+			}
+			slog.Info("removed stale route", "domain", k)
+		}
+	}
+	for domain, target := range want {
+		if _, err := s.routes.Put(ctx, domain, []byte(target)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(v)
-}
-
-func httpError(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, map[string]string{"error": msg})
 }
 
 func fatal(msg string, err error) {

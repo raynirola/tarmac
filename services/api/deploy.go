@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -15,7 +17,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"neocloud/api/engines"
@@ -26,8 +27,22 @@ const (
 	hostPortMin      = 20000
 	hostPortMax      = 29999
 	healthTimeout    = 90 * time.Second
+	workerSettle     = 5 * time.Second                                // a worker that stays up this long counts as healthy
 	railpackFrontend = "ghcr.io/railwayapp/railpack-frontend:v0.43.0" // keep in step with scripts/install-railpack.sh
 )
+
+// deployPlan says what a deployment runs.
+type deployPlan struct {
+	src    string        // uploaded source to build; empty reuses an image
+	image  string        // image to reuse; empty means the live one
+	config *DeployConfig // exact config to run (rollback); nil resolves the current one
+	reason string        // shown at the top of the log
+}
+
+type inFlightDeploy struct {
+	serviceID string
+	cancel    context.CancelFunc
+}
 
 // deployLog is the build-and-deploy log a user sees in the CLI and dashboard.
 type deployLog struct{ io.Writer }
@@ -40,65 +55,129 @@ func (s *server) logPath(id string) string {
 	return filepath.Join(s.dataDir, "logs", id+".log")
 }
 
-func (s *server) lockApp(name string) *sync.Mutex {
-	mu, _ := s.deployLocks.LoadOrStore(name, &sync.Mutex{})
-	return mu.(*sync.Mutex)
+// lockService waits until no other deploy of the service is running, or ctx ends.
+func (s *server) lockService(ctx context.Context, serviceID string) (unlock func(), err error) {
+	ch, _ := s.deployLocks.LoadOrStore(serviceID, make(chan struct{}, 1))
+	lock := ch.(chan struct{})
+	select {
+	case lock <- struct{}{}:
+		return func() { <-lock }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
-// runDeployment builds src, starts it, and switches the app's route to it once it answers HTTP.
-// With src empty it redeploys the live image instead, e.g. after a config change (reason).
-// It runs in the background after the request that created d returns.
-func (s *server) runDeployment(d Deployment, src, reason string) {
-	ctx := context.Background()
-	if src != "" {
-		defer os.RemoveAll(src)
+// startDeployment records a deployment and runs it in the background.
+func (s *server) startDeployment(ctx context.Context, svc Service, trigger, rollbackOf string, plan deployPlan) (*Deployment, error) {
+	d, err := s.createDeployment(ctx, svc, trigger, plan.reason, rollbackOf)
+	if err != nil {
+		return nil, err
 	}
+	runCtx, cancel := context.WithCancel(context.Background())
+	s.inFlight.Store(d.ID, inFlightDeploy{svc.ID, cancel})
+	go func() {
+		defer s.inFlight.Delete(d.ID)
+		defer cancel()
+		s.runDeployment(runCtx, d, svc.ID, plan)
+	}()
+	return &d, nil
+}
 
-	mu := s.lockApp(d.Project)
-	mu.Lock()
-	defer mu.Unlock()
+// release redeploys a service's live image with its current config, e.g. after a
+// variable change. It returns nil if nothing is live; the next deploy picks the change up.
+func (s *server) release(ctx context.Context, svc Service, reason string) (*Deployment, error) {
+	if _, err := s.liveDeployment(ctx, svc.ID); errors.Is(err, errNotFound) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return s.startDeployment(ctx, svc, "config", "", deployPlan{reason: reason})
+}
 
+func (s *server) cancelServiceDeploys(serviceID string) {
+	s.inFlight.Range(func(_, v any) bool {
+		if f := v.(inFlightDeploy); f.serviceID == serviceID {
+			f.cancel()
+		}
+		return true
+	})
+}
+
+func (s *server) runDeployment(ctx context.Context, d Deployment, serviceID string, plan deployPlan) {
+	bg := context.WithoutCancel(ctx)
+	if plan.src != "" {
+		defer os.RemoveAll(plan.src)
+	}
 	f, err := os.OpenFile(s.logPath(d.ID), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
-		s.setStatus(ctx, d.ID, statusFailed, err.Error())
+		s.setStatus(bg, d.ID, statusFailed, err.Error())
 		return
 	}
 	defer f.Close()
 	log := deployLog{f}
-	if reason != "" {
-		log.step("redeploying: %s", reason)
+	if plan.reason != "" {
+		log.step("%s", plan.reason)
 	}
 
-	if err := s.deploy(ctx, d, src, log); err != nil {
-		log.step("deploy failed: %v", err)
-		if err := s.setStatus(ctx, d.ID, statusFailed, err.Error()); err != nil {
-			slog.Error("marking deployment failed", "id", d.ID, "err", err)
-		}
+	unlock, err := s.lockService(ctx, serviceID)
+	if err == nil {
+		defer unlock()
+		err = s.deploy(ctx, d, serviceID, plan, log)
+	}
+	if err == nil {
+		return
+	}
+	status := statusFailed
+	if ctx.Err() != nil {
+		status, err = statusCancelled, errors.New("cancelled")
+	}
+	log.step("deploy %s: %v", status, err)
+	if err := s.setStatus(bg, d.ID, status, err.Error()); err != nil {
+		slog.Error("recording deployment result", "id", d.ID, "err", err)
 	}
 }
 
-func (s *server) deploy(ctx context.Context, d Deployment, src string, log deployLog) error {
-	var image string
-	if src == "" {
-		// Resolved under the app lock, so a deploy that finished while we waited isn't rolled back.
-		live, err := s.liveDeployment(ctx, d.Project)
+func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, plan deployPlan, log deployLog) (err error) {
+	// Reload under the lock, so settings changed while we waited apply.
+	svc, err := s.serviceByID(ctx, serviceID)
+	if err != nil {
+		return err
+	}
+
+	cfg := plan.config
+	if cfg == nil {
+		cfg, err = s.currentConfig(ctx, svc)
+		if err != nil {
+			return err
+		}
+	}
+	if err := s.setConfig(ctx, d.ID, *cfg); err != nil {
+		return err
+	}
+
+	image := plan.image
+	switch {
+	case plan.src != "":
+		if err := s.setStatus(ctx, d.ID, statusBuilding, ""); err != nil {
+			return err
+		}
+		image = imageName(svc, d.ID)
+		buildEnv, err := s.buildConfig(ctx, svc, cfg.Variables)
+		if err != nil {
+			return err
+		}
+		if err := s.build(ctx, image, plan.src, buildEnv, log); err != nil {
+			return fmt.Errorf("build: %w", err)
+		}
+	case image == "":
+		live, err := s.liveDeployment(ctx, svc.ID)
 		if err != nil {
 			return fmt.Errorf("finding the live image to redeploy: %w", err)
 		}
 		image = live.Image
 		log.step("reusing image %s", image)
-	} else {
-		if err := s.setStatus(ctx, d.ID, statusBuilding, ""); err != nil {
-			return err
-		}
-		image = fmt.Sprintf("neo/%s:%s", d.Project, d.ID)
-		config, err := s.buildConfig(ctx, d.Project)
-		if err != nil {
-			return err
-		}
-		if err := s.build(ctx, image, src, config, log); err != nil {
-			return fmt.Errorf("build: %w", err)
-		}
+	default:
+		log.step("restoring image %s and the configuration of deployment %s", image, d.RollbackOf)
 	}
 	if err := s.setImage(ctx, d.ID, image); err != nil {
 		return err
@@ -107,91 +186,112 @@ func (s *server) deploy(ctx context.Context, d Deployment, src string, log deplo
 	if err := s.setStatus(ctx, d.ID, statusDeploying, ""); err != nil {
 		return err
 	}
-	envFile, cleanup, nvars, err := s.containerEnv(ctx, d.Project)
+	envFile, cleanup, err := writeEnvFile(cfg.Variables)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
-
-	command, err := s.preDeploy(ctx, d.Project)
-	if err != nil {
-		return err
+	if err := ensureNetwork(ctx, envNetwork(svc.env)); err != nil {
+		return fmt.Errorf("creating environment network: %w", err)
 	}
-	if command != "" {
-		log.step("running pre-deploy command: %s", command)
-		err := docker(ctx, log, "run", "--rm", "--label", "neo.app="+d.Project,
-			"--network", appNetwork(d.Project), "--env-file", envFile,
-			"--entrypoint", "/bin/sh", image, "-c", command)
+
+	container := appContainer(svc, d.ID)
+	if cfg.PreDeploy != "" {
+		log.step("running pre-deploy command: %s", cfg.PreDeploy)
+		once := container + "-predeploy"
+		err := docker(ctx, log, "run", "--rm", "--name", once, "--label", "neo.service="+svc.ID,
+			"--network", envNetwork(svc.env), "--env-file", envFile, "--entrypoint", "/bin/sh", image, "-c", cfg.PreDeploy)
 		if err != nil {
+			docker(context.WithoutCancel(ctx), io.Discard, "rm", "-f", once)
 			return fmt.Errorf("pre-deploy command failed (%w); the previous deployment keeps serving", err)
 		}
 	}
 
-	container := fmt.Sprintf("neo-%s-%s", d.Project, d.ID)
-	log.step("starting container %s with %d environment variables", container, nvars)
-	port, err := s.start(ctx, d, image, container, envFile, log)
+	log.step("starting %s %s with %d variables", svc.Type, container, len(cfg.Variables))
+	port, err := s.start(ctx, d, svc, image, container, envFile, cfg.StartCommand, log)
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if err != nil {
+			bg := context.WithoutCancel(ctx)
+			log.step("last output:")
+			docker(bg, log, "logs", "--tail", "50", container)
+			docker(bg, io.Discard, "rm", "-f", container)
+		}
+	}()
 	if err := s.setContainer(ctx, d.ID, container, port); err != nil {
 		return err
 	}
-
-	log.step("waiting for the app to answer HTTP on $PORT (%d)", appPort)
-	if err := waitHealthy(ctx, container, port); err != nil {
-		log.step("last app output:")
-		docker(ctx, log, "logs", "--tail", "50", container)
-		docker(ctx, io.Discard, "rm", "-f", container)
+	if svc.Type == typeApp {
+		log.step("waiting for the app to answer HTTP on $PORT (%d)", appPort)
+		err = waitHealthy(ctx, container, port)
+	} else {
+		log.step("checking the worker stays up for %s", workerSettle)
+		err = waitRunning(ctx, container)
+	}
+	if err != nil {
 		return err
 	}
 
-	previous, err := s.liveDeployment(ctx, d.Project)
+	// Switching traffic isn't cancellable: once the route moves, finish the job.
+	bg := context.WithoutCancel(ctx)
+	previous, err := s.liveDeployment(bg, svc.ID)
 	if err != nil && !errors.Is(err, errNotFound) {
 		return err
 	}
-	if _, err := s.routes.Put(ctx, d.Project, []byte(fmt.Sprintf("127.0.0.1:%d", port))); err != nil {
-		return fmt.Errorf("updating route: %w", err)
+	if svc.Type == typeApp {
+		if _, err := s.routes.Put(bg, svc.Domain, []byte(fmt.Sprintf("127.0.0.1:%d", port))); err != nil {
+			return fmt.Errorf("updating route: %w", err)
+		}
 	}
-	if err := s.setStatus(ctx, d.ID, statusLive, ""); err != nil {
+	if err := s.promote(bg, d.ID, previous.ID); err != nil {
 		return err
 	}
 	if previous.ID != "" {
 		log.step("stopping previous deployment %s", previous.ID)
-		docker(ctx, io.Discard, "rm", "-f", previous.Container)
-		if err := s.setStatus(ctx, previous.ID, statusSuperseded, ""); err != nil {
-			slog.Error("marking deployment superseded", "id", previous.ID, "err", err)
-		}
+		docker(bg, io.Discard, "rm", "-f", previous.Container)
 	}
-	log.step("live at %s", s.appURL(d.Project))
+	if svc.Type == typeApp {
+		log.step("live at %s", s.appURL(svc.Domain))
+	} else {
+		log.step("worker running")
+	}
 	return nil
 }
 
-// buildConfig returns the variables for an app's Railpack build: hints from its attached
-// databases' engines (e.g. the PHP extensions their clients need), then the app's whole
-// environment, as on Railway. Frameworks like Laravel cache config at build time, so they
-// need the real values then; the cost is that such a cache can end up in the image.
-func (s *server) buildConfig(ctx context.Context, project string) ([]string, error) {
-	atts, err := s.attachments(ctx, project)
+// currentConfig is what a service would deploy with now.
+func (s *server) currentConfig(ctx context.Context, svc Service) (*DeployConfig, error) {
+	env, err := s.serviceEnv(ctx, svc)
+	if err != nil {
+		return nil, err
+	}
+	vars := make(map[string]string, len(env))
+	for _, v := range env {
+		vars[v.Key] = v.Value
+	}
+	return &DeployConfig{Variables: vars, StartCommand: svc.StartCommand, PreDeploy: svc.PreDeploy}, nil
+}
+
+// buildConfig returns the variables for a Railpack build: hints from linked engines
+// (e.g. the PHP extensions their clients need), then the service's whole environment,
+// as on Railway. Frameworks like Laravel cache config at build time, so they need the
+// real values then; the cost is that such a cache can end up in the image.
+func (s *server) buildConfig(ctx context.Context, svc Service, vars map[string]string) ([]string, error) {
+	links, err := s.links(ctx, svc)
 	if err != nil {
 		return nil, err
 	}
 	var hints []map[string]string
-	for _, a := range atts {
-		if e, ok := engines.Get(a.Type); ok {
+	for _, l := range links {
+		if e, ok := engines.Get(l.Engine); ok {
 			if h, ok := e.(engines.BuildHinter); ok {
 				hints = append(hints, h.BuildHints())
 			}
 		}
 	}
 	merged := engines.MergeBuildHints(hints...)
-
-	vars, err := s.appEnv(ctx, project)
-	if err != nil {
-		return nil, err
-	}
-	for _, v := range vars {
-		merged[v.Key] = v.Value
-	}
+	maps.Copy(merged, vars)
 	var config []string
 	for _, k := range slices.Sorted(maps.Keys(merged)) {
 		config = append(config, k+"="+merged[k])
@@ -222,9 +322,16 @@ func (s *server) build(ctx context.Context, image, src string, config []string, 
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("railpack: %w", err)
 	}
+
 	log.step("building image")
+	// BuildKit leaves secrets out of its cache keys, so without secrets-hash a layer that
+	// baked in one environment's values (e.g. Laravel's config cache) would be reused in
+	// another's build. Railpack's frontend uses the hash to invalidate those layers.
+	secretsHash := sha256.Sum256([]byte(strings.Join(config, "\n")))
 	build := exec.CommandContext(ctx, "docker", "buildx", "build", "--progress=plain",
-		"--build-arg", "BUILDKIT_SYNTAX="+railpackFrontend, "-f", plan, "-t", image, "--load")
+		"--build-arg", "BUILDKIT_SYNTAX="+railpackFrontend,
+		"--build-arg", "secrets-hash="+hex.EncodeToString(secretsHash[:]),
+		"-f", plan, "-t", image, "--load")
 	// Railpack plans read the variables given to prepare as BuildKit secrets.
 	build.Env = os.Environ()
 	for _, kv := range config {
@@ -237,27 +344,24 @@ func (s *server) build(ctx context.Context, image, src string, config []string, 
 	return build.Run()
 }
 
-// containerEnv writes the app's environment to an env file and makes sure its
-// private network exists: everything a container of the app needs to run.
-func (s *server) containerEnv(ctx context.Context, project string) (envFile string, cleanup func(), n int, err error) {
-	vars, err := s.appEnv(ctx, project)
-	if err != nil {
-		return "", nil, 0, err
+// start runs a deployment's container on its environment's private network, under the
+// service's name. Apps also get a free host port for the edge router, which it returns.
+func (s *server) start(ctx context.Context, d Deployment, svc Service, image, container, envFile, startCmd string, log deployLog) (int, error) {
+	args := []string{"run", "-d", "--name", container, "--restart", "unless-stopped", "--memory", "512m", "--cpus", "1",
+		"--network", envNetwork(svc.env), "--network-alias", svc.Name, "--env-file", envFile,
+		"--label", "neo.project=" + svc.env.project.Name, "--label", "neo.environment=" + svc.env.ID,
+		"--label", "neo.service.name=" + svc.Name,
+		"--label", "neo.service=" + svc.ID, "--label", "neo.deployment=" + d.ID}
+	cmd := []string{image}
+	if startCmd != "" {
+		args = append(args, "--entrypoint", "/bin/sh")
+		cmd = append(cmd, "-c", startCmd)
 	}
-	env := make(map[string]string, len(vars))
-	for _, v := range vars {
-		env[v.Key] = v.Value
+	if svc.Type != typeApp {
+		return 0, docker(ctx, log, append(args, cmd...)...)
 	}
-	if err := ensureNetwork(ctx, appNetwork(project)); err != nil {
-		return "", nil, 0, fmt.Errorf("creating app network: %w", err)
-	}
-	envFile, cleanup, err = writeEnvFile(env)
-	return envFile, cleanup, len(env), err
-}
 
-// start runs the image on the app's private network and a free host port, and returns that port.
-func (s *server) start(ctx context.Context, d Deployment, image, container, envFile string, log deployLog) (int, error) {
-	used, err := s.usedPorts(ctx)
+	used, err := s.usedAppPorts(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -266,18 +370,27 @@ func (s *server) start(ctx context.Context, d Deployment, image, container, envF
 		if used[port] {
 			continue
 		}
-		err = docker(ctx, log, "run", "-d", "--name", container,
-			"--restart", "unless-stopped", "--memory", "512m", "--cpus", "1",
-			"--label", "neo.app="+d.Project, "--label", "neo.deployment="+d.ID,
-			"--network", appNetwork(d.Project), "--env-file", envFile,
-			"-p", fmt.Sprintf("%d:%d", port, appPort), image)
-		if err == nil {
+		run := append(slices.Clone(args), "-p", fmt.Sprintf("%d:%d", port, appPort))
+		if err = docker(ctx, log, append(run, cmd...)...); err == nil {
 			return port, nil
 		}
 		// A port clash leaves a created-but-unstarted container behind.
-		docker(ctx, io.Discard, "rm", "-f", container)
+		docker(context.WithoutCancel(ctx), io.Discard, "rm", "-f", container)
 	}
 	return 0, fmt.Errorf("starting container: %w", err)
+}
+
+// crashed reports whether a container has exited or restarted.
+func crashed(ctx context.Context, container string) (bool, string, error) {
+	state, err := dockerOutput(ctx, "inspect", "-f", "{{.State.Status}} {{.State.ExitCode}} {{.RestartCount}}", container)
+	if err != nil {
+		return false, "", fmt.Errorf("inspecting container: %w", err)
+	}
+	f := strings.Fields(state)
+	if len(f) == 3 && (f[0] == "exited" || f[0] == "dead" || f[2] != "0") {
+		return true, f[1], nil
+	}
+	return false, "", nil
 }
 
 // waitHealthy polls until the app answers any HTTP response, it crashes, or healthTimeout passes.
@@ -285,76 +398,50 @@ func waitHealthy(ctx context.Context, container string, port int) error {
 	client := &http.Client{Timeout: 2 * time.Second}
 	deadline := time.Now().Add(healthTimeout)
 	for time.Now().Before(deadline) {
-		state, err := dockerOutput(ctx, "inspect", "-f", "{{.State.Status}} {{.State.ExitCode}} {{.RestartCount}}", container)
-		if err != nil {
-			return fmt.Errorf("inspecting container: %w", err)
-		}
-		fields := strings.Fields(state)
-		if len(fields) == 3 && (fields[0] == "exited" || fields[0] == "dead" || fields[2] != "0") {
-			return fmt.Errorf("app crashed (exit code %s) before answering HTTP", fields[1])
+		if dead, code, err := crashed(ctx, container); err != nil {
+			return err
+		} else if dead {
+			return fmt.Errorf("app crashed (exit code %s) before answering HTTP", code)
 		}
 		if resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/", port)); err == nil {
 			resp.Body.Close()
 			return nil
 		}
-		time.Sleep(time.Second)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
 	}
 	return fmt.Errorf("app didn't answer HTTP within %s; is it listening on $PORT?", healthTimeout)
 }
 
-// destroyProject stops all of an app's containers, removes its route and deletes its records.
-func (s *server) destroyProject(ctx context.Context, name string) error {
-	mu := s.lockApp(name)
-	mu.Lock()
-	defer mu.Unlock()
-
-	containers, err := s.projectContainers(ctx, name)
-	if err != nil {
-		return err
-	}
-	for _, c := range containers {
-		docker(ctx, io.Discard, "rm", "-f", c)
-	}
-	atts, err := s.attachments(ctx, name)
-	if err != nil {
-		return err
-	}
-	for _, a := range atts {
-		if a.db.Container != "" {
-			docker(ctx, io.Discard, "network", "disconnect", "-f", appNetwork(name), a.db.Container)
+// waitRunning checks a worker stays up for workerSettle.
+func waitRunning(ctx context.Context, container string) error {
+	deadline := time.Now().Add(workerSettle)
+	for {
+		if dead, code, err := crashed(ctx, container); err != nil {
+			return err
+		} else if dead {
+			return fmt.Errorf("worker exited (code %s); workers must keep running", code)
+		}
+		if time.Now().After(deadline) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
 		}
 	}
-	docker(ctx, io.Discard, "network", "rm", appNetwork(name))
-	if err := s.routes.Delete(ctx, name); err != nil {
-		return fmt.Errorf("removing route: %w", err)
-	}
-	return s.deleteProject(ctx, name)
 }
-
-// recoverInterrupted fails deploys and database provisioning that were mid-flight
-// when the API last stopped, and removes the containers they had started.
-func (s *server) recoverInterrupted(ctx context.Context) error {
-	containers, err := s.failInterrupted(ctx)
-	if err != nil {
-		return err
-	}
-	dbContainers, err := s.failInterruptedDatabases(ctx)
-	for _, c := range append(containers, dbContainers...) {
-		if c != "" {
-			docker(ctx, io.Discard, "rm", "-f", c)
-		}
-	}
-	return err
-}
-
-func appNetwork(project string) string { return "neo-app-" + project }
 
 // ensureNetwork creates a Docker network if it doesn't exist yet.
 func ensureNetwork(ctx context.Context, name string) error {
 	if _, err := dockerOutput(ctx, "network", "inspect", name); err == nil {
 		return nil
 	}
-	_, err := dockerOutput(ctx, "network", "create", "--label", "neo.network=app", name)
+	_, err := dockerOutput(ctx, "network", "create", "--label", "neo.network=environment", name)
 	if err != nil && strings.Contains(err.Error(), "already exists") {
 		return nil
 	}

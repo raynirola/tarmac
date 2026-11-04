@@ -1,55 +1,223 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"html/template"
+	"maps"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
+
+	"neocloud/api/engines"
 )
 
-func (s *server) handleDashboard(w http.ResponseWriter, r *http.Request) {
+// The dashboard has no auth yet (roadmap phase 4); it's for local use.
+func (s *server) dashboardRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /{$}", s.pageHome)
+	mux.HandleFunc("GET /p/{project}", s.pageProject)
+	mux.HandleFunc("GET /p/{project}/{env}", s.pageEnvironment)
+	mux.HandleFunc("GET /p/{project}/{env}/{service}", s.pageService)
+	mux.HandleFunc("POST /p/{project}/{env}/{service}/redeploy", s.actionRedeploy)
+	mux.HandleFunc("GET /deployments/{id}", s.pageDeployment)
+	mux.HandleFunc("POST /deployments/{id}/cancel", s.actionCancel)
+	mux.HandleFunc("POST /deployments/{id}/rollback", s.actionRollback)
+}
+
+func (s *server) pageHome(w http.ResponseWriter, r *http.Request) {
 	projects, err := s.listProjects(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		pageErr(w, err)
 		return
 	}
-	dbs, err := s.listDatabases(r.Context())
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+	type row struct {
+		Project  Project
+		Services int
+		Live     int
+	}
+	var rows []row
+	for _, p := range projects {
+		rw := row{Project: p}
+		for _, e := range p.Environments {
+			svcs, err := s.describeAll(r.Context(), e)
+			if err != nil {
+				pageErr(w, err)
+				return
+			}
+			rw.Services += len(svcs)
+			for _, svc := range svcs {
+				if svc.Live != nil || svc.Status == svcReady {
+					rw.Live++
+				}
+			}
+		}
+		rows = append(rows, rw)
 	}
 	checks, healthy := s.health(r.Context())
+	render(w, homePage, map[string]any{"Title": "Projects", "Rows": rows, "Healthy": healthy, "Checks": checks})
+}
+
+func (s *server) pageProject(w http.ResponseWriter, r *http.Request) {
+	p, err := s.pathProject(r)
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	http.Redirect(w, r, "/p/"+p.Name+"/"+p.Environments[0].Name, http.StatusSeeOther)
+}
+
+func (s *server) pageEnvironment(w http.ResponseWriter, r *http.Request) {
+	e, err := s.pathEnv(r)
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	p, err := s.getProject(r.Context(), e.project.Name)
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	svcs, err := s.describeAll(r.Context(), e)
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	shared, err := s.variables(r.Context(), scopeProject, p.ID)
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	envVars, err := s.variables(r.Context(), scopeEnvironment, e.ID)
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
 	refresh := false
-	for _, p := range projects {
-		if l := p.Latest(); l != nil && inProgress(l.Status) {
-			refresh = true
-		}
+	for _, svc := range svcs {
+		refresh = refresh || inProgress(svc.Status) || svc.Status == svcProvisioning
 	}
-	for i, d := range dbs {
-		dbs[i] = describeDatabase(d, false)
-		refresh = refresh || d.Status == dbProvisioning
-	}
-	render(w, homePage, map[string]any{
-		"Title": "Apps", "Refresh": refresh, "Projects": projects, "Databases": dbs, "Healthy": healthy, "Checks": checks,
+	render(w, envPage, map[string]any{
+		"Title": p.Name + " · " + e.Name, "Refresh": refresh, "Project": p, "Env": e, "Services": svcs,
+		"Shared": sortedKeys(shared), "EnvVars": sortedKeys(envVars),
 	})
 }
 
-func (s *server) handleDatabasePage(w http.ResponseWriter, r *http.Request) {
-	d, err := s.getDatabase(r.Context(), r.PathValue("name"))
-	if errors.Is(err, errNotFound) {
-		http.NotFound(w, r)
-		return
+func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.pathService(r)
+	if err == nil {
+		svc, err = s.describe(r.Context(), svc, true)
 	}
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		pageErr(w, err)
 		return
 	}
-	d = describeDatabase(d, true)
-	render(w, databasePage, map[string]any{
-		"Title": d.Name, "Refresh": d.Status == dbProvisioning, "DB": d, "MaskedURL": maskPassword(d.URL, d.Credentials["password"]),
+	data := map[string]any{"Title": svc.Name + " · " + svc.Project + " · " + svc.Environment, "Svc": svc}
+	logsFrom := svc.Container
+	if svc.engineBacked() {
+		data["Refresh"] = svc.Status == svcProvisioning
+		data["MaskedURL"] = maskPassword(svc.ConnURL, svc.Credentials["password"])
+		if e, ok := engines.Get(svc.Engine); ok {
+			data["Injects"] = sortedKeys(e.AppEnv(svc.Credentials, svc.Name, 0))
+		}
+	} else {
+		deps, err := s.listDeployments(r.Context(), svc.ID, 20)
+		if err != nil {
+			pageErr(w, err)
+			return
+		}
+		env, err := s.serviceEnv(r.Context(), svc)
+		if err != nil {
+			pageErr(w, err)
+			return
+		}
+		data["Deployments"], data["Env"] = deps, env
+		data["Refresh"] = svc.Latest != nil && inProgress(svc.Latest.Status)
+		logsFrom = ""
+		if svc.Live != nil {
+			logsFrom = svc.Live.Container
+		}
+	}
+	if logsFrom != "" {
+		data["Logs"], _ = dockerOutput(r.Context(), "logs", "--tail", "100", logsFrom)
+	}
+	render(w, servicePage, data)
+}
+
+func (s *server) pageDeployment(w http.ResponseWriter, r *http.Request) {
+	d, err := s.getDeployment(r.Context(), r.PathValue("id"))
+	if errors.Is(err, errNotFound) {
+		err = notFoundf("no deployment %s", r.PathValue("id"))
+	}
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	log, err := readFrom(s.logPath(d.ID), 0)
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	runtime := ""
+	if d.Container != "" && (d.Status == statusLive || inProgress(d.Status)) {
+		runtime, _ = dockerOutput(r.Context(), "logs", "--tail", "100", d.Container)
+	}
+	render(w, deploymentPage, map[string]any{
+		"Title": d.Service + " · " + d.ID, "Refresh": inProgress(d.Status), "D": d,
+		"Log": string(log), "Runtime": runtime, "Flash": r.URL.Query().Get("flash"),
 	})
+}
+
+func (s *server) actionRedeploy(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.pathService(r)
+	var d *Deployment
+	if err == nil {
+		d, err = s.redeploy(context.WithoutCancel(r.Context()), svc)
+	}
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	http.Redirect(w, r, "/deployments/"+d.ID, http.StatusSeeOther)
+}
+
+func (s *server) actionRollback(w http.ResponseWriter, r *http.Request) {
+	d, err := s.rollback(context.WithoutCancel(r.Context()), r.PathValue("id"))
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	http.Redirect(w, r, "/deployments/"+d.ID, http.StatusSeeOther)
+}
+
+func (s *server) actionCancel(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.cancelDeployment(r.Context(), id); err != nil {
+		pageErr(w, err)
+		return
+	}
+	http.Redirect(w, r, "/deployments/"+id+"?flash="+url.QueryEscape("Cancelling..."), http.StatusSeeOther)
+}
+
+func pageErr(w http.ResponseWriter, err error) {
+	var ae *apiError
+	status := http.StatusInternalServerError
+	if errors.As(err, &ae) {
+		status = ae.status
+	} else if errors.Is(err, errNotFound) {
+		status = http.StatusNotFound
+	}
+	w.WriteHeader(status)
+	render(w, errorPage, map[string]any{"Title": "Error", "Err": err.Error()})
+}
+
+func render(w http.ResponseWriter, t *template.Template, data map[string]any) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := t.ExecuteTemplate(w, "layout", data); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+	}
 }
 
 func maskPassword(s, password string) string {
@@ -59,56 +227,8 @@ func maskPassword(s, password string) string {
 	return strings.ReplaceAll(s, password, "••••••")
 }
 
-func (s *server) handleAppPage(w http.ResponseWriter, r *http.Request) {
-	p, err := s.getProject(r.Context(), r.PathValue("name"), 20)
-	if errors.Is(err, errNotFound) {
-		http.NotFound(w, r)
-		return
-	}
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	logs := ""
-	if p.Live != nil {
-		logs, _ = dockerOutput(r.Context(), "logs", "--tail", "100", p.Live.Container)
-	}
-	env, err := s.appEnv(r.Context(), p.Name)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	l := p.Latest()
-	render(w, appPage, map[string]any{
-		"Title": p.Name, "Refresh": l != nil && inProgress(l.Status), "Project": p, "Logs": logs, "Env": env,
-	})
-}
-
-func (s *server) handleDeploymentPage(w http.ResponseWriter, r *http.Request) {
-	d, err := s.getDeployment(r.Context(), r.PathValue("id"))
-	if errors.Is(err, errNotFound) {
-		http.NotFound(w, r)
-		return
-	}
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	log, err := readFrom(s.logPath(d.ID), 0)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	render(w, deploymentPage, map[string]any{
-		"Title": d.Project + " · " + d.ID, "Refresh": inProgress(d.Status), "D": d, "Log": string(log),
-	})
-}
-
-func render(w http.ResponseWriter, t *template.Template, data map[string]any) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := t.ExecuteTemplate(w, "layout", data); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-	}
+func sortedKeys(m map[string]string) []string {
+	return slices.Sorted(maps.Keys(m))
 }
 
 func ago(t time.Time) string {
@@ -126,14 +246,18 @@ func ago(t time.Time) string {
 }
 
 func page(content string) *template.Template {
-	return template.Must(template.New("").Funcs(template.FuncMap{"ago": ago}).Parse(layoutHTML + content))
+	funcs := template.FuncMap{"ago": ago, "inProgress": inProgress}
+	// Separate parses, so a page's "crumbs" can replace the layout's default.
+	layout := template.Must(template.New("").Funcs(funcs).Parse(layoutHTML))
+	return template.Must(layout.Parse(content))
 }
 
 var (
 	homePage       = page(homeHTML)
-	appPage        = page(appHTML)
+	envPage        = page(envHTML)
+	servicePage    = page(serviceHTML)
 	deploymentPage = page(deploymentHTML)
-	databasePage   = page(databaseHTML)
+	errorPage      = page(`{{define "content"}}<h1>Something's wrong</h1><p class="err">{{.Err}}</p><p><a href="/">← Projects</a></p>{{end}}`)
 )
 
 const layoutHTML = `{{define "layout"}}<!doctype html>
@@ -146,18 +270,19 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
 <style>
   :root { --bg: #fafafa; --fg: #18181b; --muted: #71717a; --line: #e4e4e7; --card: #fff;
           --ok: #15803d; --ok-bg: #dcfce7; --bad: #b91c1c; --bad-bg: #fee2e2;
-          --busy: #a16207; --busy-bg: #fef9c3; --link: #4338ca; }
+          --busy: #a16207; --busy-bg: #fef9c3; --link: #4338ca; --tab: #f4f4f5; }
   @media (prefers-color-scheme: dark) {
     :root { --bg: #09090b; --fg: #f4f4f5; --muted: #a1a1aa; --line: #27272a; --card: #18181b;
             --ok: #4ade80; --ok-bg: #052e16; --bad: #f87171; --bad-bg: #450a0a;
-            --busy: #facc15; --busy-bg: #422006; --link: #a5b4fc; }
+            --busy: #facc15; --busy-bg: #422006; --link: #a5b4fc; --tab: #27272a; }
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, -apple-system, sans-serif; }
   header { border-bottom: 1px solid var(--line); background: var(--card); }
   header div, main { max-width: 64rem; margin: 0 auto; padding: 0 1rem; }
-  header div { display: flex; align-items: center; justify-content: space-between; height: 3.25rem; }
+  header div { display: flex; align-items: center; justify-content: space-between; height: 3.25rem; gap: 1rem; }
   .brand { font-weight: 700; color: var(--fg); text-decoration: none; letter-spacing: -.01em; }
+  .crumbs { color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; } .crumbs a { color: var(--muted); }
   main { padding-top: 1.5rem; padding-bottom: 3rem; }
   h1 { font-size: 1.5rem; margin: 0 0 1rem; display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
   h2 { font-size: 1rem; margin: 2rem 0 .6rem; }
@@ -167,123 +292,158 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
   th, td { text-align: left; padding: .6rem .9rem; border-bottom: 1px solid var(--line); white-space: nowrap; }
   th { font-weight: 500; color: var(--muted); font-size: .8rem; }
   tr:last-child td { border-bottom: 0; }
-  td.err { white-space: normal; color: var(--bad); font-size: .85rem; }
+  td.wrap { white-space: normal; } .err { color: var(--bad); font-size: .9rem; }
   .muted { color: var(--muted); }
   .badge { display: inline-block; padding: .05rem .5rem; border-radius: 999px; font-size: .78rem; font-weight: 600;
            background: var(--line); color: var(--muted); }
   .badge.live, .badge.ready { background: var(--ok-bg); color: var(--ok); }
   .badge.failed { background: var(--bad-bg); color: var(--bad); }
   .badge.queued, .badge.building, .badge.deploying, .badge.provisioning { background: var(--busy-bg); color: var(--busy); }
+  .type { font-size: .78rem; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 0 .4rem; }
+  .tabs { display: flex; gap: .4rem; flex-wrap: wrap; margin: 0 0 1.2rem; }
+  .tabs a { padding: .3rem .8rem; border-radius: 8px; text-decoration: none; color: var(--fg); background: var(--tab); font-size: .9rem; }
+  .tabs a.on { background: var(--fg); color: var(--bg); }
   dl { display: grid; grid-template-columns: max-content 1fr; gap: .4rem 1.2rem; margin: 0; padding: .9rem; }
   dt { color: var(--muted); } dd { margin: 0; overflow-wrap: anywhere; }
-  .health { font-size: .85rem; } .health.ok { color: var(--ok); } .health.bad { color: var(--bad); }
   pre { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: .9rem; overflow: auto;
         font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
   pre.log { max-height: 32rem; white-space: pre-wrap; word-break: break-word; }
-  .empty { text-align: center; padding: 2.5rem 1rem; }
-  .empty pre { display: inline-block; text-align: left; }
   code { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .actions { display: flex; gap: .5rem; flex-wrap: wrap; margin: 0 0 1rem; }
+  .actions form { margin: 0; }
+  button { font: inherit; font-size: .88rem; padding: .35rem .9rem; border-radius: 8px; border: 1px solid var(--line);
+           background: var(--card); color: var(--fg); cursor: pointer; }
+  button.primary { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+  .empty { text-align: center; padding: 2.5rem 1rem; } .empty pre { display: inline-block; text-align: left; }
+  .flash { background: var(--busy-bg); color: var(--busy); padding: .5rem .9rem; border-radius: 8px; margin-bottom: 1rem; }
 </style>
 </head>
 <body>
-<header><div><a class="brand" href="/">neocloud</a><span class="muted">local</span></div></header>
+<header><div><a class="brand" href="/">neocloud</a><span class="crumbs">{{template "crumbs" .}}</span></div></header>
 <main>{{template "content" .}}</main>
 <script>for (const el of document.querySelectorAll("pre.log")) el.scrollTop = el.scrollHeight;</script>
 </body>
-</html>{{end}}`
+</html>{{end}}
+{{define "crumbs"}}default workspace{{end}}`
 
 const homeHTML = `{{define "content"}}
-<h1>Apps <span class="health {{if .Healthy}}ok{{else}}bad{{end}}">● {{if .Healthy}}platform healthy{{else}}platform degraded{{end}}</span></h1>
-{{if .Projects}}
+<h1>Projects <span class="badge {{if .Healthy}}live{{else}}failed{{end}}">{{if .Healthy}}platform healthy{{else}}platform degraded{{end}}</span></h1>
+{{if .Rows}}
 <div class="card"><table>
-<tr><th>App</th><th>Status</th><th>URL</th><th>Last deploy</th></tr>
-{{range .Projects}}<tr>
-  <td><a href="/apps/{{.Name}}"><strong>{{.Name}}</strong></a></td>
-  <td>{{with .Latest}}<span class="badge {{.Status}}">{{.Status}}</span>{{end}}</td>
-  <td>{{if .Live}}<a href="{{.URL}}" target="_blank">{{.URL}}</a>{{else}}<span class="muted">not live</span>{{end}}</td>
-  <td class="muted">{{with .Latest}}{{ago .CreatedAt}}{{end}}</td>
+<tr><th>Project</th><th>Environments</th><th>Services</th><th>Running</th></tr>
+{{range .Rows}}<tr>
+  <td><a href="/p/{{.Project.Name}}"><strong>{{.Project.Name}}</strong></a></td>
+  <td>{{$p := .Project.Name}}{{range $i, $e := .Project.Environments}}{{if $i}} · {{end}}<a href="/p/{{$p}}/{{$e.Name}}">{{$e.Name}}</a>{{end}}</td>
+  <td>{{.Services}}</td><td>{{.Live}}</td>
 </tr>{{end}}
 </table></div>
 {{else}}
 <div class="card empty">
-  <p><strong>No apps yet.</strong> From any project folder, run:</p>
+  <p><strong>No projects yet.</strong> From any app folder, run:</p>
   <pre>neo deploy</pre>
-  <p class="muted">Uses your Dockerfile if there is one, otherwise detects the language (Node, Python, PHP/Laravel, Go, Ruby, ...).</p>
+  <p class="muted">That creates a project, a production environment and a service named after the folder.</p>
 </div>
 {{end}}
-<h2>Databases</h2>
-{{if .Databases}}
-<div class="card"><table>
-<tr><th>Database</th><th>Type</th><th>Status</th><th>Attached to</th></tr>
-{{range .Databases}}<tr>
-  <td><a href="/databases/{{.Name}}"><strong>{{.Name}}</strong></a></td>
-  <td>{{.Engine}} {{.Version}}</td>
-  <td><span class="badge {{.Status}}">{{.Status}}</span></td>
-  <td>{{range $i, $a := .AttachedTo}}{{if $i}}, {{end}}<a href="/apps/{{$a}}">{{$a}}</a>{{else}}<span class="muted">nothing</span>{{end}}</td>
-</tr>{{end}}
-</table></div>
-{{else}}
-<div class="card empty"><p class="muted">No databases yet. Create one and attach it to an app:</p><pre>neo db create postgres --attach my-app</pre></div>
-{{end}}
-{{if not .Healthy}}<h2>Platform checks</h2><div class="card"><table>{{range $k, $v := .Checks}}<tr><td>{{$k}}</td><td>{{$v}}</td></tr>{{end}}</table></div>{{end}}
+{{if not .Healthy}}<h2>Platform checks</h2><div class="card"><table>{{range $k, $v := .Checks}}<tr><td>{{$k}}</td><td class="wrap">{{$v}}</td></tr>{{end}}</table></div>{{end}}
 {{end}}`
 
-const appHTML = `{{define "content"}}
-<p><a href="/">← Apps</a></p>
+const envHTML = `{{define "crumbs"}}<a href="/">projects</a> / {{.Project.Name}}{{end}}
+{{define "content"}}
 <h1>{{.Project.Name}}</h1>
-<p>{{if .Project.Live}}<a href="{{.Project.URL}}" target="_blank">{{.Project.URL}}</a>{{else}}<span class="muted">Not live yet</span>{{end}}</p>
-{{if .Project.PreDeploy}}<p class="muted">Pre-deploy command: <code>{{.Project.PreDeploy}}</code></p>{{end}}
+<nav class="tabs">{{range .Project.Environments}}<a href="/p/{{$.Project.Name}}/{{.Name}}" class="{{if eq .Name $.Env.Name}}on{{end}}">{{.Name}}{{if .IsDefault}} ★{{end}}</a>{{end}}</nav>
+<p class="muted">{{if .Env.IsDefault}}Default environment: its apps get the short URLs. {{end}}Services reach each other by name on this environment's private network.</p>
+<h2>Services</h2>
+{{if .Services}}
+<div class="card"><table>
+<tr><th>Service</th><th>Type</th><th>Status</th><th>URL / private address</th><th>Last deploy</th></tr>
+{{range .Services}}<tr>
+  <td><a href="/p/{{$.Project.Name}}/{{$.Env.Name}}/{{.Name}}"><strong>{{.Name}}</strong></a></td>
+  <td><span class="type">{{.Type}}{{if .Engine}} · {{.Engine}} {{.Version}}{{end}}</span></td>
+  <td><span class="badge {{.Status}}">{{.Status}}</span></td>
+  <td>{{if and .URL .Live}}<a href="{{.URL}}" target="_blank">{{.URL}}</a>{{else}}<code class="muted">{{.PrivateHost}}</code>{{end}}</td>
+  <td class="muted">{{with .Latest}}{{ago .CreatedAt}}{{end}}</td>
+</tr>{{end}}
+</table></div>
+{{else}}<div class="card empty"><p class="muted">No services in {{.Env.Name}} yet.</p><pre>neo deploy -p {{.Project.Name}} -e {{.Env.Name}}</pre></div>{{end}}
+<h2>Variables</h2>
+<div class="card"><dl>
+  <dt>Shared (project)</dt><dd>{{range .Shared}}<code>{{.}}</code> {{else}}<span class="muted">none</span>{{end}}</dd>
+  <dt>{{.Env.Name}}</dt><dd>{{range .EnvVars}}<code>{{.}}</code> {{else}}<span class="muted">none</span>{{end}}</dd>
+</dl></div>
+<p class="muted">Set them with <code>neo vars set --shared KEY=value</code> or <code>neo vars set --env-wide KEY=value</code>.</p>
+<h2>Manage environments</h2>
+<pre>neo env clone {{.Env.Name}} &lt;new-name&gt; -p {{.Project.Name}}    # copy services, variables, links
+neo env create &lt;name&gt; -p {{.Project.Name}}                  # empty
+neo env rename {{.Env.Name}} &lt;new-name&gt; -p {{.Project.Name}}
+neo env default {{.Env.Name}} -p {{.Project.Name}}
+neo env delete {{.Env.Name}} -p {{.Project.Name}}</pre>
+{{end}}`
+
+const serviceHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{{.Svc.Project}}/{{.Svc.Environment}}">{{.Svc.Project}}</a> / {{.Svc.Environment}}{{end}}
+{{define "content"}}
+<h1>{{.Svc.Name}} <span class="type">{{.Svc.Type}}{{if .Svc.Engine}} · {{.Svc.Engine}} {{.Svc.Version}}{{end}}</span> <span class="badge {{.Svc.Status}}">{{.Svc.Status}}</span></h1>
+{{if .Svc.Error}}<p class="err">{{.Svc.Error}}</p>{{end}}
+{{if not .Svc.Engine}}<div class="actions">
+  {{if .Svc.Live}}<form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/redeploy"><button class="primary">Redeploy</button></form>{{end}}
+</div>{{end}}
+<div class="card"><dl>
+  {{if .Svc.URL}}<dt>Public URL</dt><dd>{{if .Svc.Live}}<a href="{{.Svc.URL}}" target="_blank">{{.Svc.URL}}</a>{{else}}<span class="muted">{{.Svc.URL}} (not live)</span>{{end}}</dd>{{end}}
+  <dt>Private address</dt><dd><code>{{.Svc.PrivateHost}}</code> within {{.Svc.Environment}}</dd>
+  {{if .MaskedURL}}<dt>From your Mac</dt><dd><code>{{.MaskedURL}}</code><br><span class="muted">full URL: <code>neo db info {{.Svc.Name}} -p {{.Svc.Project}} -e {{.Svc.Environment}}</code></span></dd>{{end}}
+  {{if .Svc.StartCommand}}<dt>Start command</dt><dd><code>{{.Svc.StartCommand}}</code></dd>{{end}}
+  {{if .Svc.PreDeploy}}<dt>Pre-deploy</dt><dd><code>{{.Svc.PreDeploy}}</code></dd>{{end}}
+  {{if .Svc.Links}}<dt>Linked to</dt><dd>{{range $i, $l := .Svc.Links}}{{if $i}}, {{end}}<a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$l.Target}}">{{$l.Target}}</a>{{if $l.Prefix}} <span class="muted">({{$l.Prefix}}_*)</span>{{end}}{{end}}</dd>{{end}}
+  {{if .Svc.Engine}}<dt>Used by</dt><dd>{{range $i, $u := .Svc.LinkedBy}}{{if $i}}, {{end}}<a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$u}}">{{$u}}</a>{{else}}<span class="muted">nothing linked yet</span>{{end}}</dd>{{end}}
+</dl></div>
+{{if .Deployments}}
 <h2>Deployments</h2>
 <div class="card"><table>
-<tr><th>Deployment</th><th>Status</th><th>Created</th><th></th></tr>
-{{range .Project.Deployments}}<tr>
+<tr><th>Deployment</th><th>Status</th><th>Trigger</th><th>Created</th><th></th></tr>
+{{range .Deployments}}<tr>
   <td><a href="/deployments/{{.ID}}"><code>{{.ID}}</code></a></td>
   <td><span class="badge {{.Status}}">{{.Status}}</span></td>
+  <td class="muted">{{.Trigger}}{{if .RollbackOf}} of {{.RollbackOf}}{{end}}</td>
   <td class="muted">{{ago .CreatedAt}}</td>
-  <td class="err">{{.Error}}</td>
+  <td class="wrap err">{{.Error}}</td>
 </tr>{{end}}
 </table></div>
-{{if .Project.Live}}<h2>App logs</h2><pre class="log">{{or .Logs "(no output yet)"}}</pre>{{end}}
-<h2>Databases</h2>
-{{if .Project.Attachments}}<div class="card"><table>
-<tr><th>Database</th><th>Type</th><th>Status</th><th>Variable prefix</th></tr>
-{{range .Project.Attachments}}<tr>
-  <td><a href="/databases/{{.Database}}">{{.Database}}</a></td><td>{{.Type}}</td>
-  <td><span class="badge {{.Status}}">{{.Status}}</span></td><td class="muted">{{or .Prefix "none"}}</td>
-</tr>{{end}}
-</table></div>{{else}}<pre>neo db create postgres --attach {{.Project.Name}}</pre>{{end}}
-<h2>Environment</h2>
-<div class="card"><table>
-<tr><th>Variable</th><th>Source</th></tr>
+{{else if not .Svc.Engine}}<h2>Deploy</h2><pre>neo deploy -p {{.Svc.Project}} -e {{.Svc.Environment}} -s {{.Svc.Name}}</pre>{{end}}
+{{if .Env}}<h2>Variables</h2>
+<div class="card"><table><tr><th>Variable</th><th>Source</th></tr>
 {{range .Env}}<tr><td><code>{{.Key}}</code></td><td class="muted">{{.Source}}</td></tr>{{end}}
 </table></div>
-<p class="muted">Values are hidden here. Change them with <code>neo env set --app {{.Project.Name}} KEY=value</code>, which redeploys the app.</p>
-<h2>Redeploy</h2>
-<pre>neo deploy --name {{.Project.Name}}</pre>
+<p class="muted">Values are hidden here. <code>neo vars</code> shows them.</p>{{end}}
+{{if .Injects}}<h2>Variables linked services get</h2>
+<div class="card"><dl><dt>Injects</dt><dd>{{range .Injects}}<code>{{.}}</code> {{end}}</dd></dl></div>
+<pre>neo db link {{.Svc.Name}} --to my-app -p {{.Svc.Project}} -e {{.Svc.Environment}}</pre>{{end}}
+{{if .Logs}}<h2>Runtime logs</h2><pre class="log">{{.Logs}}</pre>{{end}}
 {{end}}`
 
-const databaseHTML = `{{define "content"}}
-<p><a href="/">← Apps</a></p>
-<h1>{{.DB.Name}} <span class="badge {{.DB.Status}}">{{.DB.Status}}</span></h1>
-{{if .DB.Error}}<p class="err">{{.DB.Error}}</p>{{end}}
-<div class="card"><dl>
-  <dt>Type</dt><dd>{{.DB.Engine}} {{.DB.Version}}</dd>
-  <dt>From apps</dt><dd><code>{{.DB.InternalHost}}:{{.DB.InternalPort}}</code> on each attached app's private network</dd>
-  {{if .MaskedURL}}<dt>From your Mac</dt><dd><code>{{.MaskedURL}}</code><br><span class="muted">full URL: <code>neo db info {{.DB.Name}}</code></span></dd>{{end}}
-  <dt>Attached to</dt><dd>{{range $i, $a := .DB.AttachedTo}}{{if $i}}, {{end}}<a href="/apps/{{$a}}">{{$a}}</a>{{else}}<span class="muted">nothing yet</span>{{end}}</dd>
-  <dt>Created</dt><dd>{{ago .DB.CreatedAt}}</dd>
-</dl></div>
-<h2>Variables injected into attached apps</h2>
-<div class="card"><table>{{range .DB.EnvKeys}}<tr><td><code>{{.}}</code></td></tr>{{end}}</table></div>
-<h2>Attach</h2>
-<pre>neo db attach {{.DB.Name}} --app my-app</pre>
-{{end}}`
-
-const deploymentHTML = `{{define "content"}}
-<p><a href="/apps/{{.D.Project}}">← {{.D.Project}}</a></p>
+const deploymentHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{{.D.Project}}/{{.D.Environment}}">{{.D.Project}}</a> / {{.D.Environment}} / <a href="/p/{{.D.Project}}/{{.D.Environment}}/{{.D.Service}}">{{.D.Service}}</a>{{end}}
+{{define "content"}}
+{{if .Flash}}<div class="flash">{{.Flash}}</div>{{end}}
 <h1>Deployment <code>{{.D.ID}}</code> <span class="badge {{.D.Status}}">{{.D.Status}}</span></h1>
-{{if eq .D.Status "live"}}<p><a href="{{.D.URL}}" target="_blank">{{.D.URL}}</a></p>{{end}}
-<p class="muted">Started {{ago .D.CreatedAt}}{{if .D.Image}} · image <code>{{.D.Image}}</code>{{end}}</p>
+<div class="actions">
+  {{if inProgress .D.Status}}<form method="post" action="/deployments/{{.D.ID}}/cancel"><button>Cancel</button></form>{{end}}
+  {{if eq .D.Status "live"}}<form method="post" action="/p/{{.D.Project}}/{{.D.Environment}}/{{.D.Service}}/redeploy"><button>Redeploy</button></form>{{end}}
+  {{if and .D.Image .D.ConfigVars (ne .D.Status "live") (not (inProgress .D.Status))}}<form method="post" action="/deployments/{{.D.ID}}/rollback"><button class="primary">Roll back to this</button></form>{{end}}
+</div>
+{{if .D.Error}}<p class="err">{{.D.Error}}</p>{{end}}
+<div class="card"><dl>
+  <dt>Service</dt><dd>{{.D.Service}} <span class="type">{{.D.ServiceType}}</span></dd>
+  {{if and .D.URL (eq .D.Status "live")}}<dt>URL</dt><dd><a href="{{.D.URL}}" target="_blank">{{.D.URL}}</a></dd>{{end}}
+  <dt>Trigger</dt><dd>{{.D.Trigger}}{{if .D.RollbackOf}} of <a href="/deployments/{{.D.RollbackOf}}">{{.D.RollbackOf}}</a>{{end}}{{if .D.Reason}} <span class="muted">· {{.D.Reason}}</span>{{end}}</dd>
+  <dt>Started</dt><dd>{{ago .D.CreatedAt}}</dd>
+  {{if .D.Image}}<dt>Image</dt><dd><code>{{.D.Image}}</code></dd>{{end}}
+</dl></div>
+<h2>Configuration snapshot</h2>
+<div class="card"><dl>
+  <dt>Variables</dt><dd>{{range .D.ConfigVars}}<code>{{.}}</code> {{else}}<span class="muted">not resolved yet</span>{{end}}</dd>
+  {{if .D.StartCmd}}<dt>Start command</dt><dd><code>{{.D.StartCmd}}</code></dd>{{end}}
+  {{if .D.PreDeploy}}<dt>Pre-deploy</dt><dd><code>{{.D.PreDeploy}}</code></dd>{{end}}
+</dl></div>
+<p class="muted">Rolling back restores this image with exactly this configuration.</p>
 <h2>Build and deploy log</h2>
-<pre class="log">{{or .Log "Waiting for the build to start..."}}</pre>
+<pre class="log">{{or .Log "Waiting to start..."}}</pre>
+{{if .Runtime}}<h2>Runtime logs</h2><pre class="log">{{.Runtime}}</pre>{{end}}
 {{end}}`

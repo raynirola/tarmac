@@ -8,7 +8,6 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,9 +15,29 @@ import (
 	"time"
 )
 
+type deployment struct {
+	ID          string   `json:"id"`
+	Status      string   `json:"status"`
+	Trigger     string   `json:"trigger"`
+	RollbackOf  string   `json:"rollback_of"`
+	Error       string   `json:"error"`
+	Project     string   `json:"project"`
+	Environment string   `json:"environment"`
+	Service     string   `json:"service"`
+	ServiceType string   `json:"service_type"`
+	URL         string   `json:"url"`
+	CreatedAt   string   `json:"created_at"`
+	ConfigVars  []string `json:"config_variables"`
+}
+
+func inProgress(status string) bool {
+	return status == "queued" || status == "building" || status == "deploying"
+}
+
 func deploy(args []string) error {
 	flags := flag.NewFlagSet("deploy", flag.ExitOnError)
-	name := flags.String("name", "", "app name (default: the folder name)")
+	tf := addTargetFlags(flags)
+	worker := flags.Bool("worker", false, "create the service as a worker (no HTTP) if it doesn't exist")
 	pos := parseFlags(flags, args)
 	dir := "."
 	if len(pos) > 0 {
@@ -28,9 +47,7 @@ func deploy(args []string) error {
 	if err != nil {
 		return err
 	}
-	if *name == "" {
-		*name = slugify(filepath.Base(abs))
-	}
+	t := tf.resolve(abs)
 
 	files, err := sourceFiles(abs)
 	if err != nil {
@@ -39,11 +56,15 @@ func deploy(args []string) error {
 	if len(files) == 0 {
 		return fmt.Errorf("no files to deploy in %s", abs)
 	}
-	fmt.Printf("Deploying %s from %s (%d files)\n", *name, abs, len(files))
+	fmt.Printf("Deploying %s to %s (%d files)\n", abs, t, len(files))
 
+	typ := "app"
+	if *worker {
+		typ = "worker"
+	}
 	pr, pw := io.Pipe()
 	go func() { pw.CloseWithError(writeTarGz(pw, abs, files)) }()
-	resp, err := http.Post(apiURL+"/v1/projects/"+url.PathEscape(*name)+"/deployments", "application/gzip", pr)
+	resp, err := http.Post(apiURL+t.servicePath()+"/deployments?create=1&type="+typ, "application/gzip", pr)
 	if err != nil {
 		return unreachable(err)
 	}
@@ -54,9 +75,9 @@ func deploy(args []string) error {
 	return follow(d)
 }
 
-// follow streams a deployment's log until it's live or has failed.
+// follow streams a deployment's log until it's live or done for.
 func follow(d deployment) error {
-	fmt.Printf("Deployment %s: %s/deployments/%s\n\n", d.ID, apiURL, d.ID)
+	fmt.Printf("Deployment %s (%s): %s/deployments/%s\n\n", d.ID, d.Service, apiURL, d.ID)
 	offset := "0"
 	for {
 		resp, err := http.Get(fmt.Sprintf("%s/v1/deployments/%s/logs?offset=%s", apiURL, d.ID, offset))
@@ -72,26 +93,36 @@ func follow(d deployment) error {
 
 		switch resp.Header.Get("X-Deployment-Status") {
 		case "live":
-			fmt.Printf("\n✓ %s is live at %s\n", d.Project, d.URL)
+			if d.URL != "" && d.ServiceType == "app" {
+				fmt.Printf("\n✓ %s is live at %s\n", d.Service, d.URL)
+			} else {
+				fmt.Printf("\n✓ %s is running\n", d.Service)
+			}
 			return nil
 		case "superseded":
 			fmt.Printf("\n✓ deployed, and already replaced by a newer deployment\n")
 			return nil
 		case "failed":
 			return fmt.Errorf("deployment failed; full log at %s/deployments/%s", apiURL, d.ID)
+		case "cancelled":
+			return fmt.Errorf("deployment %s was cancelled", d.ID)
 		}
 		time.Sleep(700 * time.Millisecond)
 	}
 }
 
-// followIfAny follows the redeploy a config change triggered, or explains why there's none.
-func followIfAny(d *deployment, app string) error {
-	if d == nil {
-		fmt.Printf("%s isn't deployed yet; the change applies on its first deploy.\n", app)
+// followAll follows the redeploys a config change triggered, one after another.
+func followAll(ds []deployment, what string) error {
+	if len(ds) == 0 {
+		fmt.Printf("Nothing live is affected; the change applies to %s's next deploy.\n", what)
 		return nil
 	}
-	fmt.Printf("Redeploying %s...\n", app)
-	return follow(*d)
+	for _, d := range ds {
+		if err := follow(d); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // sourceFiles lists the files to upload, relative to dir. In a git checkout it

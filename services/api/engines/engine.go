@@ -29,6 +29,8 @@ type Container struct {
 type Engine interface {
 	// Type is the stable identifier used in the API and CLI, e.g. "postgres".
 	Type() string
+	// Category is the kind of service it provides: "database", "cache", "queue" or "storage".
+	Category() string
 	// Name is the human-readable name, e.g. "PostgreSQL".
 	Name() string
 	// Versions lists the supported versions, default first.

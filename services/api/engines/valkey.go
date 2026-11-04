@@ -11,6 +11,7 @@ func init() { Register(valkey{}) }
 type valkey struct{}
 
 func (valkey) Type() string       { return "valkey" }
+func (valkey) Category() string   { return "cache" }
 func (valkey) Name() string       { return "Valkey (Redis-compatible)" }
 func (valkey) Versions() []string { return []string{"8"} }
 

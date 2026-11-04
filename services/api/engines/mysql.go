@@ -11,6 +11,7 @@ func init() { Register(mysql{}) }
 type mysql struct{}
 
 func (mysql) Type() string       { return "mysql" }
+func (mysql) Category() string   { return "database" }
 func (mysql) Name() string       { return "MySQL" }
 func (mysql) Versions() []string { return []string{"8.4", "9"} }
 

@@ -10,41 +10,60 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 )
 
 const usageText = `neo: deploy apps to neocloud
 
-apps
-  neo deploy [--name app] [dir]           build and deploy a folder (default: the current one)
-  neo apps                                list apps
-  neo logs [-f] <app>                     show an app's output (-f to follow)
-  neo destroy <app>                       stop an app and delete it
-  neo config [--app app]                  show app settings
-  neo config set [--app app] pre-deploy "<command>"
-                                          run a command before each deploy goes live,
-                                          e.g. "php artisan migrate --force"
+Most commands act on a project, environment and service, taken from -p/-e/-s,
+then from 'neo link' for this folder, then defaulting to the folder's name,
+the project's default environment, and the folder's name.
 
-environment variables
-  neo env [--app app]                     list an app's variables and where they come from
-  neo env set [--app app] KEY=value ...   set variables and redeploy
-  neo env unset [--app app] KEY ...       remove variables and redeploy
+  neo deploy [dir] [--worker]             build and deploy a folder (creates what's missing)
+  neo link [-p project] [-e env] [-s service]   remember them for this folder
+  neo unlink
+  neo status                              what this folder deploys to, and how it's doing
+  neo open                                print the service's dashboard page
 
-databases
-  neo db types                            database types and versions
-  neo db create <type> [name] [--version v] [--attach app] [--prefix PREFIX]
-  neo db list                             list databases
+projects and environments (name environments whatever you like)
+  neo projects                            list projects
+  neo project create <name> [--env first-env]
+  neo project delete <name> [--yes]
+  neo env                                 list the project's environments (★ = default)
+  neo env create <name> [--from env] [--default]
+  neo env clone <from> <name> [--default] copy services, variables and links; fresh databases
+  neo env rename <name> <new-name>        its apps' URLs follow
+  neo env default <name>                  short URLs, and used when -e is omitted
+  neo env delete <name> [--yes]
+
+services
+  neo services                            list services in the environment
+  neo service create <name> [--worker] [--start "cmd"]
+  neo service delete <name> [--yes]
+  neo config                              show the service's settings
+  neo config set start|pre-deploy "<command>"   e.g. pre-deploy "php artisan migrate --force"
+
+variables
+  neo vars [--shared | --env-wide]        list (default: everything the service gets)
+  neo vars set [--shared | --env-wide] KEY=value ...    set and redeploy what it affects
+  neo vars unset [--shared | --env-wide] KEY ...
+
+databases and caches
+  neo db types                            engines and versions
+  neo db create <engine> [name] [--link service] [--prefix P] [--version v]
   neo db info <name>                      connection details
-  neo db attach <name> [--app app] [--prefix PREFIX]
-                                          give an app the database's variables, and redeploy it
-  neo db detach <name> [--app app]
-  neo db destroy <name> [--yes]           delete a database and all its data
+  neo db link <name> [--to service] [--prefix P]   give a service its variables, and redeploy
+  neo db unlink <name> [--from service]
 
-  neo status                              platform health
+deployments
+  neo deployments                         the service's deployments
+  neo logs [-f] [--deployment id]         runtime output
+  neo redeploy                            run the live image again with the current config
+  neo rollback <deployment>               restore an earlier image and its exact config
+  neo cancel <deployment>
 
---app defaults to the current folder's name, the same name 'neo deploy' uses.
+  neo health                              platform health
 `
 
 var apiURL = func() string {
@@ -59,47 +78,27 @@ func main() {
 		fmt.Fprint(os.Stderr, usageText)
 		os.Exit(2)
 	}
-	args := os.Args[2:]
-	var err error
-	switch os.Args[1] {
-	case "deploy":
-		err = deploy(args)
-	case "apps":
-		err = apps()
-	case "logs":
-		err = logs(args)
-	case "destroy":
-		err = destroy(args)
-	case "env":
-		err = envCmd(args)
-	case "config":
-		err = configCmd(args)
-	case "db":
-		err = dbCmd(args)
-	case "status":
-		err = status()
-	case "help", "-h", "--help":
+	cmd, args := os.Args[1], os.Args[2:]
+	commands := map[string]func([]string) error{
+		"deploy": deploy, "link": linkCmd, "unlink": unlinkCmd, "status": status, "open": openCmd,
+		"projects": projects, "project": projectCmd, "env": envCmd, "services": services, "service": serviceCmd,
+		"config": configCmd, "vars": varsCmd, "db": dbCmd,
+		"deployments": deployments, "logs": logs, "redeploy": redeploy, "rollback": rollback, "cancel": cancelCmd,
+		"health": health,
+	}
+	if cmd == "help" || cmd == "-h" || cmd == "--help" {
 		fmt.Print(usageText)
-	default:
-		fmt.Fprint(os.Stderr, usageText)
+		return
+	}
+	run, ok := commands[cmd]
+	if !ok {
+		fmt.Fprintf(os.Stderr, "unknown command %q\n\n%s", cmd, usageText)
 		os.Exit(2)
 	}
-	if err != nil {
+	if err := run(args); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
-}
-
-type deployment struct {
-	ID      string `json:"id"`
-	Project string `json:"project"`
-	Status  string `json:"status"`
-	URL     string `json:"url"`
-	Error   string `json:"error"`
-}
-
-func inProgress(status string) bool {
-	return status == "queued" || status == "building" || status == "deploying"
 }
 
 // parseFlags parses flags that may come before, between or after positional
@@ -116,15 +115,6 @@ func parseFlags(flags *flag.FlagSet, args []string) []string {
 	}
 }
 
-// appFlag adds --app, defaulting to the current folder's name.
-func appFlag(flags *flag.FlagSet) *string {
-	def := ""
-	if wd, err := os.Getwd(); err == nil {
-		def = slugify(filepath.Base(wd))
-	}
-	return flags.String("app", def, "app name (default: the current folder's name)")
-}
-
 var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
 
 func slugify(s string) string {
@@ -133,6 +123,19 @@ func slugify(s string) string {
 		s = strings.TrimRight(s[:40], "-")
 	}
 	return s
+}
+
+func confirm(prompt, name string, yes bool) error {
+	if yes {
+		return nil
+	}
+	fmt.Printf("%s Type %q to confirm: ", prompt, name)
+	var line string
+	fmt.Scanln(&line)
+	if strings.TrimSpace(line) != name {
+		return errors.New("cancelled")
+	}
+	return nil
 }
 
 func getJSON(path string, v any) error {

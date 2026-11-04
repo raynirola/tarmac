@@ -1,0 +1,136 @@
+package main
+
+import (
+	"time"
+
+	"neocloud/api/engines"
+)
+
+// Service types that run user code. Engine-backed services use their engine's category
+// ("database", "cache", ...) as their type.
+const (
+	typeApp    = "app"    // serves HTTP on $PORT and gets a public URL
+	typeWorker = "worker" // runs without HTTP; healthy while it stays up
+)
+
+// Deployment statuses.
+const (
+	statusQueued     = "queued"
+	statusBuilding   = "building"
+	statusDeploying  = "deploying"
+	statusLive       = "live"
+	statusFailed     = "failed"
+	statusCancelled  = "cancelled"
+	statusSuperseded = "superseded"
+)
+
+func inProgress(status string) bool {
+	return status == statusQueued || status == statusBuilding || status == statusDeploying
+}
+
+// Engine-backed service statuses.
+const (
+	svcProvisioning = "provisioning"
+	svcReady        = "ready"
+	svcFailed       = "failed"
+	svcNotDeployed  = "not deployed" // apps and workers with no deployment yet
+)
+
+// defaultEnvName is the first environment's name when a project is created without one.
+const defaultEnvName = "production"
+
+type Project struct {
+	ID           string        `json:"id"`
+	Name         string        `json:"name"`
+	CreatedAt    time.Time     `json:"created_at"`
+	Environments []Environment `json:"environments"`
+}
+
+// Environment is a user-named copy of a project's services (production, qa, alice-dev...).
+// The project's default environment gets the short app domains.
+type Environment struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	IsDefault bool      `json:"default"`
+	CreatedAt time.Time `json:"created_at"`
+	Services  []Service `json:"services,omitempty"`
+	project   Project
+}
+
+type Service struct {
+	ID           string              `json:"id"`
+	Name         string              `json:"name"`
+	Type         string              `json:"type"`
+	Engine       string              `json:"engine,omitempty"`
+	Version      string              `json:"version,omitempty"`
+	StartCommand string              `json:"start_command,omitempty"`
+	PreDeploy    string              `json:"pre_deploy,omitempty"`
+	Status       string              `json:"status"`
+	Error        string              `json:"error,omitempty"`
+	CreatedAt    time.Time           `json:"created_at"`
+	Domain       string              `json:"-"` // hostname label; apps only
+	Credentials  engines.Credentials `json:"-"`
+	Container    string              `json:"-"` // engine-backed services
+	HostPort     int                 `json:"-"`
+
+	// Filled in by describe.
+	Project     string      `json:"project"`
+	Environment string      `json:"environment"`
+	URL         string      `json:"url,omitempty"`
+	PrivateHost string      `json:"private_host"` // name other services in the environment use
+	Live        *Deployment `json:"live,omitempty"`
+	Latest      *Deployment `json:"latest,omitempty"`
+	Links       []Link      `json:"links,omitempty"`
+	LinkedBy    []string    `json:"linked_by,omitempty"`
+	ConnURL     string      `json:"connection_url,omitempty"` // engine-backed, from this machine; single reads only
+
+	env Environment
+}
+
+func (s Service) engineBacked() bool { return s.Engine != "" }
+
+// Link injects an engine-backed service's variables into a service, optionally prefixed.
+type Link struct {
+	Target string  `json:"target"`
+	Engine string  `json:"engine"`
+	Prefix string  `json:"prefix,omitempty"`
+	target Service // full record, for building env
+}
+
+// DeployConfig is the configuration a deployment ran with. Rolling back restores it.
+type DeployConfig struct {
+	Variables    map[string]string `json:"variables"`
+	StartCommand string            `json:"start_command,omitempty"`
+	PreDeploy    string            `json:"pre_deploy,omitempty"`
+}
+
+type Deployment struct {
+	ID          string       `json:"id"`
+	ServiceID   string       `json:"service_id"`
+	Status      string       `json:"status"`
+	Trigger     string       `json:"trigger"` // upload, redeploy, rollback, config
+	Reason      string       `json:"reason,omitempty"`
+	RollbackOf  string       `json:"rollback_of,omitempty"`
+	Image       string       `json:"image,omitempty"`
+	Config      DeployConfig `json:"-"`
+	ConfigVars  []string     `json:"config_variables"` // names only; values stay server-side
+	StartCmd    string       `json:"start_command,omitempty"`
+	PreDeploy   string       `json:"pre_deploy,omitempty"`
+	Container   string       `json:"-"`
+	HostPort    int          `json:"-"`
+	Error       string       `json:"error,omitempty"`
+	CreatedAt   time.Time    `json:"created_at"`
+	UpdatedAt   time.Time    `json:"updated_at"`
+	Project     string       `json:"project"`
+	Environment string       `json:"environment"`
+	Service     string       `json:"service"`
+	ServiceType string       `json:"service_type"`
+	URL         string       `json:"url,omitempty"`
+}
+
+// EnvVar is one variable a service gets, and where it came from.
+type EnvVar struct {
+	Key    string `json:"key"`
+	Value  string `json:"value"`
+	Source string `json:"source"` // project, environment, service, link:<service> or platform
+}
