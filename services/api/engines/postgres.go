@@ -22,10 +22,9 @@ func (postgres) NewCredentials(dbName string) Credentials {
 
 func (postgres) Container(version string, c Credentials) Container {
 	return Container{
-		Image: "postgres:" + version,
-		Port:  5432,
-		// The postgres 18+ images keep data in a versioned subdirectory of this path.
-		DataDir: "/var/lib/postgresql",
+		Image:   "postgres:" + version,
+		Port:    5432,
+		DataDir: postgresDataDir(version),
 		Env: map[string]string{
 			"POSTGRES_USER":     c["user"],
 			"POSTGRES_PASSWORD": c["password"],
@@ -78,6 +77,17 @@ func (postgres) ApplyCommands(c Credentials, s map[string]string) [][]string {
 
 func (postgres) PendingRestart(c Credentials) []string {
 	return []string{"psql", "-U", c["user"], "-d", c["database"], "-XAtc", "SELECT count(*) > 0 FROM pg_settings WHERE pending_restart"}
+}
+
+// postgresDataDir is the directory a version's image declares as its volume: the 18+
+// images keep data in a versioned subdirectory of /var/lib/postgresql; older ones in
+// /var/lib/postgresql/data. Mounting anywhere else would leave the data in an anonymous
+// volume, lost when the container is recreated.
+func postgresDataDir(version string) string {
+	if v, _ := strconv.Atoi(version); v > 0 && v < 18 {
+		return "/var/lib/postgresql/data"
+	}
+	return "/var/lib/postgresql"
 }
 
 func (postgres) BuildHints() map[string]string {

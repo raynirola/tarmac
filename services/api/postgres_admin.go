@@ -100,7 +100,8 @@ type PGStats struct {
 		Name, Table string
 		Size        int64
 	} `json:"unused_indexes"`
-	QueryStats bool `json:"query_stats"` // pg_stat_statements is loaded and installed
+	QueryStats bool   `json:"query_stats"` // pg_stat_statements is loaded and installed
+	Version    string `json:"version"`     // the server's, e.g. 18.6
 	Queries    []struct {
 		Query   string  `json:"query"`
 		Calls   int64   `json:"calls"`
@@ -180,6 +181,7 @@ const pgStatsQuery = `SELECT json_build_object(
       SELECT s.indexrelname AS name, s.relname AS table, pg_relation_size(s.indexrelid) AS size
       FROM pg_stat_user_indexes s JOIN pg_index x ON x.indexrelid = s.indexrelid
       WHERE s.idx_scan = 0 AND NOT x.indisunique AND NOT x.indisprimary) i),
+  'version', split_part(current_setting('server_version'), ' ', 1),
   'query_stats', EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_stat_statements')
     AND current_setting('shared_preload_libraries') LIKE '%pg_stat_statements%')`
 

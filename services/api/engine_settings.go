@@ -77,6 +77,19 @@ func checkEngineSettings(svc Service, set serviceSettings) error {
 			return badRequestf("read replicas: 0 to %d", maxReadReplicas)
 		}
 	}
+	failover, replicas := svc.Failover, svc.ReadReplicas
+	if set.Failover != nil {
+		failover = *set.Failover
+	}
+	if set.ReadReplicas != nil {
+		replicas = *set.ReadReplicas
+	}
+	if failover && svc.Engine != "postgres" {
+		return badRequestf("automatic failover is for Postgres databases")
+	}
+	if failover && replicas == 0 {
+		return badRequestf("automatic failover promotes a read replica: keep at least one, or turn failover off")
+	}
 	if (len(set.Settings) > 0 || set.ReadReplicas != nil) && svc.Status != svcReady {
 		return conflictf("%s is %s; change settings once it's ready", svc.Name, svc.Status)
 	}
@@ -146,6 +159,32 @@ func runInContainer(ctx context.Context, container string, cmds [][]string) erro
 func replicaContainer(svc Service, i int) string { return fmt.Sprintf("neo-%s-r%d", svc.ID, i) }
 func replicaHost(svc Service) string             { return svc.Name + "-replica" }
 
+// newReplicaVolume names a fresh volume for a new replica i: never one that exists, like
+// the primary's after a failover or the previous data it left, so a new replica always
+// copies the primary anew rather than starting from stale data.
+func newReplicaVolume(ctx context.Context, svc Service, i int) string {
+	for v := replicaContainer(svc, i) + "-data"; ; v += "-b" {
+		if v != svc.DataVolume && !volumeExists(ctx, v) {
+			return v
+		}
+	}
+}
+
+// replicaVolumeOf is the data volume a replica container uses.
+func replicaVolumeOf(ctx context.Context, container string) string {
+	out, _ := dockerOutput(ctx, "inspect", "-f", "{{range .Mounts}}{{if .Name}}{{.Name}} {{end}}{{end}}", container)
+	return strings.TrimSpace(out)
+}
+
+func volumeExists(ctx context.Context, name string) bool {
+	for _, n := range fleet.all() {
+		if n.up.Load() && docker(withNode(ctx, n), io.Discard, "volume", "inspect", name) == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // runningReplicas counts a service's read replica containers.
 func runningReplicas(ctx context.Context, svc Service) int {
 	names, _ := labelled(ctx, "label=neo.replica-of="+svc.ID)
@@ -172,8 +211,11 @@ func (s *server) setReadReplicas(ctx context.Context, svc Service) error {
 		}
 	}
 	for i := svc.ReadReplicas; i < have; i++ {
+		volume := replicaVolumeOf(ctx, replicaContainer(svc, i))
 		docker(ctx, io.Discard, "rm", "-f", replicaContainer(svc, i))
-		docker(ctx, io.Discard, "volume", "rm", replicaContainer(svc, i)+"-data")
+		if volume != "" {
+			docker(ctx, io.Discard, "volume", "rm", volume)
+		}
 	}
 	if (have == 0) != (svc.ReadReplicas == 0) {
 		users, err := s.linkedBy(ctx, svc.ID)
@@ -199,7 +241,7 @@ func (s *server) startReplica(ctx context.Context, svc Service, rep engines.Repl
 		return err
 	}
 	defer cleanup()
-	name, volume := replicaContainer(svc, i), replicaContainer(svc, i)+"-data"
+	name, volume := replicaContainer(svc, i), newReplicaVolume(ctx, svc, i)
 	// A replica stays where its volume is; a new one goes where there's most room.
 	n, ok := fleet.find(volume)
 	if !ok {
@@ -216,7 +258,7 @@ func (s *server) startReplica(ctx context.Context, svc Service, rep engines.Repl
 	}
 	args := append([]string{"run", "-d", "--name", name, "--restart", "unless-stopped",
 		"--network", envNetwork(svc.env), "--network-alias", replicaHost(svc), "--env-file", envFile,
-		"-v", volume + ":" + spec.DataDir}, labels...)
+		"-v", volume + ":" + spec.DataDir}, append(labels, limitArgs(svc)...)...)
 	if spec.Entrypoint != "" {
 		args = append(args, "--entrypoint", spec.Entrypoint)
 	}

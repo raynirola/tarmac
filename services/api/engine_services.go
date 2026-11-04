@@ -241,6 +241,7 @@ func (s *server) startEngine(ctx context.Context, svc Service) error {
 			// For tools and tunnels, not other containers: loopback here; a remote node's own
 			// address, which only the platform reaches (through the SOCKS proxy).
 			"-p", fmt.Sprintf("%s:%d:%d", publishIP(n), port, spec.Port)}
+		args = append(args, limitArgs(svc)...)
 		if spec.Entrypoint != "" {
 			args = append(args, "--entrypoint", spec.Entrypoint)
 		}
@@ -270,6 +271,17 @@ func (s *server) startEngine(ctx context.Context, svc Service) error {
 			if configurable {
 				if err := runInContainer(ctx, container, conf.ApplyCommands(svc.Credentials, settings)); err != nil {
 					return fmt.Errorf("applying settings: %w", err)
+				}
+				// Settings only read at startup (new data, an upgrade): restart once for them.
+				if r, ok := e.(engines.Restarter); ok {
+					if out, err := dockerOutput(ctx, append([]string{"exec", container}, r.PendingRestart(svc.Credentials)...)...); err == nil && out == "t" {
+						if err := docker(ctx, io.Discard, "restart", container); err != nil {
+							return fmt.Errorf("restarting for settings: %w", err)
+						}
+						if err := waitFor(ctx, container, e.ReadyCheck(svc.Credentials), ready); err != nil {
+							return err
+						}
+					}
 				}
 			}
 			return nil

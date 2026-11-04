@@ -491,7 +491,7 @@ func containerArgs(svc Service, envFile string, vols []Volume, labels ...string)
 // start runs a deployment's container. Apps also get a free host port for the edge
 // router, which it returns.
 func (s *server) start(ctx context.Context, d Deployment, svc Service, image, container, envFile string, vols []Volume, startCmd string, log deployLog) (int, error) {
-	args := append([]string{"run", "-d", "--name", container, "--restart", "unless-stopped", "--memory", "512m", "--cpus", "1"},
+	args := append(append([]string{"run", "-d", "--name", container, "--restart", "unless-stopped"}, limitArgs(svc)...),
 		containerArgs(svc, envFile, vols, "neo.deployment="+d.ID)...)
 	cmd := []string{image}
 	if startCmd != "" {

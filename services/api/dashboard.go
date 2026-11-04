@@ -39,6 +39,8 @@ func (s *server) dashboardRoutes(mux *router) {
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/backup", s.actionBackup)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/pitr", s.actionSetPITR)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/vacuum", s.actionVacuum)
+	mux.HandleFunc("POST /p/{project}/{env}/{service}/upgrade", s.actionUpgrade)
+	mux.HandleFunc("POST /p/{project}/{env}/{service}/old-data/delete", s.actionDeleteOldData)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/extensions", s.actionExtension)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/password/rotate", s.actionRotatePassword)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/pitr/restore", s.actionRestorePITR)
@@ -205,6 +207,10 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 					break
 				}
 			}
+		}
+		data["Majors"], data["OldData"] = newerMajors(svc), oldDataVolumes(r.Context(), svc)
+		if e, ok := engines.Get(svc.Engine); ok {
+			data["EngineName"] = e.Name()
 		}
 		if svc.Engine == "postgres" && svc.Status == svcReady {
 			ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
@@ -1065,6 +1071,10 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
   .extlist { max-height: 22rem; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
   .extrow { display: flex; align-items: center; gap: .8rem; margin: 0; padding: .55rem .7rem; font-size: .86rem; }
   .extrow + .extrow { border-top: 1px solid var(--line); } .extrow > div { flex: 1; min-width: 0; } .extrow button { height: 2rem; }
+  .terminal { height: 26rem; padding: .5rem; background: #0b0b0f; border-radius: 10px; overflow: hidden; }
+  .terminal.full { position: fixed; inset: 0; z-index: 50; height: auto; border-radius: 0; padding: .8rem; }
+  .terminal .xterm { height: 100%; }
+  body.term-full [data-term-full] { position: fixed; top: .7rem; right: 1rem; z-index: 51; }
   table.recent td.what { max-width: 26rem; overflow: hidden; text-overflow: ellipsis; }
   table.recent a { text-decoration: none; color: var(--fg); } table.recent a:hover { text-decoration: underline; }
   @media (max-width: 760px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
@@ -1135,6 +1145,45 @@ for (const input of document.querySelectorAll("[data-filter]")) input.addEventLi
   const q = input.value.trim().toLowerCase();
   for (const row of document.querySelector(input.dataset.filter).children) row.hidden = q !== "" && !row.textContent.toLowerCase().includes(q);
 });
+// The terminal: xterm.js (loaded when first opened) on the service's /terminal WebSocket.
+const termBox = document.querySelector("[data-terminal]");
+if (termBox) {
+  const openBtn = document.querySelector("[data-term-open]"), fullBtn = document.querySelector("[data-term-full]");
+  const load = (tag, attrs) => new Promise((ok, fail) => { const el = Object.assign(document.createElement(tag), attrs); el.onload = ok; el.onerror = fail; document.head.append(el); });
+  let term, fit, ws;
+  const connect = () => {
+    ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + termBox.dataset.terminal);
+    ws.binaryType = "arraybuffer";
+    const size = () => ws.readyState === 1 && ws.send(JSON.stringify({ cols: term.cols, rows: term.rows }));
+    ws.onopen = () => { fit.fit(); size(); term.focus(); openBtn.textContent = "Reconnect"; };
+    ws.onmessage = (e) => term.write(new Uint8Array(e.data));
+    ws.onclose = (e) => term.write("\r\n\x1b[90m[" + (e.reason || "disconnected") + "]\x1b[0m\r\n");
+    term.onResize(size);
+  };
+  openBtn.addEventListener("click", async () => {
+    if (!term) {
+      openBtn.disabled = true;
+      await load("link", { rel: "stylesheet", href: "https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css" });
+      await load("script", { src: "https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js" });
+      await load("script", { src: "https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js" });
+      openBtn.disabled = false;
+      termBox.hidden = false; fullBtn.hidden = false;
+      term = new Terminal({ cursorBlink: true, fontSize: 13, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", theme: { background: "#0b0b0f" } });
+      fit = new FitAddon.FitAddon();
+      term.loadAddon(fit);
+      term.open(termBox);
+      term.onData((d) => ws && ws.readyState === 1 && ws.send(new TextEncoder().encode(d)));
+      addEventListener("resize", () => fit.fit());
+    } else if (ws) ws.close();
+    connect();
+  });
+  fullBtn.addEventListener("click", () => {
+    const full = termBox.classList.toggle("full");
+    document.body.classList.toggle("term-full", full);
+    fullBtn.textContent = full ? "Exit full screen" : "Full screen";
+    fit.fit(); term.focus();
+  });
+}
 // Menus float above the page (cards would clip them), and close on scroll.
 for (const m of document.querySelectorAll("details.menu")) m.addEventListener("toggle", () => {
   if (!m.open) return;
@@ -1553,6 +1602,17 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
 <td>{{if not $.CanEdit}}<code>{{$v}}</code>{{else if .Choices}}<select name="setting.{{.Key}}">{{range .Choices}}<option{{if eq . $v}} selected{{end}}>{{.}}</option>{{end}}</select>{{else}}<input name="setting.{{.Key}}" value="{{$v}}" style="width:9rem">{{end}}</td>
 <td class="muted wrap">{{.Description}} <span class="muted">(default <code>{{.Default}}</code>)</span></td></tr>{{end}}
 </table>{{if .CanEdit}}<div class="form"><button class="primary">Save settings</button><p class="hint" style="flex-basis:auto">They apply right away, without a restart where the engine allows.</p></div></form>{{else}}</div>{{end}}{{end}}
+{{if .Svc.Engine}}<h2 id="version">Version</h2>
+<div class="card rows">
+<div class="row"><div class="what"><strong>{{.EngineName}} {{with .PG}}{{.Version}}{{else}}{{.Svc.Version}}{{end}}</strong>
+  <span>Minor updates, with bug and security fixes, restart it on the newest {{.Svc.Version}} image with the same data: a few seconds' outage.</span></div>
+  {{if .CanAdmin}}<form class="how" method="post" action="{{$svc}}/upgrade"><input type="hidden" name="version" value="{{.EngineName}} {{.Svc.Version}}"><button>Check for an update</button></form>{{end}}</div>
+{{range .Majors}}<div class="row"><div class="what"><strong>Upgrade to {{$.EngineName}} {{.}}</strong>
+  <span>Copies everything into a new {{.}} server and switches to it. Writes pause during the copy (reads keep working); the {{$.Svc.Version}} data is kept until you delete it.{{if $.Svc.PITR}} Turn off point-in-time restore first.{{end}}</span></div>
+  {{if $.CanAdmin}}<form class="how" method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}/upgrade" onsubmit="return confirm('Upgrade ' + {{$.Svc.Name}} + ' to ' + {{$.EngineName}} + ' ' + {{.}} + '? Writes pause while the data is copied.')"><input type="hidden" name="to" value="{{.}}"><button{{if $.Svc.PITR}} disabled{{end}}>Upgrade</button></form>{{end}}</div>{{end}}
+{{with .OldData}}<div class="row"><div class="what"><strong>Previous data</strong><span>Left by an upgrade or a failover, in case you need it back: <code>{{join . ", "}}</code>.</span></div>
+  {{if $.CanAdmin}}<form class="how" method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}/old-data/delete" onsubmit="return confirm('Delete the previous data for good?')"><button class="danger">Delete</button></form>{{end}}</div>{{end}}
+</div>{{end}}
 {{if eq .Svc.Engine "postgres"}}<h2 id="credentials">Credentials</h2>
 <div class="card rows">
 <div class="row"><div class="what"><strong>User</strong><span><code>{{index .Svc.Credentials "user"}}</code> on database <code>{{index .Svc.Credentials "database"}}</code></span></div></div>
@@ -1571,7 +1631,11 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
 {{end}}
 {{if eq .Svc.Engine "postgres"}}<h2 id="replicas">Read replicas</h2>
 <div class="card"><p class="pad">{{if .Svc.ReadReplicas}}{{.Svc.ReadReplicas}} streaming at <code>{{.Svc.Name}}-replica</code>; linked services get <code>DATABASE_READ_URL</code> and <code>DB_READ_HOST</code>.{{else}}<span class="muted">None. Hot standbys take read queries off the primary.</span>{{end}}</p>
-{{if .CanEdit}}<form class="form" method="post" action="{{$svc}}/settings"><label>Replicas<input name="read_replicas" type="number" min="0" max="5" value="{{.Svc.ReadReplicas}}" style="width:6rem"></label><button>Save</button></form>{{end}}</div>{{end}}
+{{if .CanEdit}}<form class="form" method="post" action="{{$svc}}/settings"><label>Replicas<input name="read_replicas" type="number" min="0" max="5" value="{{.Svc.ReadReplicas}}" style="width:6rem"></label><button>Save</button></form>{{end}}
+{{if .CanEdit}}<form class="form" method="post" action="{{$svc}}/settings"><input type="hidden" name="failover" value="{{if .Svc.Failover}}0{{else}}1{{end}}">
+  <p class="hint" style="flex-basis:auto;margin:0;flex:1"><strong style="color:var(--fg)">Automatic failover: {{if .Svc.Failover}}on{{else}}off{{end}}.</strong>
+  {{if .Svc.Failover}}If {{.Svc.Name}} stops answering for 30 seconds, a replica is promoted in its place; linked services reconnect to it by the same name.{{else}}Promote a replica when {{.Svc.Name}} stops answering.{{if not .Svc.ReadReplicas}} Needs a replica.{{end}}{{end}}</p>
+  <button{{if and (not .Svc.Failover) (not .Svc.ReadReplicas)}} disabled{{end}}>{{if .Svc.Failover}}Turn off{{else}}Turn on{{end}}</button></form>{{end}}</div>{{end}}
 {{if .GitHub}}<div class="section-head"><h2 id="github">GitHub</h2>{{if and (not .Svc.Repo) .CanLink}}<button type="button" data-modal="link-repo">Link repository</button>{{end}}
   {{if and .Svc.Repo .CanEdit}}<details class="menu row-menu"><summary class="kebab" aria-label="GitHub actions">⋯</summary><div class="menu-body">
     <form method="post" action="{{$svc}}/github/unlink" onsubmit="return confirm('Unlink ' + {{.Svc.Repo.Repo}} + '? Pushes stop deploying this service.')"><button class="link bad">Unlink {{.Svc.Repo.Repo}}</button></form></div></details>{{end}}</div>
@@ -1613,6 +1677,13 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
   <label>Hostname<input name="hostname" required placeholder="shop.localhost or www.example.com"></label>
   <p class="hint">Any <code>*.localhost</code> name works with no DNS setup; others need a DNS record pointing here. Served over HTTPS too.</p>
   {{template "modal-actions" "Add domain"}}</form></dialog>{{end}}{{end}}{{end}}
+<h2 id="resources">Resources</h2>
+{{if .CanEdit}}<form class="card form" method="post" action="{{$svc}}/settings">
+  <label>CPU (vCPU)<input name="cpu_limit" type="number" step="0.1" min="0" max="16" value="{{if .Svc.CPULimit}}{{.Svc.CPULimit}}{{end}}" placeholder="{{if .Svc.Engine}}no limit{{else}}1{{end}}" style="width:8rem"></label>
+  <label>Memory (MB)<input name="memory_limit_mb" type="number" step="64" min="0" max="65536" value="{{if .Svc.MemoryLimitMB}}{{.Svc.MemoryLimitMB}}{{end}}" placeholder="{{if .Svc.Engine}}no limit{{else}}512{{end}}" style="width:8rem"></label>
+  <button class="primary">Save</button>
+  <p class="hint">Now: {{.Svc.LimitsText}}{{if not .Svc.Engine}}, for each replica{{end}}. Changes apply to running containers at once; empty is the default{{if .Svc.Engine}} (no limit){{end}}.</p></form>
+{{else}}<div class="card"><p class="pad">{{.Svc.LimitsText}}</p></div>{{end}}
 {{if or .Alerts .CanEdit}}<div class="section-head"><h2 id="alerts">Alerts</h2>{{if .CanEdit}}<button type="button" data-modal="add-alert">Add alert</button>{{end}}</div>
 <div class="card">{{if .Alerts}}<table><tr><th>Rule</th><th>State</th><th>Last value</th><th>Changed</th>{{if .CanEdit}}<th></th>{{end}}</tr>
 {{range .Alerts}}<tr><td><code>{{.Metric}} &gt; {{.Threshold}}</code> <span class="muted">{{.Unit}}, over {{.WindowMinutes}}m</span></td>
@@ -1652,14 +1723,10 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
 <td><span class="badge {{if ge .Status 500}}failed{{else if ge .Status 400}}building{{else}}live{{end}}">{{.Status}}</span></td>
 <td class="muted num">{{printf "%.1f" .DurationMS}} ms</td><td class="muted">{{if .TLS}}https://{{end}}{{.Host}}</td><td class="muted"><code>{{.Upstream}}</code></td></tr>{{end}}
 </table></div>{{end}}
-{{if or .Svc.Live .Svc.Engine}}<h2 id="console">Console</h2>
-<form class="actions console" method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/console">
-  <input name="command" placeholder="run a command, e.g. ls -la or php artisan about" value="{{with .Console}}{{.Command}}{{end}}" autocomplete="off"><button>Run</button>
-</form>
-{{with .Console}}<pre class="log">{{if .Err}}{{.Err}}
-{{end}}{{.Output}}
-[exit {{.Exit}}]</pre>{{end}}
-<p class="muted">For an interactive shell: <code>neo shell -p {{.Svc.Project}} -e {{.Svc.Environment}} -s {{.Svc.Name}}</code></p>{{end}}
+{{if or .Svc.Live .Svc.Engine}}<div class="section-head"><h2 id="console">Terminal</h2>{{if .CanEdit}}<div class="head-actions">
+  <button type="button" data-term-full hidden>Full screen</button><button type="button" class="primary" data-term-open>Open a shell</button></div>{{end}}</div>
+{{if .CanEdit}}<div class="terminal" data-terminal="/v1/projects/{{.Svc.Project}}/environments/{{.Svc.Environment}}/services/{{.Svc.Name}}/terminal" hidden></div>{{end}}
+<p class="muted">A shell inside {{.Svc.Name}}{{if not .Svc.Engine}}'s first replica{{end}}{{if .CanEdit}}{{else}} (needs developer access){{end}}. From your terminal: <code>neo shell -p {{.Svc.Project}} -e {{.Svc.Environment}} -s {{.Svc.Name}}</code></p>{{end}}
 </section>
 {{end}}`
 

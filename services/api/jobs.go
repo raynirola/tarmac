@@ -245,7 +245,7 @@ func (s *server) runJob(ctx context.Context, run Run, svc Service, d Deployment,
 	}
 	s.db.Exec(ctx, `UPDATE job_runs SET node_id = $2 WHERE id = $1`, run.ID, placement[0].ID)
 	name := "neo-" + svc.ID + "-run-" + run.ID
-	args := append([]string{"run", "--rm", "--name", name, "--memory", "512m", "--cpus", "1"},
+	args := append(append([]string{"run", "--rm", "--name", name}, limitArgs(svc)...),
 		containerArgs(svc, envFile, vols, "neo.run="+run.ID)...)
 	cmd := []string{d.Image}
 	what := "the image's default command"

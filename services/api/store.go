@@ -162,7 +162,8 @@ func (s *server) deleteEnvironmentRow(ctx context.Context, id string) error {
 
 const serviceCols = `s.id, s.slug, s.type, s.engine, s.version, s.domain, s.start_command, s.pre_deploy,
 	s.schedule, s.healthcheck_path, s.replicas, s.backup_schedule, s.backup_retention, s.settings, s.read_replicas, s.status, s.credentials, s.container, s.host_port, s.error, s.created_at,
-	s.pitr, s.pitr_since, s.pitr_base_backup_at, COALESCE(s.node_id, '')`
+	s.pitr, s.pitr_since, s.pitr_base_backup_at, COALESCE(s.node_id, ''),
+	COALESCE(s.cpu_limit, 0), COALESCE(s.memory_limit_mb, 0), s.failover, COALESCE(s.data_volume, '')`
 
 // vault decrypts credentials as services are read (scanService is used everywhere,
 // without the server at hand). It's set once at start-up.
@@ -174,7 +175,8 @@ func scanService(row pgx.Row, extra ...any) (Service, error) {
 	var creds []byte
 	err := row.Scan(append([]any{&svc.ID, &svc.Name, &svc.Type, &svc.Engine, &svc.Version, &domain, &svc.StartCommand,
 		&svc.PreDeploy, &svc.Schedule, &svc.HealthcheckPath, &svc.Replicas, &svc.BackupSchedule, &svc.BackupRetention, &svc.SettingOverrides, &svc.ReadReplicas, &svc.Status, &creds, &svc.Container, &svc.HostPort, &svc.Error, &svc.CreatedAt,
-		&svc.PITR, &svc.PITRSince, &svc.PITRBaseBackupAt, &svc.NodeID}, extra...)...)
+		&svc.PITR, &svc.PITRSince, &svc.PITRBaseBackupAt, &svc.NodeID,
+		&svc.CPULimit, &svc.MemoryLimitMB, &svc.Failover, &svc.DataVolume}, extra...)...)
 	if err != nil {
 		return svc, notFound(err)
 	}
@@ -315,6 +317,9 @@ type serviceSettings struct {
 	BackupRetention *int              `json:"backup_retention"` // engine-backed services
 	Settings        map[string]string `json:"settings"`         // engine settings to change (merged)
 	ReadReplicas    *int              `json:"read_replicas"`    // engines that support replicas
+	CPULimit        *float64          `json:"cpu_limit"`        // cores; 0 resets to the default
+	MemoryLimitMB   *int              `json:"memory_limit_mb"`  // 0 resets to the default
+	Failover        *bool             `json:"failover"`         // databases with read replicas
 }
 
 func (s *server) updateServiceSettings(ctx context.Context, id string, set serviceSettings) error {
@@ -323,9 +328,12 @@ func (s *server) updateServiceSettings(ctx context.Context, id string, set servi
 			schedule = COALESCE($4, schedule), healthcheck_path = COALESCE($5, healthcheck_path),
 			replicas = COALESCE($6, replicas), backup_schedule = COALESCE($7, backup_schedule),
 			backup_retention = COALESCE($8, backup_retention), settings = settings || COALESCE($9, '{}'::jsonb),
-			read_replicas = COALESCE($10, read_replicas) WHERE id = $1`,
+			read_replicas = COALESCE($10, read_replicas),
+			cpu_limit = CASE WHEN $11::real IS NULL THEN cpu_limit WHEN $11 = 0 THEN NULL ELSE $11 END,
+			memory_limit_mb = CASE WHEN $12::int IS NULL THEN memory_limit_mb WHEN $12 = 0 THEN NULL ELSE $12 END,
+			failover = COALESCE($13, failover) WHERE id = $1`,
 		id, set.StartCommand, set.PreDeploy, set.Schedule, set.HealthcheckPath, set.Replicas, set.BackupSchedule, set.BackupRetention,
-		set.Settings, set.ReadReplicas)
+		set.Settings, set.ReadReplicas, set.CPULimit, set.MemoryLimitMB, set.Failover)
 	return err
 }
 

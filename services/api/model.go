@@ -85,6 +85,10 @@ type Service struct {
 	PITR             bool                `json:"pitr,omitempty"`                // point-in-time restore: the log is archived continuously
 	PITRSince        *time.Time          `json:"pitr_since,omitempty"`          // archiving started
 	PITRBaseBackupAt *time.Time          `json:"pitr_base_backup_at,omitempty"` // the latest base backup
+	CPULimit         float64             `json:"cpu_limit,omitempty"`           // cores; 0 is the type's default (limits.go)
+	MemoryLimitMB    int                 `json:"memory_limit_mb,omitempty"`     // 0 is the type's default
+	Failover         bool                `json:"failover,omitempty"`            // promote a read replica when the primary fails
+	DataVolume       string              `json:"-"`                             // a database's volume, if not the usual one
 	Status           string              `json:"status"`
 	Error            string              `json:"error,omitempty"`
 	CreatedAt        time.Time           `json:"created_at"`

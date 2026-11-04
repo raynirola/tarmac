@@ -327,6 +327,24 @@ func (s *server) actionServiceSettings(w http.ResponseWriter, r *http.Request) {
 	set := serviceSettings{StartCommand: str("start_command"), PreDeploy: str("pre_deploy"), Schedule: str("schedule"),
 		HealthcheckPath: str("healthcheck_path"), BackupSchedule: str("backup_schedule"),
 		Replicas: num("replicas"), BackupRetention: num("backup_retention"), ReadReplicas: num("read_replicas")}
+	if r.PostForm.Has("cpu_limit") { // empty resets to the default
+		v, perr := strconv.ParseFloat(cmpOr(strings.TrimSpace(r.PostFormValue("cpu_limit")), "0"), 64)
+		if perr != nil {
+			err = badRequestf("CPU: a number of cores, like 0.5 or 2")
+		}
+		set.CPULimit = &v
+	}
+	if r.PostForm.Has("memory_limit_mb") {
+		v, perr := strconv.Atoi(cmpOr(strings.TrimSpace(r.PostFormValue("memory_limit_mb")), "0"))
+		if perr != nil {
+			err = badRequestf("memory: a whole number of MB")
+		}
+		set.MemoryLimitMB = &v
+	}
+	if r.PostForm.Has("failover") {
+		v := r.PostFormValue("failover") == "1"
+		set.Failover = &v
+	}
 	for k, v := range r.PostForm {
 		if key, ok := strings.CutPrefix(k, "setting."); ok && strings.TrimSpace(v[0]) != svc.Settings[key] {
 			if set.Settings == nil {

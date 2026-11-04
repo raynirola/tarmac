@@ -41,7 +41,7 @@ import (
 // Events a channel can subscribe to.
 var notificationEvents = []string{
 	"deploy.succeeded", "deploy.failed", "deploy.awaiting_approval", "deploy.approved", "deploy.rejected",
-	"alert.firing", "alert.resolved", "job.failed", "backup.failed",
+	"alert.firing", "alert.resolved", "job.failed", "backup.failed", "database.failover",
 }
 
 var deliveryBackoff = []time.Duration{0, 2 * time.Second, 10 * time.Second}

@@ -1,0 +1,157 @@
+package main
+
+// Automatic failover for Postgres databases with read replicas. Every 10 seconds the
+// primary of each database with failover on is checked; after 3 failed checks in a row
+// (30 seconds) a streaming replica is promoted and takes the primary's place: its data
+// volume becomes the database's, and the primary's container is recreated on it with the
+// usual name, private address and port, so linked services reconnect to it as before. The
+// other replicas follow the new primary; the promoted one is replaced.
+//
+// The old primary is fenced: removed at once if its node answers, otherwise as soon as
+// the node comes back, before it can serve writes as a second primary for long. Its data
+// stays on its volume ("previous data") until it's deleted.
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"time"
+
+	"neocloud/api/engines"
+)
+
+const (
+	failoverCheckEvery = 10 * time.Second
+	failoverAfter      = 3 // failed checks in a row
+)
+
+func (s *server) runFailover() {
+	misses := map[string]int{}
+	for range time.Tick(failoverCheckEvery) {
+		ctx, cancel := context.WithTimeout(context.Background(), failoverCheckEvery)
+		var ids []string
+		rows, err := s.db.Query(ctx, `SELECT id FROM services WHERE failover`)
+		if err == nil {
+			for rows.Next() {
+				var id string
+				if rows.Scan(&id) == nil {
+					ids = append(ids, id)
+				}
+			}
+			rows.Close()
+		}
+		for _, id := range ids {
+			svc, err := s.serviceByID(ctx, id)
+			if err != nil || svc.Status != svcReady || svc.ReadReplicas == 0 {
+				delete(misses, id)
+				continue
+			}
+			s.fenceStale(ctx, svc)
+			if primaryHealthy(ctx, svc) {
+				delete(misses, id)
+				continue
+			}
+			misses[id]++
+			slog.Warn("database primary isn't answering", "service", svc.Name, "checks", misses[id])
+			if misses[id] >= failoverAfter {
+				delete(misses, id)
+				if err := s.failover(context.Background(), svc); err != nil {
+					slog.Error("failover", "service", svc.Name, "err", err)
+				}
+			}
+		}
+		cancel()
+	}
+}
+
+func primaryHealthy(ctx context.Context, svc Service) bool {
+	if n := fleet.node(svc.NodeID); n != nil && !n.up.Load() {
+		return false
+	}
+	e, _ := engines.Get(svc.Engine)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return docker(ctx, io.Discard, append([]string{"exec", svc.Container}, e.ReadyCheck(svc.Credentials)...)...) == nil
+}
+
+// failover promotes a streaming replica to be the database's primary.
+func (s *server) failover(ctx context.Context, svc Service) error {
+	e, _ := engines.Get(svc.Engine)
+	rep, ok := e.(engines.Replicable)
+	if !ok {
+		return fmt.Errorf("%s can't fail over", svc.Engine)
+	}
+	pick := -1
+	for i := range svc.ReadReplicas {
+		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		up := docker(cctx, io.Discard, append([]string{"exec", replicaContainer(svc, i)}, rep.ReplicaReadyCheck(svc.Credentials)...)...) == nil
+		cancel()
+		if up {
+			pick = i
+			break
+		}
+	}
+	if pick < 0 {
+		s.setServiceState(ctx, svc.ID, svcReady, "the primary isn't answering, and no read replica is streaming to take over")
+		return fmt.Errorf("no streaming replica")
+	}
+	replica := replicaContainer(svc, pick)
+	volume := replicaVolumeOf(ctx, replica)
+	n, ok := fleet.find(volume)
+	if !ok {
+		return fmt.Errorf("can't find replica %d's volume", pick+1)
+	}
+	slog.Warn("failing over", "service", svc.Name, "to replica", pick+1, "node", n.ID)
+	s.setServiceState(ctx, svc.ID, svcProvisioning, fmt.Sprintf("failing over to read replica %d", pick+1))
+
+	// Never two primaries: the old one goes first (or once its node is back: fenceStale).
+	old := fleet.node(svc.NodeID)
+	if err := docker(withNode(ctx, old), io.Discard, "rm", "-f", svc.Container); err != nil {
+		slog.Warn("the old primary's node didn't answer; it's removed when it does", "service", svc.Name, "node", old.ID)
+	}
+	if _, err := psql(ctx, svc, replica, "SELECT pg_promote(true, 60)"); err != nil {
+		s.setServiceState(ctx, svc.ID, svcFailed, "failing over: promoting the replica: "+err.Error())
+		return err
+	}
+	// The promoted replica's data becomes the primary's, under the primary's container.
+	docker(ctx, io.Discard, "stop", "-t", "30", replica)
+	docker(ctx, io.Discard, "rm", "-f", replica)
+	if _, err := s.db.Exec(ctx, `UPDATE services SET data_volume = $2, node_id = $3, container = '' WHERE id = $1`, svc.ID, volume, n.ID); err != nil {
+		return err
+	}
+	svc, err := s.serviceByID(ctx, svc.ID)
+	if err != nil {
+		return err
+	}
+	if err := s.startEngine(ctx, svc); err != nil {
+		s.setServiceState(ctx, svc.ID, svcFailed, "failing over: starting the new primary: "+err.Error())
+		return err
+	}
+	s.setServiceState(ctx, svc.ID, svcReady, "")
+	if svc, err = s.serviceByID(ctx, svc.ID); err != nil { // with its new container
+		return err
+	}
+	s.emit(s.serviceEvent(svc, "database.failover", fmt.Sprintf("the primary stopped answering; read replica %d took over on %s", pick+1, n.ID),
+		fmt.Sprintf("/p/%s/%s/%s", svc.env.project.Name, svc.env.Name, svc.Name), map[string]any{"replica": pick + 1, "node": n.ID}))
+	if err := s.setReadReplicas(ctx, svc); err != nil { // replace the one promoted
+		slog.Warn("replacing the promoted replica", "service", svc.Name, "err", err)
+	}
+	return nil
+}
+
+// fenceStale removes a database's primary containers on nodes other than its own: an old
+// primary a failover moved away from, back with its node.
+func (s *server) fenceStale(ctx context.Context, svc Service) {
+	for _, n := range fleet.all() {
+		if n.ID == svc.NodeID || !n.up.Load() {
+			continue
+		}
+		nctx := withNode(ctx, n)
+		out, err := dockerOutput(nctx, "ps", "-aq", "--filter", "name=^/"+engineContainer(svc)+"$", "--filter", "label=neo.service="+svc.ID)
+		if err == nil && out != "" {
+			slog.Warn("removing an old primary after a failover", "service", svc.Name, "node", n.ID)
+			docker(nctx, io.Discard, "rm", "-f", engineContainer(svc))
+		}
+	}
+}

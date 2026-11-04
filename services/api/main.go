@@ -146,6 +146,7 @@ func main() {
 	go s.runReaper()
 	go s.runBuildCleanup()
 	go s.runPITRBackups()
+	go s.runFailover()
 	go s.listenChanges()
 	go s.rebindPorts()
 
@@ -209,6 +210,9 @@ func main() {
 	rt.HandleFunc("DELETE "+svcPath+"/alerts/{id}", s.handleRemoveAlert)
 	rt.HandleFunc("POST "+svcPath+"/shell", s.handleShell)
 	rt.HandleFunc("POST "+svcPath+"/tunnel", s.handleTunnel)
+	rt.HandleFunc("GET "+svcPath+"/terminal", s.handleTerminal)
+	rt.HandleFunc("POST "+svcPath+"/upgrade", s.handleUpgrade)
+	rt.HandleFunc("DELETE "+svcPath+"/old-data", s.handleDeleteOldData)
 	rt.HandleFunc("GET "+svcPath+"/connection", s.handleConnection)
 	rt.HandleFunc("GET "+svcPath+"/stats", s.handlePostgresStats)
 	rt.HandleFunc("POST "+svcPath+"/vacuum", s.handleVacuum)

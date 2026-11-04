@@ -731,6 +731,12 @@ func (s *server) handleUpdateService(w http.ResponseWriter, r *http.Request) {
 	} else if err == nil {
 		err = checkSettings(svc.Type, req)
 	}
+	if err == nil {
+		err = checkLimits(req)
+	}
+	if err == nil && !svc.engineBacked() && req.Failover != nil {
+		err = badRequestf("automatic failover is for databases with read replicas")
+	}
 	if err == nil && req.Replicas != nil && *req.Replicas > 1 {
 		if vols, verr := s.listVolumes(r.Context(), svc.ID); verr != nil {
 			err = verr
@@ -749,6 +755,12 @@ func (s *server) handleUpdateService(w http.ResponseWriter, r *http.Request) {
 		}
 		if err == nil && req.ReadReplicas != nil {
 			err = s.setReadReplicas(ctx, svc)
+		}
+	}
+	if err == nil && (req.CPULimit != nil || req.MemoryLimitMB != nil) {
+		ctx := context.WithoutCancel(r.Context())
+		if svc, err = s.serviceByID(ctx, svc.ID); err == nil {
+			err = s.applyLimits(ctx, svc)
 		}
 	}
 	if err == nil {
@@ -850,6 +862,9 @@ func (s *server) teardownService(ctx context.Context, svc Service) error {
 	if svc.engineBacked() {
 		removeReplicas(ctx, svc)
 		docker(ctx, io.Discard, "rm", "-f", engineContainer(svc))
+		for v, n := range oldVolumesByNode(ctx, svc) { // left by upgrades and failovers
+			docker(withNode(ctx, n), io.Discard, "volume", "rm", v)
+		}
 		docker(ctx, io.Discard, "volume", "rm", engineVolume(svc))
 		s.deleteServiceBackups(ctx, svc)
 		if svc.PITR {
@@ -902,8 +917,16 @@ func (s *server) teardownEnvironment(ctx context.Context, e Environment) error {
 // Docker names, built from slugs, which never change.
 // Docker names use IDs, which never change, so environments can be renamed under
 // running containers. Containers carry readable labels for people.
-func envNetwork(e Environment) string                    { return "neo-" + e.ID }
-func engineContainer(svc Service) string                 { return "neo-" + svc.ID }
-func engineVolume(svc Service) string                    { return "neo-" + svc.ID + "-data" }
+func envNetwork(e Environment) string    { return "neo-" + e.ID }
+func engineContainer(svc Service) string { return "neo-" + svc.ID }
+
+// engineVolume holds a database's data: neo-<id>-data, unless a major version upgrade
+// or a failover moved it (Service.DataVolume).
+func engineVolume(svc Service) string {
+	if svc.DataVolume != "" {
+		return svc.DataVolume
+	}
+	return "neo-" + svc.ID + "-data"
+}
 func appContainer(svc Service, deployment string) string { return "neo-" + svc.ID + "-" + deployment }
 func imageName(svc Service, deployment string) string    { return "neo/" + svc.ID + ":" + deployment }
