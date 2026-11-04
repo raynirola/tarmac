@@ -1,0 +1,286 @@
+package main
+
+// Day-2 operations: shell, domains, scaling, network logs, metrics, alerts, HTTPS CA.
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/term"
+)
+
+// shell opens an interactive shell in the service, or runs `neo shell -- <command>`.
+func shell(args []string) error {
+	var command []string
+	for i, a := range args {
+		if a == "--" {
+			args, command = args[:i], args[i+1:]
+			break
+		}
+	}
+	flags := flag.NewFlagSet("shell", flag.ExitOnError)
+	tf := addTargetFlags(flags)
+	replica := flags.Int("replica", 0, "which replica to attach to")
+	parseFlags(flags, args)
+	t := tf.resolve(".")
+
+	stdin := int(os.Stdin.Fd())
+	tty := term.IsTerminal(stdin) && term.IsTerminal(int(os.Stdout.Fd()))
+	q := url.Values{"replica": {strconv.Itoa(*replica)}, "cmd": {strings.Join(command, " ")}}
+	if tty {
+		cols, rows, _ := term.GetSize(int(os.Stdout.Fd()))
+		q.Set("tty", "1")
+		q.Set("rows", strconv.Itoa(rows))
+		q.Set("cols", strconv.Itoa(cols))
+	}
+	req, err := http.NewRequest(http.MethodPost, apiURL+t.servicePath()+"/shell?"+q.Encode(), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "neo-shell")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return unreachable(err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		return decode(resp, nil)
+	}
+	conn, ok := resp.Body.(io.ReadWriteCloser)
+	if !ok {
+		return errors.New("the API didn't open a shell stream")
+	}
+	defer conn.Close()
+	if tty {
+		old, err := term.MakeRaw(stdin)
+		if err != nil {
+			return err
+		}
+		defer term.Restore(stdin, old)
+		go io.Copy(conn, os.Stdin)
+	}
+	_, err = io.Copy(os.Stdout, conn)
+	return err
+}
+
+func domainCmd(args []string) error {
+	flags := flag.NewFlagSet("domain", flag.ExitOnError)
+	tf := addTargetFlags(flags)
+	pos := parseFlags(flags, args)
+	t := tf.resolve(".")
+	switch {
+	case len(pos) == 0 || pos[0] == "list":
+		var svc service
+		if err := getJSON(t.servicePath(), &svc); err != nil {
+			return err
+		}
+		if svc.URL != "" {
+			fmt.Printf("%s\t(generated)\n", strings.TrimPrefix(svc.URL, "http://"))
+		}
+		for _, d := range svc.Domains {
+			fmt.Println(d)
+		}
+		return nil
+	case pos[0] == "add" && len(pos) == 2:
+		var d struct {
+			URL      string `json:"url"`
+			HTTPSURL string `json:"https_url"`
+		}
+		if err := sendJSON(http.MethodPost, t.servicePath()+"/domains", map[string]string{"hostname": pos[1]}, &d); err != nil {
+			return err
+		}
+		fmt.Printf("Added %s to %s: %s and %s\n", pos[1], t, d.URL, d.HTTPSURL)
+		if !strings.HasSuffix(pos[1], ".localhost") {
+			fmt.Printf("Point its DNS at this machine first (locally: add \"127.0.0.1 %s\" to /etc/hosts).\n", pos[1])
+		}
+		return nil
+	case pos[0] == "rm" && len(pos) == 2:
+		if err := sendJSON(http.MethodDelete, t.servicePath()+"/domains/"+url.PathEscape(pos[1]), nil, nil); err != nil {
+			return err
+		}
+		fmt.Printf("Removed %s from %s\n", pos[1], t)
+		return nil
+	}
+	return errors.New("usage: neo domain [list | add <hostname> | rm <hostname>]")
+}
+
+// scale sets the replica count and redeploys if the service is live.
+func scale(args []string) error {
+	flags := flag.NewFlagSet("scale", flag.ExitOnError)
+	tf := addTargetFlags(flags)
+	pos := parseFlags(flags, args)
+	n, err := strconv.Atoi(strings.Join(pos, ""))
+	if len(pos) != 1 || err != nil {
+		return errors.New("usage: neo scale <replicas>")
+	}
+	t := tf.resolve(".")
+	var svc service
+	if err := sendJSON(http.MethodPatch, t.servicePath(), map[string]int{"replicas": n}, &svc); err != nil {
+		return err
+	}
+	if svc.Live == nil {
+		fmt.Printf("%s will run %d replica(s) from its first deploy.\n", t, n)
+		return nil
+	}
+	fmt.Printf("Scaling %s to %d replica(s)...\n", t, n)
+	var d deployment
+	if err := sendJSON(http.MethodPost, t.servicePath()+"/redeploy", nil, &d); err != nil {
+		return err
+	}
+	return follow(d)
+}
+
+func requests(args []string) error {
+	flags := flag.NewFlagSet("requests", flag.ExitOnError)
+	tf := addTargetFlags(flags)
+	limit := flags.Int("n", 30, "how many")
+	dep := flags.String("deployment", "", "only this deployment's requests")
+	parseFlags(flags, args)
+	t := tf.resolve(".")
+	var logs []struct {
+		TS, Host, Method, Path, Upstream string
+		Status                           int
+		DurationMS                       float64 `json:"duration_ms"`
+		TLS                              bool
+	}
+	q := url.Values{"limit": {strconv.Itoa(*limit)}, "deployment": {*dep}}
+	if err := getJSON(t.servicePath()+"/requests?"+q.Encode(), &logs); err != nil {
+		return err
+	}
+	if len(logs) == 0 {
+		fmt.Printf("No requests to %s yet.\n", t)
+		return nil
+	}
+	tw := table()
+	fmt.Fprintln(tw, "TIME (UTC)\tSTATUS\tDURATION\tREQUEST\tHOST\tREPLICA")
+	for i := len(logs) - 1; i >= 0; i-- {
+		l := logs[i]
+		scheme := "http"
+		if l.TLS {
+			scheme = "https"
+		}
+		fmt.Fprintf(tw, "%s\t%d\t%.1fms\t%s %s\t%s://%s\t%s\n", l.TS, l.Status, l.DurationMS, l.Method, l.Path, scheme, l.Host, l.Upstream)
+	}
+	return tw.Flush()
+}
+
+func metrics(args []string) error {
+	flags := flag.NewFlagSet("metrics", flag.ExitOnError)
+	tf := addTargetFlags(flags)
+	minutes := flags.Int("minutes", 15, "how far back")
+	parseFlags(flags, args)
+	t := tf.resolve(".")
+	var points []struct {
+		T        int64   `json:"t"`
+		CPU      float64 `json:"cpu_pct"`
+		MemoryMB float64 `json:"memory_mb"`
+		Requests int     `json:"requests"`
+		Errors   int     `json:"errors"`
+		P95MS    float64 `json:"p95_ms"`
+	}
+	if err := getJSON(fmt.Sprintf("%s/metrics?minutes=%d", t.servicePath(), *minutes), &points); err != nil {
+		return err
+	}
+	tw := table()
+	fmt.Fprintln(tw, "MINUTE (UTC)\tCPU\tMEMORY\tREQUESTS\tP95\t5XX")
+	for _, p := range points {
+		fmt.Fprintf(tw, "%s\t%.1f%%\t%.0f MB\t%d\t%.0f ms\t%d\n",
+			time.Unix(p.T, 0).UTC().Format("15:04"), p.CPU, p.MemoryMB, p.Requests, p.P95MS, p.Errors)
+	}
+	return tw.Flush()
+}
+
+func alertCmd(args []string) error {
+	flags := flag.NewFlagSet("alert", flag.ExitOnError)
+	tf := addTargetFlags(flags)
+	window := flags.Int("for", 5, "minutes the metric is averaged over")
+	webhook := flags.String("webhook", "", "URL to POST to when the alert fires or resolves (e.g. a Slack incoming webhook)")
+	pos := parseFlags(flags, args)
+	t := tf.resolve(".")
+	path := t.servicePath() + "/alerts"
+	switch {
+	case len(pos) == 0 || pos[0] == "list":
+		var rules []struct {
+			ID, Metric, Unit, State string
+			Threshold               float64
+			Window                  int      `json:"window_minutes"`
+			Last                    *float64 `json:"last_value"`
+			Webhook                 string   `json:"webhook_url"`
+		}
+		if err := getJSON(path, &rules); err != nil {
+			return err
+		}
+		if len(rules) == 0 {
+			fmt.Printf("No alerts on %s. Add one: neo alert add cpu 80 --for 5\n", t)
+			return nil
+		}
+		tw := table()
+		fmt.Fprintln(tw, "ALERT\tRULE\tSTATE\tLAST VALUE\tWEBHOOK")
+		for _, r := range rules {
+			last := "-"
+			if r.Last != nil {
+				last = fmt.Sprintf("%.1f", *r.Last)
+			}
+			fmt.Fprintf(tw, "%s\t%s > %g %s over %dm\t%s\t%s\t%s\n", r.ID, r.Metric, r.Threshold, r.Unit, r.Window, r.State, last, orDash(r.Webhook))
+		}
+		return tw.Flush()
+	case pos[0] == "add" && len(pos) == 3:
+		threshold, err := strconv.ParseFloat(pos[2], 64)
+		if err != nil {
+			return fmt.Errorf("threshold %q isn't a number", pos[2])
+		}
+		var a struct{ ID string }
+		if err := sendJSON(http.MethodPost, path, map[string]any{"metric": pos[1], "threshold": threshold,
+			"window_minutes": *window, "webhook_url": *webhook}, &a); err != nil {
+			return err
+		}
+		fmt.Printf("Added alert %s: %s > %g over %d minutes on %s (checked every minute).\n", a.ID, pos[1], threshold, *window, t)
+		return nil
+	case pos[0] == "rm" && len(pos) == 2:
+		if err := sendJSON(http.MethodDelete, path+"/"+url.PathEscape(pos[1]), nil, nil); err != nil {
+			return err
+		}
+		fmt.Println("Removed alert", pos[1])
+		return nil
+	}
+	return errors.New("usage: neo alert [list | add <cpu|memory|error_rate|latency_p95> <threshold> [--for minutes] [--webhook url] | rm <id>]")
+}
+
+// caCmd saves the edge router's local CA certificate and explains how to trust it.
+func caCmd([]string) error {
+	resp, err := http.Get(apiURL + "/v1/ca")
+	if err != nil {
+		return unreachable(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return errors.New("the edge router hasn't created its CA yet; start it with `just dev`")
+	}
+	pem, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	home, _ := os.UserHomeDir()
+	file := filepath.Join(home, ".config", "neo", "ca.crt")
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(file, pem, 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("Saved the local CA certificate to %s\n\n", file)
+	fmt.Println("Every app is also served over HTTPS (e.g. https://web-shop.localhost). To get padlocks")
+	fmt.Println("instead of warnings, trust this CA. On macOS (asks for your password):")
+	fmt.Printf("\n  sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain %s\n\n", file)
+	fmt.Printf("Or per command: curl --cacert %s https://...\n", file)
+	return nil
+}

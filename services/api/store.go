@@ -152,13 +152,13 @@ func (s *server) deleteEnvironmentRow(ctx context.Context, id string) error {
 // --- services
 
 const serviceCols = `s.id, s.slug, s.type, s.engine, s.version, s.domain, s.start_command, s.pre_deploy,
-	s.schedule, s.healthcheck_path, s.status, s.credentials, s.container, s.host_port, s.error, s.created_at`
+	s.schedule, s.healthcheck_path, s.replicas, s.status, s.credentials, s.container, s.host_port, s.error, s.created_at`
 
 func scanService(row pgx.Row, extra ...any) (Service, error) {
 	var svc Service
 	var domain *string
 	err := row.Scan(append([]any{&svc.ID, &svc.Name, &svc.Type, &svc.Engine, &svc.Version, &domain, &svc.StartCommand,
-		&svc.PreDeploy, &svc.Schedule, &svc.HealthcheckPath, &svc.Status, &svc.Credentials, &svc.Container, &svc.HostPort, &svc.Error, &svc.CreatedAt}, extra...)...)
+		&svc.PreDeploy, &svc.Schedule, &svc.HealthcheckPath, &svc.Replicas, &svc.Status, &svc.Credentials, &svc.Container, &svc.HostPort, &svc.Error, &svc.CreatedAt}, extra...)...)
 	if domain != nil {
 		svc.Domain = *domain
 	}
@@ -171,6 +171,9 @@ func (s *server) createService(ctx context.Context, env Environment, svc Service
 	if svc.Credentials == nil {
 		svc.Credentials = engines.Credentials{}
 	}
+	if svc.Replicas == 0 {
+		svc.Replicas = 1
+	}
 	for attempt := 0; ; attempt++ {
 		var domain *string
 		if svc.Type == typeApp {
@@ -182,10 +185,10 @@ func (s *server) createService(ctx context.Context, env Environment, svc Service
 		}
 		tag, err := s.db.Exec(ctx,
 			`INSERT INTO services (id, environment_id, slug, type, engine, version, domain, start_command, pre_deploy,
-				schedule, healthcheck_path, status, credentials)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) ON CONFLICT (environment_id, slug) DO NOTHING`,
+				schedule, healthcheck_path, replicas, status, credentials)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) ON CONFLICT (environment_id, slug) DO NOTHING`,
 			svc.ID, env.ID, svc.Name, svc.Type, svc.Engine, svc.Version, domain, svc.StartCommand, svc.PreDeploy,
-			svc.Schedule, svc.HealthcheckPath, svc.Status, svc.Credentials)
+			svc.Schedule, svc.HealthcheckPath, svc.Replicas, svc.Status, svc.Credentials)
 		if uniqueViolation(err, "services_domain_key") && attempt < 3 {
 			continue
 		}
@@ -263,13 +266,15 @@ type serviceSettings struct {
 	PreDeploy       *string `json:"pre_deploy"`
 	Schedule        *string `json:"schedule"`
 	HealthcheckPath *string `json:"healthcheck_path"`
+	Replicas        *int    `json:"replicas"`
 }
 
 func (s *server) updateServiceSettings(ctx context.Context, id string, set serviceSettings) error {
 	_, err := s.db.Exec(ctx,
 		`UPDATE services SET start_command = COALESCE($2, start_command), pre_deploy = COALESCE($3, pre_deploy),
-			schedule = COALESCE($4, schedule), healthcheck_path = COALESCE($5, healthcheck_path) WHERE id = $1`,
-		id, set.StartCommand, set.PreDeploy, set.Schedule, set.HealthcheckPath)
+			schedule = COALESCE($4, schedule), healthcheck_path = COALESCE($5, healthcheck_path),
+			replicas = COALESCE($6, replicas) WHERE id = $1`,
+		id, set.StartCommand, set.PreDeploy, set.Schedule, set.HealthcheckPath, set.Replicas)
 	return err
 }
 
@@ -293,7 +298,8 @@ func (s *server) usedEnginePorts(ctx context.Context) (map[int]bool, error) {
 }
 
 func (s *server) usedAppPorts(ctx context.Context) (map[int]bool, error) {
-	return s.ports(ctx, `SELECT host_port FROM deployments WHERE host_port > 0 AND status IN ('deploying', 'live')`)
+	return s.ports(ctx, `SELECT (i->>'host_port')::int FROM deployments d, jsonb_array_elements(d.instances) i
+		WHERE d.status IN ('deploying', 'live') AND (i->>'host_port')::int > 0`)
 }
 
 func (s *server) ports(ctx context.Context, query string) (map[int]bool, error) {
@@ -404,7 +410,7 @@ func (s *server) updateVariables(ctx context.Context, scope, id string, set map[
 // --- deployments
 
 const deploymentCols = `d.id, d.service_id, d.status, d.trigger, d.reason, d.rollback_of, d.image, d.config,
-	d.container, d.host_port, d.error, d.created_at, d.updated_at, s.slug, s.type, s.domain, e.slug, p.slug`
+	d.container, d.host_port, d.instances, d.error, d.created_at, d.updated_at, s.slug, s.type, s.domain, e.slug, p.slug`
 
 const deploymentFrom = ` FROM deployments d JOIN services s ON s.id = d.service_id
 	JOIN environments e ON e.id = s.environment_id JOIN projects p ON p.id = e.project_id`
@@ -413,7 +419,7 @@ func (s *server) scanDeployment(row pgx.Row) (Deployment, error) {
 	var d Deployment
 	var domain *string
 	err := row.Scan(&d.ID, &d.ServiceID, &d.Status, &d.Trigger, &d.Reason, &d.RollbackOf, &d.Image, &d.Config,
-		&d.Container, &d.HostPort, &d.Error, &d.CreatedAt, &d.UpdatedAt, &d.Service, &d.ServiceType, &domain, &d.Environment, &d.Project)
+		&d.Container, &d.HostPort, &d.Instances, &d.Error, &d.CreatedAt, &d.UpdatedAt, &d.Service, &d.ServiceType, &domain, &d.Environment, &d.Project)
 	if domain != nil {
 		d.URL = s.appURL(*domain)
 	}
@@ -482,46 +488,24 @@ func (s *server) setConfig(ctx context.Context, id string, cfg DeployConfig) err
 	return err
 }
 
-func (s *server) setContainer(ctx context.Context, id, container string, port int) error {
-	_, err := s.db.Exec(ctx, `UPDATE deployments SET container = $2, host_port = $3, updated_at = now() WHERE id = $1`, id, container, port)
+// setInstances records a deployment's replicas; the first is also kept in container/host_port.
+func (s *server) setInstances(ctx context.Context, id string, instances []Instance) error {
+	first := Instance{}
+	if len(instances) > 0 {
+		first = instances[0]
+	}
+	_, err := s.db.Exec(ctx, `UPDATE deployments SET instances = $2, container = $3, host_port = $4, updated_at = now() WHERE id = $1`,
+		id, instances, first.Container, first.HostPort)
 	return err
 }
 
-// serviceContainers returns every container started for a service's deployments.
-func (s *server) serviceContainers(ctx context.Context, serviceID string) ([]string, error) {
-	rows, err := s.db.Query(ctx, `SELECT container FROM deployments WHERE service_id = $1 AND container <> ''`, serviceID)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
-}
-
-// failInterrupted marks deploys cut short by an API restart as failed and returns
-// the containers they had started.
+// failInterrupted marks deploys cut short by an API restart as failed and returns their IDs.
 func (s *server) failInterrupted(ctx context.Context) ([]string, error) {
 	rows, err := s.db.Query(ctx,
 		`UPDATE deployments SET status = 'failed', error = 'interrupted: the API restarted mid-deploy', updated_at = now()
-		 WHERE status IN ('queued', 'building', 'deploying') RETURNING container`)
+		 WHERE status IN ('queued', 'building', 'deploying') RETURNING id`)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[string])
-}
-
-// liveRoutes maps each live app's domain to its container's address.
-func (s *server) liveRoutes(ctx context.Context) (map[string]string, error) {
-	rows, err := s.db.Query(ctx,
-		`SELECT s.domain, d.host_port FROM deployments d JOIN services s ON s.id = d.service_id
-		 WHERE d.status = 'live' AND s.domain IS NOT NULL AND d.host_port > 0`)
-	if err != nil {
-		return nil, err
-	}
-	routes := map[string]string{}
-	var domain string
-	var port int
-	_, err = pgx.ForEachRow(rows, []any{&domain, &port}, func() error {
-		routes[domain] = fmt.Sprintf("127.0.0.1:%d", port)
-		return nil
-	})
-	return routes, err
 }

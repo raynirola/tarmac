@@ -224,67 +224,84 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 		return nil
 	}
 
-	// Two containers writing one volume can corrupt it, so services with volumes stop the
-	// old deployment first (a short outage) and restart it if the new one fails.
-	stopped := ""
-	if len(vols) > 0 && previous.Container != "" {
+	// Two containers writing one volume can corrupt it, so services with volumes (which
+	// have one replica) stop the old deployment first, a short outage, and restart it if
+	// the new one fails.
+	var stopped []string
+	if len(vols) > 0 && previous.ID != "" {
 		log.step("the service has volumes: stopping deployment %s before starting the new one", previous.ID)
-		if err := docker(ctx, log, "stop", previous.Container); err != nil {
+		if stopped, err = deploymentContainers(ctx, previous.ID); err != nil {
 			return err
 		}
-		stopped = previous.Container
+		if len(stopped) > 0 {
+			if err := docker(ctx, log, append([]string{"stop"}, stopped...)...); err != nil {
+				return err
+			}
+		}
 	}
 	defer func() {
-		if err != nil && stopped != "" {
+		if err != nil && len(stopped) > 0 {
 			log.step("restarting the previous deployment %s", previous.ID)
-			docker(context.WithoutCancel(ctx), io.Discard, "start", stopped)
+			docker(context.WithoutCancel(ctx), io.Discard, append([]string{"start"}, stopped...)...)
 		}
 	}()
 
-	log.step("starting %s %s with %d variables", svc.Type, container, len(cfg.Variables))
-	port, err := s.start(ctx, d, svc, image, container, envFile, vols, cfg.StartCommand, log)
-	if err != nil {
-		return err
-	}
+	replicas := max(svc.Replicas, 1)
 	defer func() {
 		if err != nil {
 			bg := context.WithoutCancel(ctx)
 			log.step("last output:")
 			docker(bg, log, "logs", "--tail", "50", container)
-			docker(bg, io.Discard, "rm", "-f", container)
+			removeDeploymentContainers(bg, d.ID)
 		}
 	}()
-	if err := s.setContainer(ctx, d.ID, container, port); err != nil {
-		return err
-	}
-	if svc.Type == typeApp {
-		check := "any HTTP response on /"
-		if svc.HealthcheckPath != "" {
-			check = "a 2xx or 3xx from " + svc.HealthcheckPath
+	var instances []Instance
+	for i := range replicas {
+		name := container
+		if i > 0 {
+			name = fmt.Sprintf("%s-%d", container, i)
 		}
-		log.step("waiting for the app to answer HTTP on $PORT (%d): %s", appPort, check)
-		err = waitHealthy(ctx, container, port, svc.HealthcheckPath)
-	} else {
-		log.step("checking the worker stays up for %s", workerSettle)
-		err = waitRunning(ctx, container)
+		log.step("starting %s %s (replica %d of %d) with %d variables", svc.Type, name, i+1, replicas, len(cfg.Variables))
+		port, err := s.start(ctx, d, svc, image, name, envFile, vols, cfg.StartCommand, log)
+		if err != nil {
+			return err
+		}
+		instances = append(instances, Instance{Container: name, HostPort: port})
+		if err := s.setInstances(ctx, d.ID, instances); err != nil {
+			return err
+		}
 	}
-	if err != nil {
-		return err
+	d.Instances = instances
+	for _, in := range instances {
+		if svc.Type == typeApp {
+			check := "any HTTP response on /"
+			if svc.HealthcheckPath != "" {
+				check = "a 2xx or 3xx from " + svc.HealthcheckPath
+			}
+			log.step("waiting for %s to answer HTTP on $PORT (%d): %s", in.Container, appPort, check)
+			err = waitHealthy(ctx, in.Container, in.HostPort, svc.HealthcheckPath)
+		} else {
+			log.step("checking %s stays up for %s", in.Container, workerSettle)
+			err = waitRunning(ctx, in.Container)
+		}
+		if err != nil {
+			return err
+		}
 	}
 
 	// Switching traffic isn't cancellable: once the route moves, finish the job.
 	bg := context.WithoutCancel(ctx)
 	if svc.Type == typeApp {
-		if _, err := s.routes.Put(bg, svc.Domain, []byte(fmt.Sprintf("127.0.0.1:%d", port))); err != nil {
-			return fmt.Errorf("updating route: %w", err)
+		if err := s.putRoutes(bg, svc, d); err != nil {
+			return err
 		}
 	}
 	if err := s.promote(bg, d.ID, previous.ID); err != nil {
 		return err
 	}
-	if previous.Container != "" {
+	if previous.ID != "" {
 		log.step("removing previous deployment %s", previous.ID)
-		docker(bg, io.Discard, "rm", "-f", previous.Container)
+		removeDeploymentContainers(bg, previous.ID)
 	}
 	s.pruneVolumes(bg, svc)
 	if svc.Type == typeApp {
@@ -499,6 +516,18 @@ func waitRunning(ctx context.Context, container string) error {
 			return ctx.Err()
 		case <-time.After(time.Second):
 		}
+	}
+}
+
+// deploymentContainers lists the containers of a deployment's replicas.
+func deploymentContainers(ctx context.Context, deploymentID string) ([]string, error) {
+	out, err := dockerOutput(ctx, "ps", "-aq", "--filter", "label=neo.deployment="+deploymentID)
+	return strings.Fields(out), err
+}
+
+func removeDeploymentContainers(ctx context.Context, deploymentID string) {
+	if ids, err := deploymentContainers(ctx, deploymentID); err == nil && len(ids) > 0 {
+		docker(ctx, io.Discard, append([]string{"rm", "-f"}, ids...)...)
 	}
 }
 

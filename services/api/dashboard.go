@@ -23,6 +23,7 @@ func (s *server) dashboardRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /p/{project}/{env}/{service}", s.pageService)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/redeploy", s.actionRedeploy)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/run", s.actionRun)
+	mux.HandleFunc("POST /p/{project}/{env}/{service}/console", s.actionConsole)
 	mux.HandleFunc("GET /runs/{id}", s.pageRun)
 	mux.HandleFunc("GET /deployments/{id}", s.pageDeployment)
 	mux.HandleFunc("POST /deployments/{id}/cancel", s.actionCancel)
@@ -158,6 +159,23 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 	if logsFrom != "" {
 		data["Logs"], _ = dockerOutput(r.Context(), "logs", "--tail", "100", logsFrom)
 	}
+	// Metrics and network logs come from ClickHouse; the page works without them.
+	if points, err := s.metricSeries(r.Context(), svc.ID, 60); err == nil {
+		data["Tiles"] = metricTiles(svc, points)
+	}
+	if svc.Type == typeApp {
+		if reqs, err := s.requestLogs(r.Context(), svc.ID, "", 25); err == nil {
+			data["Requests"] = reqs
+		}
+	}
+	if rules, err := s.alertRules(r.Context(), svc.ID); err == nil {
+		data["Alerts"] = rules
+	}
+	if token := r.URL.Query().Get("console"); token != "" {
+		if out, ok := s.consoleOut.LoadAndDelete(token); ok {
+			data["Console"] = out
+		}
+	}
 	render(w, servicePage, data)
 }
 
@@ -209,6 +227,100 @@ func (s *server) actionRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/runs/"+run.ID, http.StatusSeeOther)
+}
+
+// consoleResult is shown once on the service page after a dashboard console command.
+type consoleResult struct {
+	Command string
+	Output  string
+	Exit    int
+	Err     string
+}
+
+func (s *server) actionConsole(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.pathService(r)
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	command := strings.TrimSpace(r.FormValue("command"))
+	res := consoleResult{Command: command}
+	if command != "" {
+		out, exit, err := s.execCommand(r.Context(), svc, command)
+		res.Output, res.Exit = out, exit
+		if err != nil {
+			res.Err = err.Error()
+		}
+	}
+	token := newID()
+	s.consoleOut.Store(token, res)
+	time.AfterFunc(time.Minute, func() { s.consoleOut.Delete(token) })
+	http.Redirect(w, r, fmt.Sprintf("/p/%s/%s/%s?console=%s#console", svc.env.project.Name, svc.env.Name, svc.Name, token), http.StatusSeeOther)
+}
+
+// tile is one metric: its latest complete minute as a headline, and an hour of history.
+type tile struct {
+	Label, Value string
+	Chart        template.HTML
+}
+
+func metricTiles(svc Service, points []MetricPoint) []tile {
+	series := []struct {
+		label  string
+		get    func(MetricPoint) float64
+		format func(float64) string
+		http   bool
+	}{
+		{"CPU", func(p MetricPoint) float64 { return p.CPU }, func(v float64) string { return fmt.Sprintf("%.1f%%", v) }, false},
+		{"Memory", func(p MetricPoint) float64 { return p.MemoryMB }, func(v float64) string { return fmt.Sprintf("%.0f MB", v) }, false},
+		{"Requests / min", func(p MetricPoint) float64 { return float64(p.Requests) }, func(v float64) string { return fmt.Sprintf("%.0f", v) }, true},
+		{"p95 latency", func(p MetricPoint) float64 { return p.P95MS }, func(v float64) string { return fmt.Sprintf("%.0f ms", v) }, true},
+		{"5xx / min", func(p MetricPoint) float64 { return float64(p.Errors) }, func(v float64) string { return fmt.Sprintf("%.0f", v) }, true},
+	}
+	var tiles []tile
+	for _, m := range series {
+		if m.http && svc.Type != typeApp {
+			continue
+		}
+		values := make([]float64, len(points))
+		for i, p := range points {
+			values[i] = m.get(p)
+		}
+		latest := 0.0
+		if len(values) >= 2 {
+			latest = values[len(values)-2] // the current minute is still filling up
+		}
+		tiles = append(tiles, tile{Label: m.label, Value: m.format(latest), Chart: sparkline(m.label, points, values, m.format)})
+	}
+	return tiles
+}
+
+// sparkline draws an hour of one metric as a 2px line, with a hover band and tooltip
+// per minute. One series, so the tile's title names it and there's no legend.
+func sparkline(label string, points []MetricPoint, values []float64, format func(float64) string) template.HTML {
+	const w, h, pad = 240.0, 44.0, 3.0
+	if len(values) < 2 {
+		return ""
+	}
+	top := 0.0
+	for _, v := range values {
+		top = max(top, v)
+	}
+	if top == 0 {
+		top = 1
+	}
+	step := w / float64(len(values)-1)
+	var line, hits strings.Builder
+	for i, v := range values {
+		x, y := float64(i)*step, h-pad-v/top*(h-2*pad)
+		fmt.Fprintf(&line, "%.1f,%.1f ", x, y)
+		at := time.Unix(points[i].T, 0).UTC().Format("15:04")
+		fmt.Fprintf(&hits, `<rect class="hit" x="%.1f" y="0" width="%.1f" height="%.0f"><title>%s UTC · %s</title></rect>`,
+			x-step/2, step, h, at, template.HTMLEscapeString(format(v)))
+	}
+	return template.HTML(fmt.Sprintf(`<svg class="spark" viewBox="0 0 %.0f %.0f" preserveAspectRatio="none" role="img" aria-label="%s over the last hour">`+
+		`<line class="base" x1="0" y1="%.1f" x2="%.0f" y2="%.1f"/><polyline points="%s"/>%s</svg>`,
+		w, h, template.HTMLEscapeString(label), h-pad, w, h-pad, line.String(), hits.String()))
 }
 
 func (s *server) pageRun(w http.ResponseWriter, r *http.Request) {
@@ -272,6 +384,13 @@ func render(w http.ResponseWriter, t *template.Template, data map[string]any) {
 	}
 }
 
+func num(v *float64) string {
+	if v == nil {
+		return "-"
+	}
+	return fmt.Sprintf("%.1f", *v)
+}
+
 func maskPassword(s, password string) string {
 	if password == "" {
 		return s
@@ -298,7 +417,7 @@ func ago(t time.Time) string {
 }
 
 func page(content string) *template.Template {
-	funcs := template.FuncMap{"ago": ago, "inProgress": inProgress, "duration": duration,
+	funcs := template.FuncMap{"ago": ago, "inProgress": inProgress, "duration": duration, "num": num,
 		"utc": func(t time.Time) string { return t.UTC().Format("Jan 2 15:04 UTC") }}
 	// Separate parses, so a page's "crumbs" can replace the layout's default.
 	layout := template.Must(template.New("").Funcs(funcs).Parse(layoutHTML))
@@ -324,11 +443,11 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
 <style>
   :root { --bg: #fafafa; --fg: #18181b; --muted: #71717a; --line: #e4e4e7; --card: #fff;
           --ok: #15803d; --ok-bg: #dcfce7; --bad: #b91c1c; --bad-bg: #fee2e2;
-          --busy: #a16207; --busy-bg: #fef9c3; --link: #4338ca; --tab: #f4f4f5; }
+          --busy: #a16207; --busy-bg: #fef9c3; --link: #4338ca; --tab: #f4f4f5; --series-1: #2a78d6; }
   @media (prefers-color-scheme: dark) {
     :root { --bg: #09090b; --fg: #f4f4f5; --muted: #a1a1aa; --line: #27272a; --card: #18181b;
             --ok: #4ade80; --ok-bg: #052e16; --bad: #f87171; --bad-bg: #450a0a;
-            --busy: #facc15; --busy-bg: #422006; --link: #a5b4fc; --tab: #27272a; }
+            --busy: #facc15; --busy-bg: #422006; --link: #a5b4fc; --tab: #27272a; --series-1: #3987e5; }
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, -apple-system, sans-serif; }
@@ -351,6 +470,15 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
   .badge { display: inline-block; padding: .05rem .5rem; border-radius: 999px; font-size: .78rem; font-weight: 600;
            background: var(--line); color: var(--muted); }
   .badge.live, .badge.ready { background: var(--ok-bg); color: var(--ok); }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: .6rem; }
+  .tile { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: .7rem .8rem .5rem; }
+  .tile .label { color: var(--muted); font-size: .8rem; } .tile .value { font-size: 1.25rem; font-weight: 600; }
+  .spark { width: 100%; height: 44px; display: block; overflow: visible; }
+  .spark polyline { fill: none; stroke: var(--series-1); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+  .spark .base { stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; }
+  .spark .hit { fill: transparent; } .spark .hit:hover { fill: var(--line); fill-opacity: .6; }
+  .console input { flex: 1; font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; padding: .4rem .6rem;
+                   border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--fg); }
   .badge.failed { background: var(--bad-bg); color: var(--bad); }
   .badge.queued, .badge.building, .badge.deploying, .badge.provisioning { background: var(--busy-bg); color: var(--busy); }
   .type { font-size: .78rem; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 0 .4rem; }
@@ -443,7 +571,10 @@ const serviceHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{
 </div>{{end}}
 <div class="card"><dl>
   {{if .Svc.URL}}<dt>Public URL</dt><dd>{{if .Svc.Live}}<a href="{{.Svc.URL}}" target="_blank">{{.Svc.URL}}</a>{{else}}<span class="muted">{{.Svc.URL}} (not live)</span>{{end}}</dd>{{end}}
+  {{if .Svc.Domains}}<dt>Custom domains</dt><dd>{{range $i, $d := .Svc.Domains}}{{if $i}}, {{end}}{{if $.Svc.Live}}<a href="https://{{$d}}" target="_blank">{{$d}}</a>{{else}}{{$d}}{{end}}{{end}}</dd>{{end}}
+  {{if .Svc.URL}}<dt>HTTPS</dt><dd class="muted">every domain is also served over HTTPS; trust the local CA with <code>neo ca</code></dd>{{end}}
   <dt>Private address</dt><dd><code>{{.Svc.PrivateHost}}</code> within {{.Svc.Environment}}</dd>
+  {{if gt .Svc.Replicas 1}}<dt>Replicas</dt><dd>{{.Svc.Replicas}}, load-balanced by the edge router</dd>{{end}}
   {{if .MaskedURL}}<dt>From your Mac</dt><dd><code>{{.MaskedURL}}</code><br><span class="muted">full URL: <code>neo db info {{.Svc.Name}} -p {{.Svc.Project}} -e {{.Svc.Environment}}</code></span></dd>{{end}}
   {{if .Svc.Schedule}}<dt>Schedule</dt><dd><code>{{.Svc.Schedule}}</code> (UTC){{with .Svc.NextRun}} · next run {{utc .}}{{end}}</dd>{{end}}
   {{if .Svc.StartCommand}}<dt>{{if eq .Svc.Type "cron"}}Command{{else}}Start command{{end}}</dt><dd><code>{{.Svc.StartCommand}}</code></dd>{{end}}
@@ -486,6 +617,28 @@ const serviceHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{
 {{if .Injects}}<h2>Variables linked services get</h2>
 <div class="card"><dl><dt>Injects</dt><dd>{{range .Injects}}<code>{{.}}</code> {{end}}</dd></dl></div>
 <pre>neo db link {{.Svc.Name}} --to my-app -p {{.Svc.Project}} -e {{.Svc.Environment}}</pre>{{end}}
+{{if .Tiles}}<h2>Metrics <span class="muted" style="font-weight:400">· last hour, all replicas</span></h2>
+<div class="tiles">{{range .Tiles}}<div class="tile"><div class="label">{{.Label}}</div><div class="value">{{.Value}}</div>{{.Chart}}</div>{{end}}</div>{{end}}
+{{if .Alerts}}<h2>Alerts</h2>
+<div class="card"><table><tr><th>Rule</th><th>State</th><th>Last value</th><th>Changed</th></tr>
+{{range .Alerts}}<tr><td><code>{{.Metric}} &gt; {{.Threshold}}</code> <span class="muted">{{.Unit}}, over {{.WindowMinutes}}m</span></td>
+<td><span class="badge {{if eq .State "firing"}}failed{{else}}live{{end}}">{{.State}}</span></td>
+<td class="muted">{{num .LastValue}}</td><td class="muted">{{ago .ChangedAt}}</td></tr>{{end}}
+</table></div>{{end}}
+{{if .Requests}}<h2>Network logs <span class="muted" style="font-weight:400">· latest requests</span></h2>
+<div class="card"><table><tr><th>Time (UTC)</th><th>Request</th><th>Status</th><th>Duration</th><th>Host</th><th>Replica</th></tr>
+{{range .Requests}}<tr><td class="muted">{{slice .TS 11 19}}</td><td><code>{{.Method}} {{.Path}}</code></td>
+<td><span class="badge {{if ge .Status 500}}failed{{else if ge .Status 400}}building{{else}}live{{end}}">{{.Status}}</span></td>
+<td class="muted">{{printf "%.1f" .DurationMS}} ms</td><td class="muted">{{if .TLS}}https://{{end}}{{.Host}}</td><td class="muted"><code>{{.Upstream}}</code></td></tr>{{end}}
+</table></div>{{end}}
+{{if or .Svc.Live .Svc.Engine}}<h2 id="console">Console</h2>
+<form class="actions console" method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/console">
+  <input name="command" placeholder="run a command, e.g. ls -la or php artisan about" value="{{with .Console}}{{.Command}}{{end}}" autocomplete="off"><button>Run</button>
+</form>
+{{with .Console}}<pre class="log">{{if .Err}}{{.Err}}
+{{end}}{{.Output}}
+[exit {{.Exit}}]</pre>{{end}}
+<p class="muted">For an interactive shell: <code>neo shell -p {{.Svc.Project}} -e {{.Svc.Environment}} -s {{.Svc.Name}}</code></p>{{end}}
 {{if .Logs}}<h2>Runtime logs</h2><pre class="log">{{.Logs}}</pre>{{end}}
 {{end}}`
 

@@ -1,0 +1,378 @@
+package main
+
+// Reading network logs and metrics, and alerting on them.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// RequestLog is one request through the edge router.
+type RequestLog struct {
+	TS         string  `json:"ts"`
+	Deployment string  `json:"deployment_id"`
+	Host       string  `json:"host"`
+	Method     string  `json:"method"`
+	Path       string  `json:"path"`
+	Status     int     `json:"status"`
+	DurationMS float64 `json:"duration_ms"`
+	Bytes      uint64  `json:"bytes"`
+	ClientIP   string  `json:"client_ip"`
+	Upstream   string  `json:"upstream"`
+	TLS        bool    `json:"tls"`
+}
+
+func (s *server) requestLogs(ctx context.Context, serviceID, deploymentID string, limit int) ([]RequestLog, error) {
+	query := `SELECT toString(ts) ts, deployment_id, host, method, path, status, duration_ms, bytes, client_ip, upstream, tls
+		FROM access_logs WHERE service_id = {svc:String}`
+	params := map[string]string{"svc": serviceID, "limit": strconv.Itoa(limit)}
+	if deploymentID != "" {
+		query += ` AND deployment_id = {dep:String}`
+		params["dep"] = deploymentID
+	}
+	logs := []RequestLog{}
+	err := s.chQuery(ctx, query+` ORDER BY ts DESC LIMIT {limit:UInt32}`, params, func(line []byte) error {
+		var l RequestLog
+		err := json.Unmarshal(line, &l)
+		logs = append(logs, l)
+		return err
+	})
+	return logs, err
+}
+
+// MetricPoint is one minute of a service's metrics, summed across its containers.
+type MetricPoint struct {
+	T        int64   `json:"t"` // unix seconds, start of the minute
+	CPU      float64 `json:"cpu_pct"`
+	MemoryMB float64 `json:"memory_mb"`
+	Requests int     `json:"requests"`
+	Errors   int     `json:"errors"` // 5xx responses
+	P95MS    float64 `json:"p95_ms"`
+}
+
+// metricSeries returns one point per minute for the last `minutes`, gaps filled with zeros.
+func (s *server) metricSeries(ctx context.Context, serviceID string, minutes int) ([]MetricPoint, error) {
+	params := map[string]string{"svc": serviceID, "m": strconv.Itoa(minutes)}
+	byMinute := map[int64]*MetricPoint{}
+	end := time.Now().UTC().Truncate(time.Minute)
+	start := end.Add(-time.Duration(minutes-1) * time.Minute)
+	points := make([]MetricPoint, minutes)
+	for i := range points {
+		points[i].T = start.Add(time.Duration(i) * time.Minute).Unix()
+		byMinute[points[i].T] = &points[i]
+	}
+	err := s.chQuery(ctx, `SELECT toUnixTimestamp(t) t, sum(c) cpu, sum(m) / 1048576 mem FROM (
+			SELECT toStartOfMinute(ts) t, container, avg(cpu_pct) c, avg(mem_bytes) m FROM metrics
+			WHERE service_id = {svc:String} AND ts > now() - INTERVAL {m:UInt32} MINUTE GROUP BY t, container
+		) GROUP BY t`, params, func(line []byte) error {
+		var r struct {
+			T   int64   `json:"t"`
+			CPU float64 `json:"cpu"`
+			Mem float64 `json:"mem"`
+		}
+		if err := json.Unmarshal(line, &r); err != nil {
+			return err
+		}
+		if p := byMinute[r.T]; p != nil {
+			p.CPU, p.MemoryMB = r.CPU, r.Mem
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	err = s.chQuery(ctx, `SELECT toUnixTimestamp(toStartOfMinute(ts)) t, count() requests, countIf(status >= 500) errors,
+			quantile(0.95)(duration_ms) p95 FROM access_logs
+		WHERE service_id = {svc:String} AND ts > now() - INTERVAL {m:UInt32} MINUTE GROUP BY t`, params, func(line []byte) error {
+		var r struct {
+			T        int64   `json:"t"`
+			Requests int     `json:"requests"`
+			Errors   int     `json:"errors"`
+			P95      float64 `json:"p95"`
+		}
+		if err := json.Unmarshal(line, &r); err != nil {
+			return err
+		}
+		if p := byMinute[r.T]; p != nil {
+			p.Requests, p.Errors, p.P95MS = r.Requests, r.Errors, r.P95
+		}
+		return nil
+	})
+	return points, err
+}
+
+func (s *server) handleRequests(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.pathService(r)
+	var logs []RequestLog
+	if err == nil {
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		logs, err = s.requestLogs(r.Context(), svc.ID, r.URL.Query().Get("deployment"), min(max(limit, 1), 1000))
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, logs)
+}
+
+func (s *server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.pathService(r)
+	var points []MetricPoint
+	if err == nil {
+		minutes, _ := strconv.Atoi(r.URL.Query().Get("minutes"))
+		if minutes == 0 {
+			minutes = 60
+		}
+		points, err = s.metricSeries(r.Context(), svc.ID, min(max(minutes, 5), 24*60))
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, points)
+}
+
+// --- alerts
+
+// Alert metrics and how each is computed over a rule's window.
+var alertMetrics = map[string]struct {
+	unit  string
+	query string // returns one row {"v": value, "n": samples}
+}{
+	// Per minute: average each container's samples, then add up the containers.
+	"cpu": {"%", `SELECT avg(c) v, count() n FROM (SELECT t, sum(a) c FROM (
+			SELECT toStartOfMinute(ts) t, container, avg(cpu_pct) a FROM metrics
+			WHERE service_id = {svc:String} AND ts > now() - INTERVAL {m:UInt32} MINUTE GROUP BY t, container
+		) GROUP BY t)`},
+	"memory": {"% of limit", `SELECT avg(mem_bytes / mem_limit) * 100 v, count() n FROM metrics
+		WHERE service_id = {svc:String} AND ts > now() - INTERVAL {m:UInt32} MINUTE AND mem_limit > 0`},
+	"error_rate": {"% 5xx", `SELECT countIf(status >= 500) / count() * 100 v, count() n FROM access_logs
+		WHERE service_id = {svc:String} AND ts > now() - INTERVAL {m:UInt32} MINUTE`},
+	"latency_p95": {"ms", `SELECT quantile(0.95)(duration_ms) v, count() n FROM access_logs
+		WHERE service_id = {svc:String} AND ts > now() - INTERVAL {m:UInt32} MINUTE`},
+}
+
+type AlertRule struct {
+	ID            string    `json:"id"`
+	Metric        string    `json:"metric"`
+	Unit          string    `json:"unit"`
+	Threshold     float64   `json:"threshold"`
+	WindowMinutes int       `json:"window_minutes"`
+	WebhookURL    string    `json:"webhook_url,omitempty"`
+	State         string    `json:"state"` // ok, firing
+	LastValue     *float64  `json:"last_value,omitempty"`
+	ChangedAt     time.Time `json:"changed_at"`
+	serviceID     string
+	Events        []AlertEvt `json:"events,omitempty"`
+}
+
+type AlertEvt struct {
+	State string    `json:"state"`
+	Value *float64  `json:"value,omitempty"`
+	At    time.Time `json:"at"`
+}
+
+const alertCols = `id, service_id, metric, threshold, window_minutes, webhook_url, state, last_value, changed_at`
+
+func scanAlert(row pgx.CollectableRow) (AlertRule, error) {
+	var a AlertRule
+	err := row.Scan(&a.ID, &a.serviceID, &a.Metric, &a.Threshold, &a.WindowMinutes, &a.WebhookURL, &a.State, &a.LastValue, &a.ChangedAt)
+	a.Unit = alertMetrics[a.Metric].unit
+	return a, err
+}
+
+func (s *server) alertRules(ctx context.Context, serviceID string) ([]AlertRule, error) {
+	query, args := `SELECT `+alertCols+` FROM alert_rules ORDER BY created_at`, []any{}
+	if serviceID != "" {
+		query, args = `SELECT `+alertCols+` FROM alert_rules WHERE service_id = $1 ORDER BY created_at`, []any{serviceID}
+	}
+	rows, err := s.db.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, scanAlert)
+}
+
+func (s *server) alertEvents(ctx context.Context, ruleID string) ([]AlertEvt, error) {
+	rows, err := s.db.Query(ctx, `SELECT state, value, at FROM alert_events WHERE rule_id = $1 ORDER BY at DESC LIMIT 10`, ruleID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (AlertEvt, error) {
+		var e AlertEvt
+		return e, row.Scan(&e.State, &e.Value, &e.At)
+	})
+}
+
+// runAlerts evaluates every rule once a minute.
+func (s *server) runAlerts() {
+	for range time.Tick(time.Minute) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		rules, err := s.alertRules(ctx, "")
+		if err != nil {
+			slog.Error("loading alert rules", "err", err)
+		}
+		for _, rule := range rules {
+			if err := s.evaluateAlert(ctx, rule); err != nil {
+				slog.Warn("evaluating alert", "rule", rule.ID, "err", err)
+			}
+		}
+		cancel()
+	}
+}
+
+// evaluateAlert fires a rule when its metric is above the threshold over its window,
+// resolves it when it's back under, and records and announces each change. No data
+// (e.g. no requests) counts as under the threshold.
+func (s *server) evaluateAlert(ctx context.Context, rule AlertRule) error {
+	var value float64
+	var samples int
+	err := s.chQuery(ctx, alertMetrics[rule.Metric].query, map[string]string{"svc": rule.serviceID, "m": strconv.Itoa(rule.WindowMinutes)},
+		func(line []byte) error {
+			var r struct {
+				V *float64 `json:"v"`
+				N int      `json:"n"`
+			}
+			err := json.Unmarshal(line, &r)
+			if r.V != nil {
+				value = *r.V
+			}
+			samples = r.N
+			return err
+		})
+	if err != nil {
+		return err
+	}
+	state := "ok"
+	if samples > 0 && value > rule.Threshold {
+		state = "firing"
+	}
+	if _, err := s.db.Exec(ctx, `UPDATE alert_rules SET last_value = $2 WHERE id = $1`, rule.ID, value); err != nil {
+		return err
+	}
+	if state == rule.State {
+		return nil
+	}
+	if _, err := s.db.Exec(ctx, `UPDATE alert_rules SET state = $2, changed_at = now() WHERE id = $1`, rule.ID, state); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(ctx, `INSERT INTO alert_events (rule_id, state, value) VALUES ($1, $2, $3)`, rule.ID, state, value); err != nil {
+		return err
+	}
+	svc, err := s.serviceByID(ctx, rule.serviceID)
+	if err != nil {
+		return err
+	}
+	slog.Warn("alert "+state, "service", svc.Name, "metric", rule.Metric, "value", value, "threshold", rule.Threshold)
+	if rule.WebhookURL != "" {
+		s.notify(rule, svc, state, value)
+	}
+	return nil
+}
+
+// notify POSTs an alert change to the rule's webhook, best effort.
+func (s *server) notify(rule AlertRule, svc Service, state string, value float64) {
+	body, _ := json.Marshal(map[string]any{
+		"text": fmt.Sprintf("[neocloud] %s/%s/%s %s: %s is %.1f%s (threshold %.1f over %dm)",
+			svc.env.project.Name, svc.env.Name, svc.Name, state, rule.Metric, value, alertMetrics[rule.Metric].unit, rule.Threshold, rule.WindowMinutes),
+		"project": svc.env.project.Name, "environment": svc.env.Name, "service": svc.Name,
+		"metric": rule.Metric, "value": value, "threshold": rule.Threshold, "state": state, "rule": rule.ID,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rule.WebhookURL, bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		slog.Warn("alert webhook", "rule", rule.ID, "err", err)
+		return
+	}
+	resp.Body.Close()
+}
+
+func (s *server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.pathService(r)
+	var rules []AlertRule
+	if err == nil {
+		rules, err = s.alertRules(r.Context(), svc.ID)
+	}
+	for i := range rules {
+		if err == nil {
+			rules[i].Events, err = s.alertEvents(r.Context(), rules[i].ID)
+		}
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rules)
+}
+
+// handleAddAlert adds {"metric", "threshold", "window_minutes"?, "webhook_url"?}.
+func (s *server) handleAddAlert(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Metric        string  `json:"metric"`
+		Threshold     float64 `json:"threshold"`
+		WindowMinutes int     `json:"window_minutes"`
+		WebhookURL    string  `json:"webhook_url"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	svc, err := s.pathService(r)
+	if req.WindowMinutes == 0 {
+		req.WindowMinutes = 5
+	}
+	switch _, known := alertMetrics[req.Metric]; {
+	case err != nil:
+	case !known:
+		err = badRequestf("alert metrics: cpu (%%), memory (%% of limit), error_rate (%% 5xx), latency_p95 (ms)")
+	case req.Threshold < 0:
+		err = badRequestf("thresholds can't be negative")
+	case req.WindowMinutes < 1 || req.WindowMinutes > 60:
+		err = badRequestf("windows are 1 to 60 minutes")
+	case req.WebhookURL != "":
+		if u, perr := url.Parse(req.WebhookURL); perr != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			err = badRequestf("webhook URLs are http(s)://...")
+		}
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	id := "alr_" + newID()
+	if _, err := s.db.Exec(r.Context(), `INSERT INTO alert_rules (id, service_id, metric, threshold, window_minutes, webhook_url)
+		VALUES ($1, $2, $3, $4, $5, $6)`, id, svc.ID, req.Metric, req.Threshold, req.WindowMinutes, req.WebhookURL); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]string{"id": id})
+}
+
+func (s *server) handleRemoveAlert(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.pathService(r)
+	if err == nil {
+		tag, derr := s.db.Exec(r.Context(), `DELETE FROM alert_rules WHERE id = $1 AND service_id = $2`, r.PathValue("id"), svc.ID)
+		if err = derr; err == nil && tag.RowsAffected() == 0 {
+			err = notFoundf("%s has no alert %s", svc.Name, r.PathValue("id"))
+		}
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

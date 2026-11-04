@@ -44,13 +44,16 @@ The product's spine. Everything later hangs off it.
 - **Variable references**: `${{postgres.DATABASE_URL}}` and `${{shared.KEY}}`, resolved per environment. Unresolvable references fail the deploy and keep the old version serving.
 - **Healthcheck paths**: an app can require a 2xx/3xx from e.g. `/up` before it goes live.
 
-## Phase 2b: Day-2 operations (next)
+## Phase 2b: Day-2 operations ✓
 
-- **Custom domains** with HTTPS (local CA in dev, ACME in prod), plus networking settings.
-- **Metrics & alerts**: CPU, memory and network per service and deployment, threshold alerts.
-- **Network logs**: edge access logs per service and deployment (ClickHouse).
-- **Console**: a shell into a running service from the dashboard or `neo shell`.
-- Replicas for apps.
+- **Custom domains** on apps (`neo domain add`), routed by the edge alongside generated domains.
+- **HTTPS** for every domain: the edge issues certificates on demand from a local CA (`neo ca` to trust it). Production would use ACME; that comes with the production runtime (phase 5).
+- **Replicas**: `neo scale 3` runs N containers per deployment; the edge load-balances round-robin. Services with volumes stay at one replica.
+- **Network logs**: every request through the edge (host, path, status, duration, replica) is stored in ClickHouse for 7 days; `neo requests`, and on the dashboard.
+- **Metrics**: CPU, memory and network per container every 15s, plus requests, p95 latency and 5xx per minute; `neo metrics`, and sparkline tiles on the dashboard.
+- **Alerts**: threshold rules on cpu, memory, error_rate or latency_p95 over a window, checked every minute, with state history and an optional webhook (Slack-compatible `text`).
+- **Console**: `neo shell` (an interactive TTY, or one command, on any replica or a database), and a run-a-command console on the dashboard.
+- **Hardening** until auth lands: the API listens on 127.0.0.1 only, and refuses non-localhost Host headers (DNS rebinding) and cross-site writes (CSRF).
 
 ## Phase 3: Environment workflows and data safety
 

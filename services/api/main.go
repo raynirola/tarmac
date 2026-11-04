@@ -29,10 +29,14 @@ type server struct {
 	routes       jetstream.KeyValue // domain label → "host:port", watched by the edge router
 	dataDir      string             // build workspaces and deploy logs
 	appURLFormat string             // printf format taking a domain label
+	appsDomain   string             // generated domains are <label>.<appsDomain>
+	chURL        string             // ClickHouse HTTP endpoint, with credentials
+	caFile       string             // the edge router's local CA certificate
 	temporalAddr string
 	railpack     string   // path to the railpack binary
 	deployLocks  sync.Map // service ID → chan struct{}: one deploy per service at a time
 	inFlight     sync.Map // deployment ID → inFlightDeploy
+	consoleOut   sync.Map // token → consoleResult, shown once on the dashboard
 }
 
 func main() {
@@ -67,6 +71,9 @@ func main() {
 		routes:       routes,
 		dataDir:      env("DATA_DIR", "var"),
 		appURLFormat: env("APP_URL_FORMAT", "http://%s.localhost"),
+		appsDomain:   env("APPS_DOMAIN", "localhost"),
+		chURL:        env("CLICKHOUSE_URL", "http://neo:neo@localhost:8123/?database=neo"),
+		caFile:       filepath.Join(env("EDGE_CA_DIR", "var/edge-ca"), "ca.crt"),
 		temporalAddr: env("TEMPORAL_ADDRESS", "localhost:7233"),
 		railpack:     env("RAILPACK_BIN", ".tools/bin/railpack"),
 	}
@@ -82,6 +89,8 @@ func main() {
 		fatal("reconcile routes", err)
 	}
 	go s.runScheduler()
+	s.startTelemetry(ctx)
+	go s.runAlerts()
 
 	mux := http.NewServeMux()
 	const (
@@ -91,6 +100,7 @@ func main() {
 	)
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /v1/engines", s.handleEngines)
+	mux.HandleFunc("GET /v1/ca", s.handleCA)
 
 	mux.HandleFunc("GET /v1/projects", s.handleListProjects)
 	mux.HandleFunc("POST /v1/projects", s.handleCreateProject)
@@ -123,6 +133,14 @@ func main() {
 	mux.HandleFunc("GET "+svcPath+"/volumes", s.handleListVolumes)
 	mux.HandleFunc("POST "+svcPath+"/volumes", s.handleAddVolume)
 	mux.HandleFunc("DELETE "+svcPath+"/volumes", s.handleRemoveVolume)
+	mux.HandleFunc("GET "+svcPath+"/requests", s.handleRequests)
+	mux.HandleFunc("GET "+svcPath+"/metrics", s.handleMetrics)
+	mux.HandleFunc("GET "+svcPath+"/alerts", s.handleListAlerts)
+	mux.HandleFunc("POST "+svcPath+"/alerts", s.handleAddAlert)
+	mux.HandleFunc("DELETE "+svcPath+"/alerts/{id}", s.handleRemoveAlert)
+	mux.HandleFunc("POST "+svcPath+"/shell", s.handleShell)
+	mux.HandleFunc("POST "+svcPath+"/domains", s.handleAddDomain)
+	mux.HandleFunc("DELETE "+svcPath+"/domains/{hostname}", s.handleRemoveDomain)
 
 	mux.HandleFunc("GET /v1/deployments/{id}", s.handleGetDeployment)
 	mux.HandleFunc("GET /v1/deployments/{id}/logs", s.handleDeploymentLogs)
@@ -134,9 +152,10 @@ func main() {
 
 	s.dashboardRoutes(mux)
 
-	addr := env("API_ADDR", ":8080")
+	// Loopback only, and guarded: there's no auth yet (roadmap phase 4).
+	addr := env("API_ADDR", "127.0.0.1:8080")
 	slog.Info("api listening", "addr", addr)
-	if err := http.ListenAndServe(addr, mux); err != nil {
+	if err := http.ListenAndServe(addr, guard(mux)); err != nil {
 		fatal("serve", err)
 	}
 }
@@ -180,10 +199,14 @@ func (s *server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 // recoverInterrupted fails deploys, provisioning and job runs that were mid-flight when
 // the API last stopped, and removes the containers they had started.
 func (s *server) recoverInterrupted(ctx context.Context) error {
-	containers, err := s.failInterrupted(ctx)
+	deployments, err := s.failInterrupted(ctx)
 	if err != nil {
 		return err
 	}
+	for _, id := range deployments {
+		removeDeploymentContainers(ctx, id)
+	}
+	var containers []string
 	if err := s.failInterruptedRuns(ctx); err != nil {
 		return err
 	}
@@ -218,8 +241,8 @@ func (s *server) reconcileRoutes(ctx context.Context) error {
 			slog.Info("removed stale route", "domain", k)
 		}
 	}
-	for domain, target := range want {
-		if _, err := s.routes.Put(ctx, domain, []byte(target)); err != nil {
+	for host, value := range want {
+		if _, err := s.routes.Put(ctx, host, value); err != nil {
 			return err
 		}
 	}

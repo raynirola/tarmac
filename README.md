@@ -40,6 +40,11 @@ Workspace ─► Project ─► Environment ─► Service ─► Deployment
 - **Scheduled jobs**: `neo service create nightly --cron "0 3 * * *" --start "php artisan app:cleanup"`, then `neo deploy -s nightly`. Runs use the live image and config, never overlap, and keep their output (`neo runs`, `neo run` to run now). Schedules are UTC.
 - **Volumes**: `neo volume add /data` mounts a persistent directory from the next deploy. Services with volumes stop the old deployment before starting the new one, so there are never two writers (a short outage), and restart it if the new one fails.
 - **Healthcheck paths**: `neo config set healthcheck /up` makes an app return 2xx/3xx there before traffic switches.
+- **Custom domains and HTTPS**: `neo domain add shop.localhost` (any `*.localhost` name works in browsers with no DNS setup). Every domain is also served over HTTPS with certificates from a local CA, created on first start; `neo ca` saves it and shows how to trust it.
+- **Replicas**: `neo scale 3` runs three containers per deployment, health-checked one by one, with round-robin load balancing at the edge.
+- **Network logs and metrics** (in ClickHouse, kept 7 days): `neo requests` lists recent requests with status, duration and which replica served them; `neo metrics` shows CPU, memory, requests, p95 latency and 5xx per minute. The dashboard shows the same as sparkline tiles and tables.
+- **Alerts**: `neo alert add error_rate 5 --for 5 --webhook https://hooks.slack.com/...` fires when the 5xx rate is above 5% over five minutes, records the state change and POSTs it (Slack-compatible). Metrics: `cpu`, `memory`, `error_rate`, `latency_p95`.
+- **Console**: `neo shell` opens an interactive shell in the live container (`--replica n`, or `-- <command>` for one command, also into databases), and the dashboard has a run-a-command console.
 - **Workers**: same codebase, different start command, e.g. `php artisan queue:work`.
 - **Environment management**: create (`neo env create qa`), clone (`neo env clone production qa` copies services, variables and links, with fresh, empty databases), rename (`neo env rename qa test`, which moves the URLs live without restarting anything), change the default (`neo env default test`), and delete. A project always keeps at least one environment; deleting the default promotes the oldest remaining one.
 - **Pre-deploy commands** (e.g. migrations) run in a one-off container before traffic switches.
@@ -67,6 +72,11 @@ neo service create scheduler --cron "* * * * *" --start "php artisan schedule:ru
 neo deploy -s scheduler                         # Laravel's scheduler, every minute (UTC)
 neo run -s scheduler                            # run it now, follow the output
 
+neo domain add shop.localhost                   # → http(s)://shop.localhost
+neo scale 3                                     # three replicas behind the edge
+neo alert add latency_p95 500 --for 5           # p95 above 500 ms for 5 minutes
+neo shell -- php artisan about                  # or just `neo shell` for a terminal
+
 neo service create worker --worker --start "php artisan queue:work"
 neo db link postgres --to worker
 neo deploy -s worker                            # same code, runs as a worker
@@ -91,7 +101,7 @@ neo vars -e production                          # every variable web gets there,
 
 ## Not built yet
 
-See [docs/roadmap.md](docs/roadmap.md). Next up (phase 2b): custom domains with HTTPS, metrics and alerts, network logs, a console, and replicas. Later: preview environments, protection and approvals, database backups, restore and replicas (phase 3); auth, members and roles, audit log, GitHub integration, billing (phase 4); Firecracker and multi-host (phase 5).
+See [docs/roadmap.md](docs/roadmap.md). Next up (phase 3): preview environments, protection and approvals, database backups, restore and replicas, engine settings (cache eviction, queue dead letters, bucket lifecycle), and promoting a deployment between environments. Later: preview environments, protection and approvals, database backups, restore and replicas (phase 3); auth, members and roles, audit log, GitHub integration, billing (phase 4); Firecracker and multi-host (phase 5).
 
 ## Run it
 
@@ -147,6 +157,7 @@ Write one file in [services/api/engines](services/api/engines) that implements `
 
 - Railpack builds get the service's variables (as BuildKit secrets, like Railway), because frameworks like Laravel cache config at build time. A `secrets-hash` build argument stops one environment's cached config from being reused in another's build. The catch: such a cache can end up in the image.
 - Variable values, database credentials and configuration snapshots aren't encrypted at rest yet.
+- There's no authentication until phase 4, and the API can deploy code and open shells. So it listens on 127.0.0.1 only, answers only requests addressed to localhost (blocking DNS rebinding), and refuses cross-site writes (blocking CSRF from pages in your browser). The edge router (:80, :443) is the only part reachable from the network.
 - Rolling back restores a deployment's image and configuration, not the service's settings. The next deploy uses the current variables again.
 - Docker networks, containers and volumes are named by ID, so renaming an environment never touches what's running. After a rename, running apps keep their old `NEO_ENVIRONMENT` and `NEO_PUBLIC_URL` until their next deploy.
 
@@ -154,12 +165,12 @@ Write one file in [services/api/engines](services/api/engines) that implements `
 
 | Service | Port(s) | Notes |
 |---|---|---|
-| Dashboard / API | 8080 | |
-| Edge router | 80 | serves `*.localhost` |
+| Dashboard / API | 127.0.0.1:8080 | loopback only until auth exists |
+| Edge router | 80, 443 | serves `*.localhost` and custom domains; HTTPS via the local CA in `var/edge-ca` |
 | Postgres 18 | 5432 | platform database; `neo` / `neo`; `just psql` |
 | NATS (JetStream) | 4222, monitor 8222 | holds the routes bucket |
 | Temporal dev server | 7233, UI http://localhost:8233 | not used by deploys yet |
-| ClickHouse | 8123, 9000 | `neo` / `neo` |
+| ClickHouse | 8123, 9000 | `neo` / `neo`; network logs and metrics |
 | Valkey | 6379 | |
 | OCI registry | 5050 | 5000 is taken by macOS AirPlay |
 | SeaweedFS S3 | 8333, 9333 | no auth locally |

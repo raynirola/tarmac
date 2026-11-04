@@ -98,6 +98,9 @@ func (s *server) handleAddVolume(w http.ResponseWriter, r *http.Request) {
 	if err == nil && !runsCode(svc.Type) {
 		err = badRequestf("%s is a %s; its storage is managed by its engine", svc.Name, svc.Type)
 	}
+	if err == nil && svc.Replicas > 1 {
+		err = conflictf("%s runs %d replicas, and only one can write a volume; scale it to 1 first", svc.Name, svc.Replicas)
+	}
 	var mount string
 	if err == nil {
 		mount, err = checkMountPath(req.Path)

@@ -63,6 +63,16 @@ databases, caches, queues and storage
   neo db link <name> [--to service] [--prefix P]   give a service its variables, and redeploy
   neo db unlink <name> [--from service]
 
+operations
+  neo shell [--replica n] [-- command]    a shell (or one command) inside the service
+  neo scale <replicas>                    run N replicas behind the edge router, and redeploy
+  neo domain [add <host> | rm <host>]     custom domains, e.g. shop.localhost or www.example.com
+  neo ca                                  save the local HTTPS CA and show how to trust it
+  neo requests [-n 30] [--deployment id]  network logs: recent requests through the edge
+  neo metrics [--minutes 15]              CPU, memory, requests, p95 latency, 5xx per minute
+  neo alert add <cpu|memory|error_rate|latency_p95> <threshold> [--for 5] [--webhook url]
+  neo alerts / neo alert rm <id>
+
 deployments
   neo deployments                         the service's deployments
   neo logs [-f] [--deployment id | --run id]   runtime output
@@ -92,6 +102,8 @@ func main() {
 		"config": configCmd, "vars": varsCmd, "db": dbCmd, "volume": volumeCmd, "volumes": volumeCmd,
 		"add":  func(args []string) error { return dbCmd(append([]string{"create"}, args...)) },
 		"runs": runs, "run": runNow,
+		"shell": shell, "domain": domainCmd, "domains": domainCmd, "scale": scale,
+		"requests": requests, "metrics": metrics, "alert": alertCmd, "alerts": alertCmd, "ca": caCmd,
 		"deployments": deployments, "logs": logs, "redeploy": redeploy, "rollback": rollback, "cancel": cancelCmd,
 		"health": health,
 	}

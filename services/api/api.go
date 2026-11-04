@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -147,6 +146,9 @@ func (s *server) describe(ctx context.Context, svc Service, single bool) (Servic
 		svc.NextRun = nextRun(svc.Schedule, time.Now().UTC())
 	}
 	if svc.Volumes, err = s.listVolumes(ctx, svc.ID); err != nil {
+		return svc, err
+	}
+	if svc.Domains, err = s.customDomains(ctx, svc.ID); err != nil {
 		return svc, err
 	}
 	svc.Links, err = s.links(ctx, svc)
@@ -392,8 +394,8 @@ func (s *server) refreshDomains(ctx context.Context, e Environment) error {
 				return err
 			}
 		}
-		if live, err := s.liveDeployment(ctx, svc.ID); err == nil && live.HostPort > 0 {
-			if _, err := s.routes.Put(ctx, domain, []byte(fmt.Sprintf("127.0.0.1:%d", live.HostPort))); err != nil {
+		if live, err := s.liveDeployment(ctx, svc.ID); err == nil {
+			if _, err := s.routes.Put(ctx, domain, routeValue(svc, live)); err != nil {
 				return err
 			}
 		}
@@ -417,7 +419,8 @@ func (s *server) cloneEnvironment(ctx context.Context, src, dst Environment) err
 	clones := map[string]Service{} // source service ID → its clone
 	for _, svc := range svcs {
 		c := Service{Name: svc.Name, Type: svc.Type, Engine: svc.Engine, Version: svc.Version,
-			StartCommand: svc.StartCommand, PreDeploy: svc.PreDeploy, Schedule: svc.Schedule, HealthcheckPath: svc.HealthcheckPath}
+			StartCommand: svc.StartCommand, PreDeploy: svc.PreDeploy, Schedule: svc.Schedule, HealthcheckPath: svc.HealthcheckPath,
+			Replicas: svc.Replicas}
 		if svc.engineBacked() {
 			e, ok := engines.Get(svc.Engine)
 			if !ok {
@@ -598,6 +601,13 @@ func (s *server) handleUpdateService(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = checkSettings(svc.Type, req)
 	}
+	if err == nil && req.Replicas != nil && *req.Replicas > 1 {
+		if vols, verr := s.listVolumes(r.Context(), svc.ID); verr != nil {
+			err = verr
+		} else if len(vols) > 0 {
+			err = conflictf("%s has volumes, which only one replica can write; remove them to run replicas", svc.Name)
+		}
+	}
 	if err == nil {
 		err = s.updateServiceSettings(r.Context(), svc.ID, req)
 	}
@@ -629,6 +639,14 @@ func checkSettings(typ string, set serviceSettings) error {
 			if err := checkSchedule(*set.Schedule); err != nil {
 				return err
 			}
+		}
+	}
+	if n := set.Replicas; n != nil {
+		if typ != typeApp && typ != typeWorker {
+			return badRequestf("only apps and workers run replicas")
+		}
+		if *n < 1 || *n > 10 {
+			return badRequestf("replicas: 1 to 10")
 		}
 	}
 	if h := set.HealthcheckPath; h != nil && *h != "" {
@@ -699,12 +717,7 @@ func (s *server) teardownService(ctx context.Context, svc Service) error {
 	if out, err := dockerOutput(ctx, "volume", "ls", "-q", "--filter", "label=neo.service="+svc.ID); err == nil && out != "" {
 		docker(ctx, io.Discard, append([]string{"volume", "rm"}, strings.Fields(out)...)...)
 	}
-	if svc.Domain != "" {
-		if err := s.routes.Delete(ctx, svc.Domain); err != nil {
-			return err
-		}
-	}
-	return nil
+	return s.deleteRoutes(ctx, svc)
 }
 
 func (s *server) teardownEnvironment(ctx context.Context, e Environment) error {

@@ -69,6 +69,7 @@ type Service struct {
 	StartCommand    string              `json:"start_command,omitempty"`
 	PreDeploy       string              `json:"pre_deploy,omitempty"`
 	Schedule        string              `json:"schedule,omitempty"`
+	Replicas        int                 `json:"replicas,omitempty"`
 	HealthcheckPath string              `json:"healthcheck_path,omitempty"`
 	Status          string              `json:"status"`
 	Error           string              `json:"error,omitempty"`
@@ -89,6 +90,7 @@ type Service struct {
 	LinkedBy    []string    `json:"linked_by,omitempty"`
 	ConnURL     string      `json:"connection_url,omitempty"` // engine-backed, from this machine; single reads only
 	Volumes     []Volume    `json:"volumes,omitempty"`
+	Domains     []string    `json:"domains,omitempty"`  // custom hostnames
 	NextRun     *time.Time  `json:"next_run,omitempty"` // scheduled jobs
 
 	env Environment
@@ -123,8 +125,9 @@ type Deployment struct {
 	ConfigVars  []string     `json:"config_variables"` // names only; values stay server-side
 	StartCmd    string       `json:"start_command,omitempty"`
 	PreDeploy   string       `json:"pre_deploy,omitempty"`
-	Container   string       `json:"-"`
+	Container   string       `json:"-"` // first replica's
 	HostPort    int          `json:"-"`
+	Instances   []Instance   `json:"-"`
 	Error       string       `json:"error,omitempty"`
 	CreatedAt   time.Time    `json:"created_at"`
 	UpdatedAt   time.Time    `json:"updated_at"`
@@ -133,6 +136,12 @@ type Deployment struct {
 	Service     string       `json:"service"`
 	ServiceType string       `json:"service_type"`
 	URL         string       `json:"url,omitempty"`
+}
+
+// Instance is one replica of a deployment.
+type Instance struct {
+	Container string `json:"container"`
+	HostPort  int    `json:"host_port,omitempty"` // apps only
 }
 
 // EnvVar is one variable a service gets, and where it came from.

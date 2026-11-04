@@ -36,6 +36,8 @@ type service struct {
 		Target, Engine, Prefix string
 	} `json:"links"`
 	LinkedBy []string `json:"linked_by"`
+	Domains  []string `json:"domains"`
+	Replicas int      `json:"replicas"`
 	ConnURL  string   `json:"connection_url"`
 }
 
