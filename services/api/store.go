@@ -44,8 +44,8 @@ func (s *server) createProject(ctx context.Context, name, envName string) (Proje
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO environments (id, project_id, slug, is_default) VALUES ($1, $2, $3, true)`,
-			"env_"+newID(), p.ID, envName)
+		_, err = tx.Exec(ctx, `INSERT INTO environments (id, project_id, slug, is_default, cluster) VALUES ($1, $2, $3, true, $4)`,
+			"env_"+newID(), p.ID, envName, fleet.defaultCluster)
 		return err
 	})
 	if err != nil {
@@ -91,8 +91,9 @@ func (s *server) deleteProjectRow(ctx context.Context, id string) error {
 }
 
 func (s *server) createEnvironment(ctx context.Context, p Project, name string) (Environment, error) {
-	tag, err := s.db.Exec(ctx, `INSERT INTO environments (id, project_id, slug) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-		"env_"+newID(), p.ID, name)
+	// New environments go to the default cluster (nodes.go).
+	tag, err := s.db.Exec(ctx, `INSERT INTO environments (id, project_id, slug, cluster) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+		"env_"+newID(), p.ID, name, fleet.defaultCluster)
 	if err == nil && tag.RowsAffected() == 0 {
 		err = errExists
 	}
@@ -102,7 +103,7 @@ func (s *server) createEnvironment(ctx context.Context, p Project, name string) 
 	return s.getEnvironment(ctx, p, name)
 }
 
-const envCols = `id, slug, is_default, protected, expires_at, created_at`
+const envCols = `id, slug, is_default, protected, expires_at, created_at, cluster`
 
 // The default environment first, then oldest first.
 const envOrder = `ORDER BY is_default DESC, created_at`
@@ -110,7 +111,7 @@ const envOrder = `ORDER BY is_default DESC, created_at`
 func (s *server) getEnvironment(ctx context.Context, p Project, name string) (Environment, error) {
 	e := Environment{project: p}
 	err := s.db.QueryRow(ctx, `SELECT `+envCols+` FROM environments WHERE project_id = $1 AND slug = $2`,
-		p.ID, name).Scan(&e.ID, &e.Name, &e.IsDefault, &e.Protected, &e.ExpiresAt, &e.CreatedAt)
+		p.ID, name).Scan(&e.ID, &e.Name, &e.IsDefault, &e.Protected, &e.ExpiresAt, &e.CreatedAt, &e.Cluster)
 	return e, notFound(err)
 }
 
@@ -121,7 +122,7 @@ func (s *server) listEnvironments(ctx context.Context, p Project) ([]Environment
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Environment, error) {
 		e := Environment{project: p}
-		return e, row.Scan(&e.ID, &e.Name, &e.IsDefault, &e.Protected, &e.ExpiresAt, &e.CreatedAt)
+		return e, row.Scan(&e.ID, &e.Name, &e.IsDefault, &e.Protected, &e.ExpiresAt, &e.CreatedAt, &e.Cluster)
 	})
 }
 
@@ -153,7 +154,7 @@ func (s *server) deleteEnvironmentRow(ctx context.Context, id string) error {
 
 const serviceCols = `s.id, s.slug, s.type, s.engine, s.version, s.domain, s.start_command, s.pre_deploy,
 	s.schedule, s.healthcheck_path, s.replicas, s.backup_schedule, s.backup_retention, s.settings, s.read_replicas, s.status, s.credentials, s.container, s.host_port, s.error, s.created_at,
-	s.pitr, s.pitr_since, s.pitr_base_backup_at`
+	s.pitr, s.pitr_since, s.pitr_base_backup_at, COALESCE(s.node_id, '')`
 
 // vault decrypts credentials as services are read (scanService is used everywhere,
 // without the server at hand). It's set once at start-up.
@@ -165,7 +166,7 @@ func scanService(row pgx.Row, extra ...any) (Service, error) {
 	var creds []byte
 	err := row.Scan(append([]any{&svc.ID, &svc.Name, &svc.Type, &svc.Engine, &svc.Version, &domain, &svc.StartCommand,
 		&svc.PreDeploy, &svc.Schedule, &svc.HealthcheckPath, &svc.Replicas, &svc.BackupSchedule, &svc.BackupRetention, &svc.SettingOverrides, &svc.ReadReplicas, &svc.Status, &creds, &svc.Container, &svc.HostPort, &svc.Error, &svc.CreatedAt,
-		&svc.PITR, &svc.PITRSince, &svc.PITRBaseBackupAt}, extra...)...)
+		&svc.PITR, &svc.PITRSince, &svc.PITRBaseBackupAt, &svc.NodeID}, extra...)...)
 	if err != nil {
 		return svc, notFound(err)
 	}
@@ -271,10 +272,10 @@ func (s *server) serviceByID(ctx context.Context, id string) (Service, error) {
 	var e Environment
 	var p Project
 	svc, err := scanService(s.db.QueryRow(ctx,
-		`SELECT `+serviceCols+`, e.id, e.slug, e.is_default, e.protected, e.expires_at, e.created_at, p.id, p.slug, p.created_at, p.workspace_id
+		`SELECT `+serviceCols+`, e.id, e.slug, e.is_default, e.protected, e.expires_at, e.created_at, e.cluster, p.id, p.slug, p.created_at, p.workspace_id
 		 FROM services s JOIN environments e ON e.id = s.environment_id JOIN projects p ON p.id = e.project_id
 		 WHERE s.id = $1`, id),
-		&e.ID, &e.Name, &e.IsDefault, &e.Protected, &e.ExpiresAt, &e.CreatedAt, &p.ID, &p.Name, &p.CreatedAt, &p.WorkspaceID)
+		&e.ID, &e.Name, &e.IsDefault, &e.Protected, &e.ExpiresAt, &e.CreatedAt, &e.Cluster, &p.ID, &p.Name, &p.CreatedAt, &p.WorkspaceID)
 	e.project = p
 	svc.env = e
 	if err == nil {

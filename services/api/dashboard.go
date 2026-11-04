@@ -15,9 +15,9 @@ import (
 	"neocloud/api/engines"
 )
 
-// The dashboard has no auth yet (roadmap phase 4); it's for local use.
 func (s *server) dashboardRoutes(mux *router) {
 	s.dashboardAuthRoutes(mux)
+	s.manageRoutes(mux)
 	mux.HandleFunc("GET /{$}", s.pageHome)
 	mux.HandleFunc("GET /p/{project}", s.pageProject)
 	mux.HandleFunc("GET /p/{project}/{env}", s.pageEnvironment)
@@ -80,7 +80,11 @@ func (s *server) pageProject(w http.ResponseWriter, r *http.Request) {
 		pageErr(w, err)
 		return
 	}
-	http.Redirect(w, r, "/p/"+p.Name+"/"+p.Environments[0].Name, http.StatusSeeOther)
+	to := "/p/" + p.Name + "/" + p.Environments[0].Name
+	if r.URL.RawQuery != "" { // a form's message
+		to += "?" + r.URL.RawQuery
+	}
+	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
 func (s *server) pageEnvironment(w http.ResponseWriter, r *http.Request) {
@@ -118,9 +122,17 @@ func (s *server) pageEnvironment(w http.ResponseWriter, r *http.Request) {
 		pageErr(w, err)
 		return
 	}
+	var apps []string // for linking a new database
+	for _, svc := range svcs {
+		if runsCode(svc.Type) {
+			apps = append(apps, svc.Name)
+		}
+	}
+	show := need(r.Context(), roleDeveloper) == nil // values are secrets
 	s.render(w, r, envPage, map[string]any{
 		"Title": p.Name + " · " + e.Name, "Refresh": refresh, "Project": p, "Env": e, "Services": svcs,
-		"Shared": sortedKeys(shared), "EnvVars": sortedKeys(envVars), "Approvals": approvals,
+		"Shared": visibleVars(shared, show), "EnvVars": visibleVars(envVars, show), "Approvals": approvals,
+		"Engines": engineChoices(), "Apps": apps,
 	})
 }
 
@@ -134,6 +146,12 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := map[string]any{"Title": svc.Name + " · " + svc.Project + " · " + svc.Environment, "Svc": svc}
+	if all, err := s.listServices(r.Context(), svc.env); err == nil {
+		data["LinkChoices"] = linkChoices(svc, all)
+	}
+	if p, err := s.getProject(r.Context(), svc.Project); err == nil {
+		data["Environments"] = p.Environments
+	}
 	logsFrom := svc.Container
 	if svc.engineBacked() {
 		data["Refresh"] = svc.Status == svcProvisioning
@@ -178,7 +196,18 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 			pageErr(w, err)
 			return
 		}
-		data["Deployments"], data["Env"] = deps, env
+		own, err := s.variables(r.Context(), scopeService, svc.ID)
+		if err != nil {
+			pageErr(w, err)
+			return
+		}
+		show := need(r.Context(), roleDeveloper) == nil
+		if !show {
+			for i := range env {
+				env[i].Value, env[i].Raw = "", ""
+			}
+		}
+		data["Deployments"], data["Env"], data["OwnVars"] = deps, env, visibleVars(own, show)
 		data["Refresh"] = svc.Latest != nil && inProgress(svc.Latest.Status)
 		if svc.Type == typeCron {
 			runs, err := s.listRuns(r.Context(), svc.ID, 20)
@@ -224,7 +253,6 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	data["Flash"] = r.URL.Query().Get("flash")
 	// Log search over ClickHouse: ?logs=1&q=...&since=6h&stream=stderr
 	if r.URL.Query().Get("logs") != "" {
 		q, err := parseLogQuery(r)
@@ -272,7 +300,7 @@ func (s *server) pageDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 	s.render(w, r, deploymentPage, map[string]any{
 		"Title": d.Service + " · " + d.ID, "Refresh": inProgress(d.Status), "D": d, "PromoteTo": others, "CanApprove": need(r.Context(), roleAdmin) == nil,
-		"Log": string(log), "Runtime": runtime, "Flash": r.URL.Query().Get("flash"),
+		"Log": string(log), "Runtime": runtime,
 	})
 }
 
@@ -599,7 +627,10 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, t *template.Temp
 	if p, ok := principalFrom(r.Context()); ok {
 		workspaces, _ := s.workspacesFor(r.Context(), p.User.ID)
 		data["Me"] = map[string]any{"User": p.User, "Workspace": p.Workspace, "Role": p.Role.String(), "Workspaces": workspaces}
+		data["CanEdit"], data["CanAdmin"] = p.Role >= roleDeveloper, p.Role >= roleAdmin
 	}
+	// Messages from the form that led here.
+	data["Flash"], data["FormErr"] = r.URL.Query().Get("flash"), r.URL.Query().Get("error")
 	render(w, t, data)
 }
 
@@ -656,7 +687,14 @@ func ago(t time.Time) string {
 
 func page(content string) *template.Template {
 	funcs := template.FuncMap{"list": func(v ...string) []string { return v }, "ago": ago, "inProgress": inProgress, "duration": duration, "num": num, "bytes": humanBytes,
-		"utc": func(t time.Time) string { return t.UTC().Format("Jan 2 15:04 UTC") }}
+		"utc": func(t time.Time) string { return t.UTC().Format("Jan 2 15:04 UTC") }, "join": strings.Join,
+		"dict": func(kv ...any) map[string]any { // arguments for a sub-template
+			m := map[string]any{}
+			for i := 0; i+1 < len(kv); i += 2 {
+				m[kv[i].(string)] = kv[i+1]
+			}
+			return m
+		}}
 	// Separate parses, so a page's "crumbs" can replace the layout's default.
 	layout := template.Must(template.New("").Funcs(funcs).Parse(layoutHTML))
 	return template.Must(layout.Parse(content))
@@ -743,6 +781,28 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
     border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--fg); }
   .auth label { font-size: .88rem; color: var(--muted); } .auth button { width: 100%; padding: .55rem; }
   .flash { background: var(--busy-bg); color: var(--busy); padding: .5rem .9rem; border-radius: 8px; margin-bottom: 1rem; }
+  .flash.bad { background: var(--bad-bg); color: var(--bad); }
+  [hidden] { display: none !important; }
+  input:not([type=checkbox]):not([type=radio]):not([type=file]), select, textarea { font: inherit; font-size: .9rem; padding: .4rem .6rem;
+    border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--fg); min-width: 0; }
+  input[type=file] { font: inherit; font-size: .88rem; max-width: 100%; }
+  textarea { width: 100%; min-height: 5.5rem; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
+  .form { padding: .9rem; display: flex; flex-wrap: wrap; gap: .7rem; align-items: flex-end; margin: 0; }
+  .card > .form + .form, .card > table + .form, .card > p + .form { border-top: 1px solid var(--line); }
+  .form label { display: flex; flex-direction: column; gap: .25rem; font-size: .8rem; color: var(--muted); }
+  .form label.check { flex-direction: row; align-items: center; gap: .4rem; font-size: .88rem; padding-bottom: .45rem; }
+  .form .grow { flex: 1 1 14rem; } .form .full { flex-basis: 100%; }
+  .form .hint { flex-basis: 100%; margin: 0; font-size: .85rem; color: var(--muted); }
+  .card > p.pad { margin: 0; padding: .8rem .9rem; }
+  details.panel { background: var(--card); border: 1px solid var(--line); border-radius: 10px; margin: .6rem 0 1rem; }
+  details.panel > summary { cursor: pointer; padding: .55rem .9rem; font-weight: 500; font-size: .92rem; }
+  details.panel[open] > summary { border-bottom: 1px solid var(--line); }
+  details.reveal { display: inline; } details.reveal > summary { cursor: pointer; color: var(--muted); display: inline; list-style: none; }
+  details.reveal > summary::-webkit-details-marker { display: none; } details.reveal[open] > summary { display: none; }
+  button.danger { color: var(--bad); border-color: var(--bad); }
+  button:disabled { opacity: .55; cursor: progress; }
+  td.end { text-align: right; width: 1%; }
+  h3 { font-size: .9rem; margin: 1.2rem 0 .5rem; color: var(--muted); font-weight: 500; }
 </style>
 </head>
 <body>
@@ -754,11 +814,21 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
   <a href="/workspace">{{.Role}}</a> · <span class="muted">{{.User.Email}}</span>
   <form method="post" action="/logout"><button class="link">Sign out</button></form>
 </span>{{end}}</div></header>
-<main>{{template "content" .}}</main>
+<main>{{with .FormErr}}<div class="flash bad" role="alert">{{.}}</div>{{end}}{{with .Flash}}<div class="flash" role="status">{{.}}</div>{{end}}
+{{template "content" .}}</main>
 <script>for (const el of document.querySelectorAll("pre.log")) el.scrollTop = el.scrollHeight;</script>
+<script src="/assets/dashboard.js" defer></script>
 </body>
 </html>{{end}}
-{{define "crumbs"}}{{end}}`
+{{define "crumbs"}}{{end}}
+{{define "vars"}}<div class="card">{{if .Vars}}<table>{{range .Vars}}<tr><td><code>{{.Key}}</code></td>
+  <td class="wrap">{{if .Value}}<details class="reveal"><summary>•••••• show</summary><code>{{.Value}}</code></details>{{else if $.Edit}}<span class="muted">(empty)</span>{{end}}</td>
+  {{if $.Edit}}<td class="end"><form method="post" action="{{$.Action}}" style="margin:0" onsubmit="return confirm('Remove ' + {{.Key}} + '? Live services that use it redeploy.')">
+    <input type="hidden" name="unset" value="{{.Key}}"><input type="hidden" name="back" value="{{$.Back}}"><button class="link">Remove</button></form></td>{{end}}</tr>{{end}}</table>
+{{else}}<p class="pad muted">No {{.What}} variables yet.</p>{{end}}
+{{if .Edit}}<form class="form" method="post" action="{{.Action}}"><input type="hidden" name="back" value="{{.Back}}">
+  <label class="full"><span>Add or change: one <code>KEY=value</code> per line, or paste a .env file</span><textarea name="set" required spellcheck="false" placeholder="APP_ENV=production&#10;LOG_LEVEL=info"></textarea></label>
+  <button class="primary">Save {{.What}} variables</button><p class="hint" style="flex-basis:auto">Live services that use them redeploy with the new values.</p></form>{{end}}</div>{{end}}`
 
 const homeHTML = `{{define "content"}}
 <h1>Projects <span class="badge {{if .Healthy}}live{{else}}failed{{end}}">{{if .Healthy}}platform healthy{{else}}platform degraded{{end}}</span></h1>
@@ -773,21 +843,37 @@ const homeHTML = `{{define "content"}}
 </table></div>
 {{else}}
 <div class="card empty">
-  <p><strong>No projects yet.</strong> From any app folder, run:</p>
-  <pre>neo deploy</pre>
-  <p class="muted">That creates a project, a production environment and a service named after the folder.</p>
+  <p><strong>No projects yet.</strong> Create one below, then add an app and deploy it from a folder, a Git repository or GitHub.</p>
+  <p class="muted">Or, from any app folder: <code>neo deploy</code></p>
 </div>
 {{end}}
+{{if .CanEdit}}<details class="panel" id="new-project"{{if not .Rows}} open{{end}}><summary>New project</summary>
+<form class="form" method="post" action="/projects">
+  <label class="grow">Name<input name="name" required autocomplete="off" placeholder="shop" pattern="[a-z0-9]([a-z0-9\-]{0,38}[a-z0-9])?" title="lowercase letters, digits and dashes"></label>
+  <label>First environment<input name="environment" placeholder="production" pattern="[a-z0-9]([a-z0-9\-]{0,38}[a-z0-9])?" title="lowercase letters, digits and dashes"></label>
+  <button class="primary">Create project</button>
+  <p class="hint">A project holds environments (production, staging...), each with its own services, variables and private network.</p>
+</form></details>{{end}}
 {{if not .Healthy}}<h2>Platform checks</h2><div class="card"><table>{{range $k, $v := .Checks}}<tr><td>{{$k}}</td><td class="wrap">{{$v}}</td></tr>{{end}}</table></div>{{end}}
 {{end}}`
 
 const envHTML = `{{define "crumbs"}}<a href="/">projects</a> / {{.Project.Name}}{{end}}
-{{define "content"}}
+{{define "content"}}{{$base := printf "/p/%s/%s" .Project.Name .Env.Name}}
 <h1>{{.Project.Name}}</h1>
-<nav class="tabs">{{range .Project.Environments}}<a href="/p/{{$.Project.Name}}/{{.Name}}" class="{{if eq .Name $.Env.Name}}on{{end}}">{{.Name}}{{if .IsDefault}} ★{{end}}{{if .Protected}} 🔒{{end}}{{if .ExpiresAt}} ⏳{{end}}</a>{{end}}</nav>
+<nav class="tabs">{{range .Project.Environments}}<a href="/p/{{$.Project.Name}}/{{.Name}}" class="{{if eq .Name $.Env.Name}}on{{end}}">{{.Name}}{{if .IsDefault}} ★{{end}}{{if .Protected}} 🔒{{end}}{{if .ExpiresAt}} ⏳{{end}}</a>{{end}}
+{{if .CanEdit}}<a href="#new-environment" onclick="document.getElementById('new-environment').open = true">+ New environment</a>{{end}}</nav>
+{{if .CanEdit}}<details class="panel" id="new-environment"><summary>New environment</summary>
+<form class="form" method="post" action="/p/{{.Project.Name}}/environments"><input type="hidden" name="back" value="{{$base}}">
+  <label class="grow">Name<input name="name" required autocomplete="off" placeholder="staging" pattern="[a-z0-9]([a-z0-9\-]{0,38}[a-z0-9])?" title="lowercase letters, digits and dashes"></label>
+  <label>Start from<select name="from"><option value="">nothing (empty)</option>{{range .Project.Environments}}<option value="{{.Name}}">a copy of {{.Name}}</option>{{end}}</select></label>
+  <label>Delete it after<select name="ttl"><option value="">never</option><option value="24h">1 day</option><option value="48h">2 days</option><option value="7d">7 days</option></select></label>
+  <label class="check"><input type="checkbox" name="default" value="1"> make it the default</label>
+  <button class="primary">Create environment</button>
+  <p class="hint">A copy gets the services, variables, volumes and links, with fresh, empty databases; deploy its apps to start them. One with a lifetime is a preview: it's deleted with everything in it, databases included.</p>
+</form></details>{{end}}
 <p class="muted">{{if .Env.IsDefault}}Default environment: its apps get the short URLs. {{end}}Services reach each other by name on this environment's private network.</p>
-{{if .Env.Protected}}<p class="flash">🔒 Protected: deployments here wait for approval, and nothing can be deleted. <code>neo env unprotect {{.Env.Name}} -p {{.Project.Name}}</code></p>{{end}}
-{{with .Env.ExpiresAt}}<p class="flash">⏳ Preview environment: deleted with everything in it {{utc .}} (<code>neo env ttl {{$.Env.Name}} 48h</code> to extend).</p>{{end}}
+{{if .Env.Protected}}<p class="flash">🔒 Protected: deployments here wait for an admin's approval, and nothing can be deleted.</p>{{end}}
+{{with .Env.ExpiresAt}}<p class="flash">⏳ Preview environment: deleted with everything in it {{utc .}}. Change that under Environment settings.</p>{{end}}
 {{if .Approvals}}<h2>Awaiting approval</h2><div class="card"><table>
 <tr><th>Deployment</th><th>Environment</th><th>Service</th><th>Trigger</th><th>Requested</th></tr>
 {{range .Approvals}}<tr><td><a href="/deployments/{{.ID}}"><code>{{.ID}}</code></a></td><td>{{.Environment}}</td><td>{{.Service}}</td><td class="muted">{{.Trigger}}</td><td class="muted">{{ago .CreatedAt}}</td></tr>{{end}}
@@ -804,24 +890,52 @@ const envHTML = `{{define "crumbs"}}<a href="/">projects</a> / {{.Project.Name}}
   <td class="muted">{{with .Latest}}{{ago .CreatedAt}}{{end}}</td>
 </tr>{{end}}
 </table></div>
-{{else}}<div class="card empty"><p class="muted">No services in {{.Env.Name}} yet.</p><pre>neo deploy -p {{.Project.Name}} -e {{.Env.Name}}</pre></div>{{end}}
-<h2>Variables</h2>
-<div class="card"><dl>
-  <dt>Shared (project)</dt><dd>{{range .Shared}}<code>{{.}}</code> {{else}}<span class="muted">none</span>{{end}}</dd>
-  <dt>{{.Env.Name}}</dt><dd>{{range .EnvVars}}<code>{{.}}</code> {{else}}<span class="muted">none</span>{{end}}</dd>
-</dl></div>
-<p class="muted">Set them with <code>neo vars set --shared KEY=value</code> or <code>neo vars set --env-wide KEY=value</code>.</p>
-<h2>Manage environments</h2>
-<pre>neo env clone {{.Env.Name}} &lt;new-name&gt; -p {{.Project.Name}}    # copy services, variables, links
-neo env create &lt;name&gt; -p {{.Project.Name}}                  # empty
-neo env rename {{.Env.Name}} &lt;new-name&gt; -p {{.Project.Name}}
-neo env default {{.Env.Name}} -p {{.Project.Name}}
-neo env delete {{.Env.Name}} -p {{.Project.Name}}</pre>
+{{else}}<div class="card empty"><p class="muted">No services in {{.Env.Name}} yet.{{if .CanEdit}} Add an app or a database below.{{end}}</p></div>{{end}}
+{{if .CanEdit}}<details class="panel" id="new-service"{{if not .Services}} open{{end}}><summary>New service</summary>
+<form class="form" method="post" action="{{$base}}/services">
+  <label>Kind<select name="kind" id="svc-kind">
+    <optgroup label="Your code"><option value="app">App: serves HTTP and gets a URL</option><option value="worker">Worker: runs in the background</option><option value="cron">Scheduled job (cron)</option></optgroup>
+    <optgroup label="Managed">{{range .Engines}}<option value="{{.Type}}" data-versions="{{join .Versions ","}}">{{.Name}} ({{.Category}})</option>{{end}}</optgroup>
+  </select></label>
+  <label class="grow">Name<input name="name" autocomplete="off" placeholder="web" pattern="[a-z0-9]([a-z0-9\-]{0,38}[a-z0-9])?" title="lowercase letters, digits and dashes"></label>
+  <label data-for="cron">Schedule (UTC)<input name="schedule" placeholder="0 3 * * *"></label>
+  <label class="grow" data-for="code">Start command (optional)<input name="start_command" placeholder="detected from the code, e.g. npm start"></label>
+  <label data-for="app">Healthcheck path (optional)<input name="healthcheck_path" placeholder="/up"></label>
+  <label data-for="engine" hidden>Version<select name="version"><option value="">latest</option></select></label>
+  <label data-for="engine" hidden>Give its variables to<select name="link"><option value="">no service yet</option>{{range .Apps}}<option>{{.}}</option>{{end}}</select></label>
+  <label data-for="engine" hidden>Variable prefix (optional)<input name="prefix" placeholder="e.g. CACHE"></label>
+  <button class="primary">Create service</button>
+  <p class="hint">Apps, workers and jobs are deployed next, from a folder, an archive, a Git repository or GitHub. Managed services are ready in seconds; their name defaults to the engine's.</p>
+</form></details>{{end}}
+<h2 id="variables">Variables</h2>
+<p class="muted">Every service in {{.Env.Name}} gets the project's shared variables, then {{.Env.Name}}'s, then its own; later ones win. Values can reference others, like <code>${{"{{"}}postgres.DATABASE_URL}}</code> or <code>${{"{{"}}shared.KEY}}</code>.</p>
+<h3>Shared by every environment of {{.Project.Name}}</h3>
+{{template "vars" (dict "Vars" .Shared "Edit" .CanEdit "Action" (printf "/p/%s/variables" .Project.Name) "Back" $base "What" "shared")}}
+<h3>{{.Env.Name}} only</h3>
+{{template "vars" (dict "Vars" .EnvVars "Edit" .CanEdit "Action" (print $base "/variables") "Back" $base "What" (print .Env.Name))}}
+{{if .CanEdit}}<h2 id="settings">Environment settings</h2>
+<div class="card">
+<form class="form" method="post" action="{{$base}}/settings">
+  <label class="grow">Name<input name="name" value="{{.Env.Name}}" required pattern="[a-z0-9]([a-z0-9\-]{0,38}[a-z0-9])?" title="lowercase letters, digits and dashes"></label><button>Rename</button>
+  <p class="hint">Its apps' URLs follow, without restarting anything.</p></form>
+{{if not .Env.IsDefault}}<form class="form" method="post" action="{{$base}}/settings"><input type="hidden" name="default" value="1">
+  <button>Make {{.Env.Name}} the default</button><p class="hint" style="flex-basis:auto">Its apps get the short URLs, and the CLI uses it when <code>-e</code> is left out.</p></form>
+<form class="form" method="post" action="{{$base}}/settings">
+  <label>Lifetime<select name="ttl"><option value="">permanent</option><option value="24h">delete in 1 day</option><option value="48h">delete in 2 days</option><option value="7d">delete in 7 days</option></select></label>
+  <button>Set lifetime</button><p class="hint" style="flex-basis:auto">{{with .Env.ExpiresAt}}Currently deleted {{utc .}}.{{else}}Currently permanent.{{end}}</p></form>{{end}}
+{{if .CanAdmin}}<form class="form" method="post" action="{{$base}}/settings">
+  {{if .Env.Protected}}<input type="hidden" name="protected" value="0"><button>Unprotect</button>{{else}}<input type="hidden" name="protected" value="1"><button>Protect {{.Env.Name}}</button>{{end}}
+  <p class="hint" style="flex-basis:auto">Protected environments make every deployment wait for an admin's approval, and refuse deletes and restores.</p></form>
+{{if gt (len .Project.Environments) 1}}<form class="form" method="post" action="{{$base}}/delete" onsubmit="return confirm('Delete ' + {{.Env.Name}} + '? Every service in it stops, and its databases and volumes are deleted.')">
+  <button class="danger">Delete {{.Env.Name}}</button><p class="hint" style="flex-basis:auto">Stops its services and deletes its databases and volumes.{{if .Env.IsDefault}} The oldest other environment becomes the default.{{end}}</p></form>{{end}}
+<form class="form" method="post" action="/p/{{.Project.Name}}/delete"><input type="hidden" name="back" value="{{$base}}">
+  <label class="grow">Type <strong>{{.Project.Name}}</strong> to delete the whole project<input name="confirm" required autocomplete="off"></label>
+  <button class="danger">Delete project</button></form>{{end}}
+</div>{{end}}
 {{end}}`
 
 const serviceHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{{.Svc.Project}}/{{.Svc.Environment}}">{{.Svc.Project}}</a> / {{.Svc.Environment}}{{end}}
-{{define "content"}}
-{{if .Flash}}<div class="flash">{{.Flash}}</div>{{end}}
+{{define "content"}}{{$svc := printf "/p/%s/%s/%s" .Svc.Project .Svc.Environment .Svc.Name}}
 <h1>{{.Svc.Name}} <span class="type">{{.Svc.Type}}{{if .Svc.Engine}} · {{.Svc.Engine}} {{.Svc.Version}}{{end}}</span> <span class="badge {{.Svc.Status}}">{{.Svc.Status}}</span></h1>
 {{if .Svc.Error}}<p class="err">{{.Svc.Error}}</p>{{end}}
 {{if not .Svc.Engine}}<div class="actions">
@@ -834,8 +948,9 @@ const serviceHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{
   {{if .Svc.Domains}}<dt>Custom domains</dt><dd>{{range $i, $d := .Svc.Domains}}{{if $i}}, {{end}}{{if $.Svc.Live}}<a href="https://{{$d}}" target="_blank">{{$d}}</a>{{else}}{{$d}}{{end}}{{end}}</dd>{{end}}
   {{if .Svc.URL}}<dt>HTTPS</dt><dd class="muted">every domain is also served over HTTPS; trust the local CA with <code>neo ca</code></dd>{{end}}
   <dt>Private address</dt><dd><code>{{.Svc.PrivateHost}}</code> within {{.Svc.Environment}}</dd>
+  {{with .Svc.RunsOn}}<dt>Runs on</dt><dd>{{range $i, $n := .}}{{if $i}}, {{end}}<code>{{$n}}</code>{{end}}</dd>{{end}}
   {{if gt .Svc.Replicas 1}}<dt>Replicas</dt><dd>{{.Svc.Replicas}}, load-balanced by the edge router</dd>{{end}}
-  {{if .MaskedURL}}<dt>From your Mac</dt><dd><code>{{.MaskedURL}}</code><br><span class="muted">full URL: <code>neo db info {{.Svc.Name}} -p {{.Svc.Project}} -e {{.Svc.Environment}}</code></span></dd>{{end}}
+  {{if .MaskedURL}}<dt>From your Mac</dt><dd><code>{{.MaskedURL}}</code>{{with .Svc.ConnURL}}<br><details class="reveal"><summary>show the full URL</summary><code>{{.}}</code></details>{{end}}</dd>{{end}}
   {{if .Svc.Schedule}}<dt>Schedule</dt><dd><code>{{.Svc.Schedule}}</code> (UTC){{with .Svc.NextRun}} · next run {{utc .}}{{end}}</dd>{{end}}
   {{if .Svc.StartCommand}}<dt>{{if eq .Svc.Type "cron"}}Command{{else}}Start command{{end}}</dt><dd><code>{{.Svc.StartCommand}}</code></dd>{{end}}
   {{if .Svc.HealthcheckPath}}<dt>Healthcheck</dt><dd><code>{{.Svc.HealthcheckPath}}</code> must return 2xx/3xx</dd>{{end}}
@@ -844,6 +959,23 @@ const serviceHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{
   {{if .Svc.Links}}<dt>Linked to</dt><dd>{{range $i, $l := .Svc.Links}}{{if $i}}, {{end}}<a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$l.Target}}">{{$l.Target}}</a>{{if $l.Prefix}} <span class="muted">({{$l.Prefix}}_*)</span>{{end}}{{end}}</dd>{{end}}
   {{if .Svc.Engine}}<dt>Used by</dt><dd>{{range $i, $u := .Svc.LinkedBy}}{{if $i}}, {{end}}<a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$u}}">{{$u}}</a>{{else}}<span class="muted">nothing linked yet</span>{{end}}</dd>{{end}}
 </dl></div>
+{{if and (not .Svc.Engine) .CanEdit}}<details class="panel" id="deploy"{{if not .Svc.Live}} open{{end}}><summary>{{if .Svc.Live}}Deploy new code{{else}}Deploy{{end}}</summary>
+<form class="form" id="deploy-folder" method="post" enctype="multipart/form-data" action="{{$svc}}/deploy">
+  <label class="grow">A folder on this computer<input type="file" name="files" webkitdirectory multiple required></label>
+  <button class="primary">Upload and deploy</button>
+  <p class="hint" data-status>Skips what its <code>.gitignore</code> lists (or, without one, <code>.git</code>, <code>node_modules</code>, <code>vendor</code> and <code>.env</code>). Built with its Dockerfile, or detected: Node, Python, PHP/Laravel, Go, Ruby and more.</p>
+</form>
+<form class="form" method="post" enctype="multipart/form-data" action="{{$svc}}/deploy">
+  <label class="grow">Or an archive<input type="file" name="archive" accept=".zip,.tar.gz,.tgz" required></label>
+  <button>Upload and deploy</button><p class="hint">A .zip or .tar.gz, like GitHub's "Download ZIP". Up to 512 MB.</p>
+</form>
+<form class="form" method="post" action="{{$svc}}/deploy">
+  <label class="grow">Or a public Git repository<input name="git_url" type="url" required placeholder="https://github.com/owner/repo"></label>
+  <label>Branch or tag<input name="git_ref" placeholder="default branch"></label>
+  <button>Clone and deploy</button>{{if .GitHub}}<p class="hint">To deploy on every push, or from a private repository, link it under GitHub below.</p>{{end}}
+</form>
+<p class="pad muted" style="border-top:1px solid var(--line)">From a terminal: <code>neo deploy -p {{.Svc.Project}} -e {{.Svc.Environment}} -s {{.Svc.Name}}</code></p>
+</details>{{end}}
 {{if .CanPITR}}<h2 id="pitr">Point-in-time restore</h2>
 <div class="card">{{if .Svc.PITR}}{{with .PITR}}<dl>
   <dt>Archiving</dt><dd>{{if .Provisioning}}restarting to archive the log…{{else}}{{.Archived}} log segments shipped{{with .Latest}}, the last {{ago .}}{{end}}{{if .Failed}} <span class="err">· {{.Failed}} failed</span>{{end}}{{end}}</dd>
@@ -903,40 +1035,96 @@ const serviceHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{
   <td class="wrap err">{{.Error}}</td>
 </tr>{{end}}
 </table></div>
-{{else if not .Svc.Engine}}<h2>Deploy</h2><pre>neo deploy -p {{.Svc.Project}} -e {{.Svc.Environment}} -s {{.Svc.Name}}</pre>{{end}}
-{{if .Env}}<h2>Variables</h2>
-<div class="card"><table><tr><th>Variable</th><th>Source</th></tr>
-{{range .Env}}<tr><td><code>{{.Key}}</code>{{if .Raw}} <span class="muted">= <code>{{.Raw}}</code></span>{{end}}</td><td class="muted wrap">{{.Source}}{{if .Problem}} <span class="err">{{.Problem}}</span>{{end}}</td></tr>{{end}}
-</table></div>
-<p class="muted">Values are hidden here. <code>neo vars</code> shows them.</p>{{end}}
-{{if .Svc.SettingDefs}}<h2>Settings</h2>
-<div class="card"><table><tr><th>Setting</th><th>Value</th><th>Default</th><th>Meaning</th></tr>
-{{range .Svc.SettingDefs}}<tr><td><code>{{.Key}}</code></td><td><code>{{index $.Svc.Settings .Key}}</code></td><td class="muted"><code>{{.Default}}</code></td>
-<td class="muted wrap">{{.Description}}{{if .Choices}} ({{range $i, $c := .Choices}}{{if $i}}, {{end}}{{$c}}{{end}}){{end}}</td></tr>{{end}}
-</table></div>
-<p class="muted">Change with <code>neo db set {{.Svc.Name}} key=value -p {{.Svc.Project}} -e {{.Svc.Environment}}</code>.</p>{{end}}
-{{if eq .Svc.Engine "postgres"}}<h2>Read replicas</h2>
-<p>{{if .Svc.ReadReplicas}}{{.Svc.ReadReplicas}} streaming at <code>{{.Svc.Name}}-replica</code>; linked services get <code>DATABASE_READ_URL</code> and <code>DB_READ_HOST</code>.{{else}}<span class="muted">None.</span>{{end}}
-<span class="muted">Change with <code>neo db replicas {{.Svc.Name}} 2</code>.</span></p>{{end}}
+{{end}}
+{{if not .Svc.Engine}}<h2 id="variables">Variables</h2>
+{{template "vars" (dict "Vars" .OwnVars "Edit" .CanEdit "Action" (print $svc "/variables") "Back" $svc "What" "service")}}
+<p class="muted">Shared and environment-wide variables are on the <a href="/p/{{.Svc.Project}}/{{.Svc.Environment}}#variables">{{.Svc.Environment}} page</a>.
+Reference other services' variables with <code>${{"{{"}}postgres.DATABASE_URL}}</code>.</p>
+{{if .Env}}<details class="panel"><summary>Everything {{.Svc.Name}} gets ({{len .Env}} variables)</summary><table><tr><th>Variable</th>{{if .CanEdit}}<th>Value</th>{{end}}<th>Source</th></tr>
+{{range .Env}}<tr><td><code>{{.Key}}</code></td>{{if $.CanEdit}}<td class="wrap">{{if .Raw}}<code class="muted">{{.Raw}}</code> → {{end}}{{if .Value}}<details class="reveal"><summary>•••••• show</summary><code>{{.Value}}</code></details>{{end}}</td>{{end}}
+<td class="muted wrap">{{.Source}}{{if .Problem}} <span class="err">{{.Problem}}</span>{{end}}</td></tr>{{end}}
+</table></details>{{end}}
+{{if .CanEdit}}<h2 id="settings">Settings</h2>
+<form class="card form" method="post" action="{{$svc}}/settings">
+  {{if eq .Svc.Type "cron"}}<label>Schedule (UTC)<input name="schedule" value="{{.Svc.Schedule}}" required placeholder="0 3 * * *"></label>{{end}}
+  <label class="grow">{{if eq .Svc.Type "cron"}}Command{{else}}Start command{{end}}<input name="start_command" value="{{.Svc.StartCommand}}" placeholder="detected from the code"></label>
+  <label class="full">Pre-deploy command<input name="pre_deploy" value="{{.Svc.PreDeploy}}" placeholder="runs once before traffic switches, e.g. php artisan migrate --force"></label>
+  {{if eq .Svc.Type "app"}}<label>Healthcheck path<input name="healthcheck_path" value="{{.Svc.HealthcheckPath}}" placeholder="/up"></label>{{end}}
+  {{if ne .Svc.Type "cron"}}<label>Replicas<input name="replicas" type="number" min="1" max="10" value="{{or .Svc.Replicas 1}}" style="width:6rem"></label>{{end}}
+  <button class="primary">Save</button>{{if .Svc.Live}}<button name="redeploy" value="1">Save and redeploy</button>{{end}}
+  <p class="hint">{{if eq .Svc.Type "app"}}With a healthcheck path, a new version must return 2xx/3xx there before it gets traffic. {{end}}A new schedule applies at once; the rest from the next deploy.</p>
+</form>{{end}}
+<h2 id="links">Databases and caches</h2>
+<div class="card">{{if .Svc.Links}}<table>{{range .Svc.Links}}<tr><td><a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{.Target}}">{{.Target}}</a></td>
+  <td class="muted">{{.Engine}}{{if .Prefix}} · variables prefixed {{.Prefix}}_{{end}}</td>
+  {{if $.CanEdit}}<td class="end"><form method="post" action="{{$svc}}/links/{{.Target}}/remove" style="margin:0" onsubmit="return confirm('Unlink ' + {{.Target}} + '? This service loses its variables and redeploys if it\'s live.')"><button class="link">Unlink</button></form></td>{{end}}</tr>{{end}}</table>
+{{else}}<p class="pad muted">Nothing linked. Linking a database gives this service its connection variables (<code>DATABASE_URL</code>, <code>REDIS_URL</code>, Laravel's <code>DB_*</code>...).</p>{{end}}
+{{if and .CanEdit .LinkChoices}}<form class="form" method="post" action="{{$svc}}/links">
+  <label>Link<select name="target">{{range .LinkChoices}}<option>{{.}}</option>{{end}}</select></label>
+  <label>Variable prefix (optional)<input name="prefix" placeholder="e.g. CACHE"></label><button>Link</button></form>
+{{else if .CanEdit}}<p class="pad muted" style="border-top:1px solid var(--line)">Create a database on the <a href="/p/{{.Svc.Project}}/{{.Svc.Environment}}#new-service">{{.Svc.Environment}} page</a> to link it here.</p>{{end}}</div>
+<h2 id="volumes">Volumes</h2>
+<div class="card">{{if .Svc.Volumes}}<table>{{range .Svc.Volumes}}<tr><td><code>{{.Path}}</code></td><td class="muted">added {{ago .CreatedAt}}</td>
+  {{if $.CanEdit}}<td class="end"><form method="post" action="{{$svc}}/volumes/remove?path={{.Path}}" style="margin:0" onsubmit="return confirm('Remove ' + {{.Path}} + '? Its data is deleted.')"><button class="link">Remove</button></form></td>{{end}}</tr>{{end}}</table>
+{{else}}<p class="pad muted">No volumes: the filesystem resets on every deploy.</p>{{end}}
+{{if .CanEdit}}<form class="form" method="post" action="{{$svc}}/volumes"><label class="grow">Persistent directory<input name="path" required placeholder="/data"></label><button>Add volume</button>
+  <p class="hint">Mounted from the next deploy. Services with volumes run one replica and stop the old version before starting the new one (a short outage).</p></form>{{end}}</div>
+{{if eq .Svc.Type "app"}}<h2 id="domains">Custom domains</h2>
+<div class="card">{{if .Svc.Domains}}<table>{{range .Svc.Domains}}<tr><td><a href="https://{{.}}" target="_blank">{{.}}</a></td>
+  {{if $.CanEdit}}<td class="end"><form method="post" action="{{$svc}}/domains/{{.}}/remove" style="margin:0" onsubmit="return confirm('Remove ' + {{.}} + '?')"><button class="link">Remove</button></form></td>{{end}}</tr>{{end}}</table>
+{{else}}<p class="pad muted">None besides {{with .Svc.URL}}<code>{{.}}</code>{{else}}its generated URL{{end}}.</p>{{end}}
+{{if .CanEdit}}<form class="form" method="post" action="{{$svc}}/domains"><label class="grow">Hostname<input name="hostname" required placeholder="shop.localhost or www.example.com"></label><button>Add domain</button>
+  <p class="hint">Any <code>*.localhost</code> name works in browsers with no DNS setup; others need a DNS record pointing here. Every domain is also served over HTTPS.</p></form>{{end}}</div>{{end}}
+{{end}}
+{{if .Svc.SettingDefs}}<h2 id="settings">Settings</h2>
+{{if .CanEdit}}<form class="card" method="post" action="{{$svc}}/settings">{{else}}<div class="card">{{end}}<table><tr><th>Setting</th><th>Value</th><th>Meaning</th></tr>
+{{range .Svc.SettingDefs}}{{$v := index $.Svc.Settings .Key}}<tr><td><code>{{.Key}}</code></td>
+<td>{{if not $.CanEdit}}<code>{{$v}}</code>{{else if .Choices}}<select name="setting.{{.Key}}">{{range .Choices}}<option{{if eq . $v}} selected{{end}}>{{.}}</option>{{end}}</select>{{else}}<input name="setting.{{.Key}}" value="{{$v}}" style="width:9rem">{{end}}</td>
+<td class="muted wrap">{{.Description}} <span class="muted">(default <code>{{.Default}}</code>)</span></td></tr>{{end}}
+</table>{{if .CanEdit}}<div class="form"><button class="primary">Save settings</button><p class="hint" style="flex-basis:auto">They apply right away, without a restart where the engine allows.</p></div></form>{{else}}</div>{{end}}{{end}}
+{{if eq .Svc.Engine "postgres"}}<h2 id="replicas">Read replicas</h2>
+<div class="card"><p class="pad">{{if .Svc.ReadReplicas}}{{.Svc.ReadReplicas}} streaming at <code>{{.Svc.Name}}-replica</code>; linked services get <code>DATABASE_READ_URL</code> and <code>DB_READ_HOST</code>.{{else}}<span class="muted">None. Hot standbys take read queries off the primary.</span>{{end}}</p>
+{{if .CanEdit}}<form class="form" method="post" action="{{$svc}}/settings"><label>Replicas<input name="read_replicas" type="number" min="0" max="5" value="{{.Svc.ReadReplicas}}" style="width:6rem"></label><button>Save</button></form>{{end}}</div>{{end}}
 {{if .CanBackup}}<h2 id="backups">Backups</h2>
 <div class="actions"><form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/backup"><button class="primary">Back up now</button></form></div>
-<p class="muted">{{if .Svc.BackupSchedule}}Scheduled <code>{{.Svc.BackupSchedule}}</code> (UTC), keeping the newest {{.Svc.BackupRetention}}.{{else}}No schedule: <code>neo db backup-schedule {{.Svc.Name}} "0 3 * * *"</code>{{end}}</p>
+{{if .CanEdit}}<form class="card form" method="post" action="{{$svc}}/settings" style="margin-bottom:.8rem">
+  <label class="grow">Backup schedule (UTC, cron syntax; empty for none)<input name="backup_schedule" value="{{.Svc.BackupSchedule}}" placeholder="0 3 * * *"></label>
+  <label>Keep the newest<input name="backup_retention" type="number" min="1" max="100" value="{{or .Svc.BackupRetention 7}}" style="width:6rem"></label><button>Save schedule</button></form>
+{{else}}<p class="muted">{{if .Svc.BackupSchedule}}Scheduled <code>{{.Svc.BackupSchedule}}</code> (UTC), keeping the newest {{.Svc.BackupRetention}}.{{else}}No schedule.{{end}}</p>{{end}}
 {{if .Backups}}<div class="card"><table><tr><th>Backup</th><th>Status</th><th>Trigger</th><th>Size</th><th>Started</th><th></th></tr>
 {{range .Backups}}<tr><td><code>{{.ID}}</code></td><td><span class="badge {{if eq .Status "completed"}}live{{else if eq .Status "running"}}building{{else}}failed{{end}}">{{.Status}}</span></td>
-<td class="muted">{{.Trigger}}</td><td class="muted">{{bytes .SizeBytes}}</td><td class="muted">{{ago .StartedAt}}</td><td class="wrap err">{{.Error}}</td></tr>{{end}}
+<td class="muted">{{.Trigger}}</td><td class="muted">{{bytes .SizeBytes}}</td><td class="muted">{{ago .StartedAt}}</td><td class="wrap err">{{.Error}}
+{{if and $.CanAdmin (eq .Status "completed")}}<form method="post" action="/backups/{{.ID}}/restore" style="margin:0" onsubmit="return confirm('Replace ' + {{$.Svc.Name}} + '\'s data with this backup? Everything written since is lost.')"><input type="hidden" name="back" value="{{$svc}}"><button class="link">Restore</button></form>{{end}}</td></tr>{{end}}
 </table></div>
-<p class="muted">Restore with <code>neo db restore &lt;backup&gt;</code>; add <code>-e &lt;env&gt; --into &lt;database&gt;</code> to restore into another database.</p>{{end}}{{end}}
-{{if .Injects}}<h2>Variables linked services get</h2>
-<div class="card"><dl><dt>Injects</dt><dd>{{range .Injects}}<code>{{.}}</code> {{end}}</dd></dl></div>
-<pre>neo db link {{.Svc.Name}} --to my-app -p {{.Svc.Project}} -e {{.Svc.Environment}}</pre>{{end}}
+{{if .CanAdmin}}<details class="panel"><summary>Restore a backup into another database</summary><form class="form" method="post" id="restore-into" onsubmit="this.action = '/backups/' + this.elements.backup.value + '/restore'; return confirm('Replace that database\'s data with this backup?')">
+  <input type="hidden" name="back" value="{{$svc}}">
+  <label>Backup<select name="backup">{{range .Backups}}{{if eq .Status "completed"}}<option value="{{.ID}}">{{.ID}} · {{ago .StartedAt}}</option>{{end}}{{end}}</select></label>
+  <label>Environment<select name="environment">{{range .Environments}}<option{{if eq .Name $.Svc.Environment}} selected{{end}}>{{.Name}}</option>{{end}}</select></label>
+  <label>Database<input name="service" value="{{.Svc.Name}}" required></label><button>Restore</button>
+  <p class="hint">E.g. production's data into staging's database. The target is overwritten; it must be the same engine.</p></form></details>{{end}}{{end}}{{end}}
+{{if .Svc.Engine}}<h2 id="links">Used by</h2>
+<div class="card">{{if .Svc.LinkedBy}}<table>{{range .Svc.LinkedBy}}<tr><td><a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{.}}">{{.}}</a></td>
+  {{if $.CanEdit}}<td class="end"><form method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{.}}/links/{{$.Svc.Name}}/remove" style="margin:0" onsubmit="return confirm('Unlink ' + {{.}} + '? It loses the variables and redeploys if it\'s live.')"><input type="hidden" name="back" value="{{$svc}}"><button class="link">Unlink</button></form></td>{{end}}</tr>{{end}}</table>
+{{else}}<p class="pad muted">No service is linked yet.</p>{{end}}
+{{with .Injects}}<p class="pad" style="border-top:1px solid var(--line)"><span class="muted">Linked services get</span> {{range .}}<code>{{.}}</code> {{end}}</p>{{end}}
+{{if and .CanEdit .LinkChoices}}<form class="form" method="post" action="{{$svc}}/links">
+  <label>Give its variables to<select name="service">{{range .LinkChoices}}<option>{{.}}</option>{{end}}</select></label>
+  <label>Variable prefix (optional)<input name="prefix" placeholder="e.g. CACHE"></label><button>Link</button></form>{{end}}</div>{{end}}
 {{if .Tiles}}<h2>Metrics <span class="muted" style="font-weight:400">· last hour, all replicas</span></h2>
 <div class="tiles">{{range .Tiles}}<div class="tile"><div class="label">{{.Label}}</div><div class="value">{{.Value}}</div>{{.Chart}}</div>{{end}}</div>{{end}}
-{{if .Alerts}}<h2>Alerts</h2>
-<div class="card"><table><tr><th>Rule</th><th>State</th><th>Last value</th><th>Changed</th></tr>
+{{if or .Alerts .CanEdit}}<h2 id="alerts">Alerts</h2>
+<div class="card">{{if .Alerts}}<table><tr><th>Rule</th><th>State</th><th>Last value</th><th>Changed</th>{{if .CanEdit}}<th></th>{{end}}</tr>
 {{range .Alerts}}<tr><td><code>{{.Metric}} &gt; {{.Threshold}}</code> <span class="muted">{{.Unit}}, over {{.WindowMinutes}}m</span></td>
 <td><span class="badge {{if eq .State "firing"}}failed{{else}}live{{end}}">{{.State}}</span></td>
-<td class="muted">{{num .LastValue}}</td><td class="muted">{{ago .ChangedAt}}</td></tr>{{end}}
-</table></div>{{end}}
+<td class="muted">{{num .LastValue}}</td><td class="muted">{{ago .ChangedAt}}</td>
+{{if $.CanEdit}}<td class="end"><form method="post" action="{{$svc}}/alerts/{{.ID}}/remove" style="margin:0"><button class="link">Remove</button></form></td>{{end}}</tr>{{end}}
+</table>{{else}}<p class="pad muted">No alerts.</p>{{end}}
+{{if .CanEdit}}<form class="form" method="post" action="{{$svc}}/alerts">
+  <label>When<select name="metric">{{if eq .Svc.Type "app"}}<option value="error_rate">5xx rate (%)</option><option value="latency_p95">p95 latency (ms)</option>{{end}}<option value="cpu">CPU (%)</option><option value="memory">memory (% of limit)</option></select></label>
+  <label>is above<input name="threshold" type="number" step="any" min="0" required placeholder="5" style="width:6rem"></label>
+  <label>for (minutes)<input name="window_minutes" type="number" min="1" max="60" value="5" style="width:5rem"></label>
+  <label class="grow">notify (optional)<input name="webhook_url" type="url" placeholder="https://hooks.slack.com/services/..."></label>
+  <button>Add alert</button><p class="hint">State changes also go to the workspace's <a href="/workspace#notifications">notification channels</a>.</p></form>{{end}}</div>{{end}}
 {{if .Requests}}<h2>Network logs <span class="muted" style="font-weight:400">· latest requests</span></h2>
 <div class="card"><table><tr><th>Time (UTC)</th><th>Request</th><th>Status</th><th>Duration</th><th>Host</th><th>Replica</th></tr>
 {{range .Requests}}<tr><td class="muted">{{slice .TS 11 19}}</td><td><code>{{.Method}} {{.Path}}</code></td>
@@ -963,6 +1151,9 @@ const serviceHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{
 {{end}}</pre><p class="muted">Newest first, up to 200 lines. Logs are kept 7 days. From the terminal: <code>neo logs --search "{{.LogQuery}}" -s {{.Svc.Name}}</code></p>
 {{else}}<p class="muted">No matching lines.</p>{{end}}
 {{else if .Logs}}<pre class="log">{{.Logs}}</pre>{{end}}
+{{if or (and .CanEdit (not .Svc.Engine)) .CanAdmin}}<h2 id="delete">Delete</h2>
+<form class="card form" method="post" action="{{$svc}}/delete" onsubmit="return confirm('Delete ' + {{.Svc.Name}} + '?{{if .Svc.Engine}} Its data and backups are deleted.{{else}} It stops serving, and its volumes are deleted.{{end}}')">
+  <button class="danger">Delete {{.Svc.Name}}</button><p class="hint" style="flex-basis:auto">{{if .Svc.Engine}}Deletes its data and backups. Unlink it from every service first.{{else}}Stops it and deletes its deployments' containers and volumes.{{end}}</p></form>{{end}}
 {{end}}`
 
 const runHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{{.Run.Project}}/{{.Run.Environment}}">{{.Run.Project}}</a> / {{.Run.Environment}} / <a href="/p/{{.Run.Project}}/{{.Run.Environment}}/{{.Run.Service}}">{{.Run.Service}}</a>{{end}}
@@ -982,7 +1173,6 @@ const runHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{{.Ru
 
 const deploymentHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{{.D.Project}}/{{.D.Environment}}">{{.D.Project}}</a> / {{.D.Environment}} / <a href="/p/{{.D.Project}}/{{.D.Environment}}/{{.D.Service}}">{{.D.Service}}</a>{{end}}
 {{define "content"}}
-{{if .Flash}}<div class="flash">{{.Flash}}</div>{{end}}
 <h1>Deployment <code>{{.D.ID}}</code> <span class="badge {{.D.Status}}">{{.D.Status}}</span></h1>
 <div class="actions">
   {{if and (eq .D.Status "awaiting_approval") .CanApprove}}<form method="post" action="/deployments/{{.D.ID}}/approve"><button class="primary">Approve and deploy</button></form>

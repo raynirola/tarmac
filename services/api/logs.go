@@ -17,10 +17,10 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -61,20 +61,21 @@ func (s *server) collectLogs() {
 	}
 }
 
-// scan starts following containers that aren't followed yet.
+// scan starts following containers that aren't followed yet, on every node.
 func (c *logCollector) scan() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	onEachNode(ctx, c.scanNode)
+}
+
+func (c *logCollector) scanNode(ctx context.Context) {
 	out, err := dockerOutput(ctx, "ps", "--filter", "label=neo.service",
 		"--format", `{{.Names}}	{{.Label "neo.service"}}	{{.Label "neo.deployment"}}	{{.Label "neo.run"}}`)
 	if err != nil || out == "" {
 		return
 	}
 	for _, line := range strings.Split(out, "\n") {
-		f := strings.Split(line, "\t")
-		if len(f) != 4 {
-			continue
-		}
+		f := fields(line, 4)
 		c.mu.Lock()
 		following := c.tails[f[0]]
 		if !following {
@@ -82,6 +83,7 @@ func (c *logCollector) scan() {
 		}
 		c.mu.Unlock()
 		if !following {
+			fleet.record(f[0], nodeOrLocal(ctx))
 			go c.follow(logLine{Container: f[0], Service: f[1], Deployment: f[2], Run: f[3]})
 		}
 	}
@@ -99,7 +101,7 @@ func (c *logCollector) follow(meta logLine) {
 	if !since.IsZero() {
 		args = append(args, "--since", since.Format(time.RFC3339Nano))
 	}
-	cmd := exec.Command("docker", append(args, meta.Container)...)
+	cmd := dockerCmd(context.Background(), append(args, meta.Container)...) // on the container's node
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return
@@ -109,23 +111,29 @@ func (c *logCollector) follow(meta logLine) {
 		return
 	}
 	if err := cmd.Start(); err != nil {
+		slog.Warn("following a container's logs", "container", meta.Container, "err", err)
 		return
 	}
 	var wg sync.WaitGroup
+	var problem atomic.Value // the first line that wasn't log output (docker's own errors)
 	for stream, r := range map[string]io.Reader{"stdout": stdout, "stderr": stderr} {
-		wg.Go(func() { c.read(meta, stream, r, since) })
+		wg.Go(func() { c.read(meta, stream, r, since, &problem) })
 	}
 	wg.Wait()
-	cmd.Wait()
+	if err := cmd.Wait(); err != nil {
+		p, _ := problem.Load().(string)
+		slog.Warn("following a container's logs stopped", "container", meta.Container, "node", fleet.nodeOf(meta.Container).ID, "err", err, "docker", p)
+	}
 }
 
-func (c *logCollector) read(meta logLine, stream string, r io.Reader, since time.Time) {
+func (c *logCollector) read(meta logLine, stream string, r io.Reader, since time.Time, problem *atomic.Value) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	for sc.Scan() {
 		ts, text, ok := strings.Cut(sc.Text(), " ")
 		t, err := time.Parse(time.RFC3339Nano, ts)
 		if !ok || err != nil {
+			problem.CompareAndSwap(nil, sc.Text())
 			continue
 		}
 		if !t.After(since) { // --since is inclusive; the last line seen is already stored

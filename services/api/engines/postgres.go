@@ -161,7 +161,9 @@ func (postgres) Archive(spec *Container, c Credentials, archive map[string]strin
 	spec.Args = archiveArgs
 }
 
-func (postgres) BaseBackup() []string { return []string{"sh", "-c", `exec wal-g backup-push "$PGDATA"`} }
+func (postgres) BaseBackup() []string {
+	return []string{"sh", "-c", `exec wal-g backup-push "$PGDATA"`}
+}
 
 func (postgres) Retain(keep int) []string {
 	return []string{"wal-g", "delete", "retain", "FULL", strconv.Itoa(keep), "--confirm"}

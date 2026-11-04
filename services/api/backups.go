@@ -15,7 +15,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -135,7 +134,7 @@ func (s *server) dumpTo(ctx context.Context, svc Service, b engines.Backuper, ke
 	}
 	defer os.Remove(f.Name())
 	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, "docker", append([]string{"exec", svc.Container}, b.BackupCommand(svc.Credentials)...)...)
+	cmd := dockerCmd(ctx, append([]string{"exec", svc.Container}, b.BackupCommand(svc.Credentials)...)...)
 	cmd.Stdout, cmd.Stderr = f, &stderr
 	err = cmd.Run()
 	if err := errors.Join(err, f.Close()); err != nil {
@@ -173,7 +172,7 @@ func (s *server) restoreBackup(ctx context.Context, b Backup, target Service) er
 	}
 	defer rc.Close()
 	var out bytes.Buffer
-	cmd := exec.CommandContext(ctx, "docker", append([]string{"exec", "-i", target.Container}, eng.RestoreCommand(target.Credentials)...)...)
+	cmd := dockerCmd(ctx, append([]string{"exec", "-i", target.Container}, eng.RestoreCommand(target.Credentials)...)...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = rc, io.Discard, &out
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("restoring: %w: %s", err, strings.TrimSpace(out.String()))

@@ -60,6 +60,7 @@ type Environment struct {
 	IsDefault bool       `json:"default"`
 	Protected bool       `json:"protected"`            // deployments wait for approval; deletes are refused
 	ExpiresAt *time.Time `json:"expires_at,omitempty"` // preview environments are deleted after this
+	Cluster   string     `json:"cluster"`              // the nodes it runs on (nodes.go)
 	CreatedAt time.Time  `json:"created_at"`
 	Services  []Service  `json:"services,omitempty"`
 	project   Project
@@ -80,9 +81,10 @@ type Service struct {
 	ReadReplicas     int                 `json:"read_replicas,omitempty"`
 	SettingOverrides map[string]string   `json:"-"` // engine settings changed from their defaults
 	HealthcheckPath  string              `json:"healthcheck_path,omitempty"`
-	PITR             bool                `json:"pitr,omitempty"`                  // point-in-time restore: the log is archived continuously
-	PITRSince        *time.Time          `json:"pitr_since,omitempty"`            // archiving started
-	PITRBaseBackupAt *time.Time          `json:"pitr_base_backup_at,omitempty"`   // the latest base backup
+	NodeID           string              `json:"node,omitempty"`                // the node holding its data (databases, apps with volumes)
+	PITR             bool                `json:"pitr,omitempty"`                // point-in-time restore: the log is archived continuously
+	PITRSince        *time.Time          `json:"pitr_since,omitempty"`          // archiving started
+	PITRBaseBackupAt *time.Time          `json:"pitr_base_backup_at,omitempty"` // the latest base backup
 	Status           string              `json:"status"`
 	Error            string              `json:"error,omitempty"`
 	CreatedAt        time.Time           `json:"created_at"`
@@ -107,6 +109,7 @@ type Service struct {
 	Settings    map[string]string `json:"settings,omitempty"`     // engine settings in effect
 	SettingDefs []engines.Setting `json:"setting_defs,omitempty"` // what each engine setting is
 	Repo        *RepoLink         `json:"github,omitempty"`       // deploys on pushes to this repository
+	RunsOn      []string          `json:"runs_on,omitempty"`      // the nodes its containers are on
 
 	env Environment
 }
@@ -148,7 +151,7 @@ type Deployment struct {
 	PromotedFrom string       `json:"promoted_from,omitempty"`
 	ApprovedAt   *time.Time   `json:"approved_at,omitempty"`
 	WorkspaceID  string       `json:"-"`
-	Git          *GitCommit   `json:"git,omitempty"` // deployments from GitHub
+	Git          *GitCommit   `json:"git,omitempty"`          // deployments from GitHub
 	ImagePruned  bool         `json:"image_pruned,omitempty"` // its image was cleaned up: no rollback to it
 	Error        string       `json:"error,omitempty"`
 	CreatedAt    time.Time    `json:"created_at"`
@@ -164,6 +167,7 @@ type Deployment struct {
 type Instance struct {
 	Container string `json:"container"`
 	HostPort  int    `json:"host_port,omitempty"` // apps only
+	Node      string `json:"node,omitempty"`      // where it runs; empty is the local host
 }
 
 // EnvVar is one variable a service gets, and where it came from.

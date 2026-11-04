@@ -17,6 +17,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -161,6 +162,17 @@ func (s *server) runBuildCleanup() {
 // live one, any in flight or waiting for approval, and its latest few; and every image
 // of a service that no longer exists.
 func (s *server) pruneImages(ctx context.Context) (int, error) {
+	total := 0
+	var errs []error
+	onEachNode(ctx, func(ctx context.Context) { // images copied to nodes pile up there too
+		n, err := s.pruneImagesOn(ctx)
+		total += n
+		errs = append(errs, err)
+	})
+	return total, errors.Join(errs...)
+}
+
+func (s *server) pruneImagesOn(ctx context.Context) (int, error) {
 	out, err := dockerOutput(ctx, "images", "--format", "{{.Repository}}:{{.Tag}}", "--filter", "reference=neo/svc_*")
 	if err != nil || out == "" {
 		return 0, err

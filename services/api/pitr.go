@@ -77,7 +77,7 @@ func (s *server) archiveEnv(ctx context.Context, svc Service) (map[string]string
 	}
 	return map[string]string{
 		"WALG_S3_PREFIX": "s3://" + bucket + "/pitr/" + svc.ID,
-		"AWS_ENDPOINT":   env("PITR_S3_ENDPOINT", "http://host.docker.internal:8333"), "AWS_S3_FORCE_PATH_STYLE": "true",
+		"AWS_ENDPOINT":   storageEndpointFor(svc.env), "AWS_S3_FORCE_PATH_STYLE": "true",
 		"AWS_REGION": "us-east-1", "AWS_ACCESS_KEY_ID": creds.AccessKey, "AWS_SECRET_ACCESS_KEY": creds.SecretKey,
 		"WALG_LIBSODIUM_KEY": hex.EncodeToString(key), "WALG_LIBSODIUM_KEY_TRANSFORM": "hex",
 	}, nil
@@ -120,7 +120,9 @@ func (s *server) archiveSpec(ctx context.Context, svc Service, spec *engines.Con
 		return nil, err
 	}
 	pit.Archive(spec, svc.Credentials, archive)
-	spec.ExtraHosts = append(spec.ExtraHosts, gatewayHost)
+	if svc.env.Cluster == localNode {
+		spec.ExtraHosts = append(spec.ExtraHosts, gatewayHost)
+	}
 	if v, ok := s.recoveries.Load(svc.ID); ok {
 		r := v.(recovery)
 		pit.Recover(spec, r.from, r.backup, r.target)
@@ -155,8 +157,20 @@ func (s *server) withArchiver(ctx context.Context, svc Service, archive map[stri
 		return nil, err
 	}
 	defer cleanup()
+	// On a node of the database's cluster, which can reach its archive.
+	n := fleet.node(localNode)
+	if svc.env.Cluster != localNode {
+		nodes, err := fleet.placeOn(svc.env.Cluster, 1)
+		if err != nil {
+			return nil, err
+		}
+		n = nodes[0]
+		if err := ensureImage(ctx, n, image, io.Discard); err != nil {
+			return nil, err
+		}
+	}
 	var stdout, stderr bytes.Buffer
-	c := exec.CommandContext(ctx, "docker", append([]string{"run", "--rm", "--add-host", gatewayHost, "--env-file", envFile,
+	c := dockerCmd(withNode(ctx, n), append([]string{"run", "--rm", "--add-host", gatewayHost, "--env-file", envFile,
 		"--label", "neo.archiver=" + svc.ID, image}, cmd...)...)
 	c.Stdout, c.Stderr = &stdout, &stderr
 	if err := c.Run(); err != nil {
@@ -528,4 +542,13 @@ func (s *server) handleRestorePITR(w http.ResponseWriter, r *http.Request) {
 	auditNote(r.Context(), "into", env.Name+"/"+svc.Name)
 	svc, _ = s.describe(r.Context(), svc, false)
 	writeJSON(w, http.StatusAccepted, svc)
+}
+
+// storageEndpointFor is how a cluster's containers reach object storage: the host
+// gateway here, or the tunnel's relay for a remote cluster.
+func storageEndpointFor(e Environment) string {
+	if c := fleet.clusters[e.Cluster]; c != nil && c.overlay() && c.S3Endpoint != "" {
+		return c.S3Endpoint
+	}
+	return env("PITR_S3_ENDPOINT", "http://host.docker.internal:8333")
 }

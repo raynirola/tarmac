@@ -55,6 +55,7 @@ type environment struct {
 	Default   bool      `json:"default"`
 	Protected bool      `json:"protected"`
 	ExpiresAt string    `json:"expires_at"`
+	Cluster   string    `json:"cluster"`
 	Services  []service `json:"services"`
 }
 
@@ -184,6 +185,7 @@ func envCmd(args []string) error {
 	tf := addTargetFlags(flags)
 	from := flags.String("from", "", "environment to clone services, variables and links from")
 	makeDefault := flags.Bool("default", false, "make the new environment the project's default")
+	clusterFlag := flags.String("cluster", "", "the nodes it runs on (default: the platform's default cluster; see neo nodes)")
 	ttl := flags.String("ttl", "", "make it a preview environment, deleted after this long (e.g. 48h, 7d)")
 	yes := flags.Bool("yes", false, "don't ask for confirmation")
 	pos := parseFlags(flags, args)
@@ -201,7 +203,7 @@ func envCmd(args []string) error {
 			return err
 		}
 		tw := table()
-		fmt.Fprintln(tw, "ENVIRONMENT\tDEFAULT\tPROTECTED\tEXPIRES\tSERVICES")
+		fmt.Fprintln(tw, "ENVIRONMENT\tDEFAULT\tPROTECTED\tEXPIRES\tCLUSTER\tSERVICES")
 		for _, e := range p.Environments {
 			def, prot := "", ""
 			if e.Default {
@@ -210,7 +212,7 @@ func envCmd(args []string) error {
 			if e.Protected {
 				prot = "🔒"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\n", e.Name, def, prot, orDash(e.ExpiresAt), len(e.Services))
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\n", e.Name, def, prot, orDash(e.ExpiresAt), e.Cluster, len(e.Services))
 		}
 		return tw.Flush()
 
@@ -221,7 +223,7 @@ func envCmd(args []string) error {
 		}
 		var e environment
 		if err := sendJSON(http.MethodPost, t.projectPath()+"/environments",
-			map[string]any{"name": name, "from": src, "default": *makeDefault, "ttl": *ttl}, &e); err != nil {
+			map[string]any{"name": name, "from": src, "default": *makeDefault, "ttl": *ttl, "cluster": *clusterFlag}, &e); err != nil {
 			return err
 		}
 		note := ""

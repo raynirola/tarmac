@@ -25,7 +25,7 @@ func routeValue(svc Service, d Deployment) []byte {
 	r := route{Service: svc.ID, Deployment: d.ID}
 	for _, in := range d.Instances {
 		if in.HostPort > 0 {
-			r.Targets = append(r.Targets, fmt.Sprintf("127.0.0.1:%d", in.HostPort))
+			r.Targets = append(r.Targets, hostPortAddr(fleet.node(in.Node), in.HostPort)) // remote ones via the edge's SOCKS proxy
 		}
 	}
 	b, _ := json.Marshal(r)

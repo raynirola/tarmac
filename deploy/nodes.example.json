@@ -1,0 +1,45 @@
+{
+  "default_cluster": "mini",
+  "ssh": {
+    "host": "node-host",
+    "config": "var/ssh/config"
+  },
+  "socks": "127.0.0.1:1081",
+  "relay": {
+    "listen": "192.168.64.1:18333",
+    "socat": "/opt/homebrew/bin/socat"
+  },
+  "clusters": [
+    {
+      "id": "mini",
+      "manager": "node-1",
+      "s3_endpoint": "http://192.168.64.1:18333"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "node-1",
+      "cluster": "mini",
+      "socket": "/Users/you/.colima/node-1/docker.sock",
+      "address": "192.168.64.2",
+      "cpus": 3,
+      "memory_mb": 3584
+    },
+    {
+      "id": "node-2",
+      "cluster": "mini",
+      "socket": "/Users/you/.colima/node-2/docker.sock",
+      "address": "192.168.64.3",
+      "cpus": 3,
+      "memory_mb": 3584
+    },
+    {
+      "id": "node-3",
+      "cluster": "mini",
+      "socket": "/Users/you/.colima/node-3/docker.sock",
+      "address": "192.168.64.4",
+      "cpus": 3,
+      "memory_mb": 3584
+    }
+  ]
+}

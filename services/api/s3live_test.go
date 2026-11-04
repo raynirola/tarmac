@@ -16,7 +16,10 @@ func TestSignedStoreLive(t *testing.T) {
 	if ep == "" {
 		t.Skip("S3TEST_ENDPOINT not set")
 	}
-	pair := func(v string) *s3Credentials { a, b, _ := strings.Cut(v, ":"); return &s3Credentials{AccessKey: a, SecretKey: b} }
+	pair := func(v string) *s3Credentials {
+		a, b, _ := strings.Cut(v, ":")
+		return &s3Credentials{AccessKey: a, SecretKey: b}
+	}
 	ctx := context.Background()
 	admin := objectStore{endpoint: ep, creds: pair(os.Getenv("S3TEST_ADMIN"))}
 	ws := objectStore{endpoint: ep, creds: pair(os.Getenv("S3TEST_WS"))}

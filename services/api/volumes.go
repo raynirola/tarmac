@@ -68,6 +68,10 @@ func (s *server) prepareVolumes(ctx context.Context, svc Service) ([]Volume, err
 // pruneVolumes deletes the service's Docker volumes that are no longer in its list.
 // Ones still mounted by a container stay until a later prune.
 func (s *server) pruneVolumes(ctx context.Context, svc Service) {
+	onEachNode(ctx, func(ctx context.Context) { s.pruneVolumesOn(ctx, svc) })
+}
+
+func (s *server) pruneVolumesOn(ctx context.Context, svc Service) {
 	out, err := dockerOutput(ctx, "volume", "ls", "-q", "--filter", "label=neo.service="+svc.ID)
 	if err != nil || out == "" {
 		return

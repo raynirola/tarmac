@@ -284,3 +284,35 @@ func caCmd([]string) error {
 	fmt.Printf("Or per command: curl --cacert %s https://...\n", file)
 	return nil
 }
+
+func nodesCmd(args []string) error {
+	var nodes []struct {
+		ID, Cluster, Address string
+		Up                   bool
+		CPUs                 int `json:"cpus"`
+		MemoryMB             int `json:"memory_mb"`
+		ReservedMB           int `json:"reserved_mb"`
+		Containers           int
+		Default              bool `json:"default_cluster"`
+	}
+	if err := getJSON("/v1/nodes", &nodes); err != nil {
+		return err
+	}
+	tw := table()
+	fmt.Fprintln(tw, "NODE\tCLUSTER\tSTATUS\tCPUS\tMEMORY\tRESERVED\tCONTAINERS")
+	for _, n := range nodes {
+		status, cluster := "up", n.Cluster
+		if !n.Up {
+			status = "unreachable"
+		}
+		if n.Default {
+			cluster += " (default)"
+		}
+		mem, cpus := "-", "-"
+		if n.MemoryMB > 0 {
+			mem, cpus = fmt.Sprintf("%.1f GB", float64(n.MemoryMB)/1024), fmt.Sprint(n.CPUs)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%.1f GB\t%d\n", n.ID, cluster, status, cpus, mem, float64(n.ReservedMB)/1024, n.Containers)
+	}
+	return tw.Flush()
+}

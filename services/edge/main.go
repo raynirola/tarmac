@@ -101,9 +101,37 @@ func parseRoute(value []byte) *liveRoute {
 	return lr
 }
 
+// upstreams dials apps: directly, or through the SOCKS proxy (EDGE_SOCKS) for those on
+// remote nodes (addresses in EDGE_SOCKS_NETS, e.g. 192.168.64.0/24).
+var upstreams = func() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	proxy := os.Getenv("EDGE_SOCKS")
+	var nets []*net.IPNet
+	for _, cidr := range strings.Split(os.Getenv("EDGE_SOCKS_NETS"), ",") {
+		if _, n, err := net.ParseCIDR(strings.TrimSpace(cidr)); err == nil {
+			nets = append(nets, n)
+		}
+	}
+	var d net.Dialer
+	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if host, _, err := net.SplitHostPort(addr); err == nil && proxy != "" {
+			if ip := net.ParseIP(host); ip != nil {
+				for _, n := range nets {
+					if n.Contains(ip) {
+						return socksDial(ctx, proxy, addr)
+					}
+				}
+			}
+		}
+		return d.DialContext(ctx, network, addr)
+	}
+	return t
+}()
+
 func newProxy(target string) *httputil.ReverseProxy {
 	u := &url.URL{Scheme: "http", Host: target}
 	return &httputil.ReverseProxy{
+		Transport: upstreams,
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(u)
 			r.Out.Host = r.In.Host

@@ -126,13 +126,19 @@ Needs Stripe (test-mode keys to start).
 - **Builders**: each workspace builds in its own BuildKit container (`moby/buildkit:v0.34.0`), so build caches, including cache mounts in users' own Dockerfiles, are never shared; each builder's cache is capped (`BUILD_CACHE_MAX_PER_WORKSPACE`, default 5GB) and idle builders stop after an hour. Builders pull public images through pull-through mirrors of ghcr.io and Docker Hub (content-addressed, so safe to share), which cut a new workspace's first build from ~200s to ~60s; later builds reuse the workspace's cache (a code change rebuilds in ~6s).
 - **Network exposure**: the platform's services (Postgres, NATS, ClickHouse, Valkey, the KMS, the registry, Mailpit) are bound to the VM's loopback, so app and database containers can no longer reach them through the Docker gateway (they could reach the platform database before). Apps' and databases' published ports are loopback-only too, so other containers can't bypass the edge router or reach another workspace's database. Only object storage (authenticated) and the image mirrors are reachable from containers.
 
-## Phase 5c: Multiple hosts (next)
+## Phase 5c: Multiple hosts ✓
 
-Needs a second VM. A node table and agent per host, a scheduler that places deployments and databases by capacity and spreads replicas, private networking across hosts (overlay networks), and images shared through the registry.
+- **Nodes and clusters**: remote nodes are listed in `var/nodes.json` (see `deploy/nodes.example.json`); a cluster is a set of nodes on one private network. `local` is this host (bridge networks); a Swarm cluster uses attachable overlay networks, so services reach each other by name across nodes. Each environment lives in one cluster (`neo env create staging --cluster mini`); new ones go to `default_cluster`, existing ones stayed local. `neo nodes` lists them (for the platform's operators: owners of its built-in workspace).
+- **Scheduling**: replicas spread across a cluster's reachable nodes (fewest of the deployment's replicas first, then the most free memory); databases, read replicas and apps with volumes stay on the node holding their data; job runs go where there's room. Images are built here and copied to the nodes that run them.
+- **Everything works on any node**: health checks, the edge router (through a SOCKS proxy), logs and log search, metrics, the console, backups and restores, point-in-time archives (through a relay to object storage) and restores (which may land on another node), and teardown.
+- **Connection**: one supervised SSH connection from the control plane carries each node's Docker socket, the SOCKS proxy and the storage relay, and reconnects (with backoff) if it drops; nodes are marked unreachable meanwhile. Tested with three Colima VMs on a second Mac (an M2 Pro Mac mini), on Lima's `user-v2` network.
+- Docker's `--format` output loses trailing tabs when trimmed, which dropped containers without labels from the log collector, the metrics sampler and the port rebind (unseen with many containers on one host); short lines are now padded.
 
-## Phase 5d: Firecracker
+In production, nodes would share a private network with the control plane (no tunnel), images would go through a registry with layer dedupe instead of `docker save`/`load`, and a node agent would report capacity and health.
 
-Apps run as Firecracker microVMs instead of containers: OCI images converted to root filesystems, a small init, tap networking, and the node agent starting and stopping them.
+## Phase 5d: Firecracker (next)
+
+Apps run as Firecracker microVMs instead of containers: OCI images converted to root filesystems, a small init, tap networking, and a node agent starting and stopping them. Firecracker needs Linux with KVM: bare-metal servers in production; locally, this Mac's VM (nested virtualization needs an M3 or later, so not the M2 Pro mini).
 
 ## Deferred
 

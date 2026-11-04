@@ -436,12 +436,12 @@ func (s *server) workspaceRepos(ctx context.Context, wsID string) ([]Repo, error
 }
 
 type linkRequest struct {
-	Repo     string `json:"repo"`     // owner/name
-	Branch   string `json:"branch"`   // default: the repository's default branch
-	Dir      string `json:"dir"`      // build from this subdirectory
-	Previews  bool  `json:"previews"`    // pull requests into the branch get preview environments
-	WaitForCI bool  `json:"wait_for_ci"` // pushes deploy once the commit's checks pass
-	Deploy    *bool `json:"deploy"`      // deploy the branch's latest commit now (default true)
+	Repo      string `json:"repo"`        // owner/name
+	Branch    string `json:"branch"`      // default: the repository's default branch
+	Dir       string `json:"dir"`         // build from this subdirectory
+	Previews  bool   `json:"previews"`    // pull requests into the branch get preview environments
+	WaitForCI bool   `json:"wait_for_ci"` // pushes deploy once the commit's checks pass
+	Deploy    *bool  `json:"deploy"`      // deploy the branch's latest commit now (default true)
 }
 
 // linkRepo links a service to a repository branch, and deploys its latest commit.

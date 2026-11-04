@@ -477,6 +477,9 @@ const newWorkspaceHTML = `{{define "content"}}<div class="auth">
 const workspaceHTML = `{{define "crumbs"}}<a href="/">projects</a> / workspace{{end}}
 {{define "content"}}
 <h1>{{.Me.Workspace.Name}} <span class="type">{{.Me.Workspace.Slug}}</span></h1>
+{{if .IsAdmin}}<details class="panel"><summary>Rename workspace</summary><form class="form" method="post" action="/workspace/rename">
+  <label class="grow">Name<input name="name" value="{{.Me.Workspace.Name}}" required></label><button>Rename</button>
+  <p class="hint">The slug, <code>{{.Me.Workspace.Slug}}</code>, stays the same.</p></form></details>{{end}}
 {{with .NewInvite}}<p class="flash">Invitation for {{.Email}} ({{.Role}}). {{if .Emailed}}It's been emailed to them; the link is also here, shown once, in case it doesn't arrive{{else}}Send them this link; it's shown once{{end}}. It works for 7 days:<br><code>{{.URL}}</code></p>{{end}}
 {{with .NewToken}}<p class="flash">New API token "{{$.NewTokenName}}". Copy it now; it isn't shown again:<br><code>{{.}}</code><br>Use it as <code>NEO_TOKEN</code> in CI.</p>{{end}}
 
@@ -494,8 +497,9 @@ const workspaceHTML = `{{define "crumbs"}}<a href="/">projects</a> / workspace{{
   <select name="role" style="font:inherit;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg)">
     <option>developer</option><option>viewer</option><option>admin</option>{{if .IsOwner}}<option>owner</option>{{end}}</select>
   <button>Invite</button></form>
-{{if .Invites}}<div class="card"><table><tr><th>Pending invitation</th><th>Role</th><th>Expires</th></tr>
-{{range .Invites}}<tr><td>{{.Email}}</td><td>{{.Role}}</td><td class="muted">{{utc .ExpiresAt}}</td></tr>{{end}}</table></div>{{end}}
+{{if .Invites}}<div class="card"><table><tr><th>Pending invitation</th><th>Role</th><th>Expires</th><th></th></tr>
+{{range .Invites}}<tr><td>{{.Email}}</td><td>{{.Role}}</td><td class="muted">{{utc .ExpiresAt}}</td>
+<td><form method="post" action="/workspace/invitations/{{.ID}}/revoke" style="margin:0"><input type="hidden" name="back" value="/workspace"><button class="link">Revoke</button></form></td></tr>{{end}}</table></div>{{end}}
 {{end}}
 <p class="muted">Viewers read; developers deploy and change settings; admins also approve deployments, protect environments, delete environments and databases, restore backups and manage members; owners also manage admins and owners.</p>
 

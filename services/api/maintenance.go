@@ -18,15 +18,18 @@ const triggerMaintenance = "maintenance"
 
 func (s *server) rebindPorts() {
 	ctx := context.Background()
-	out, err := dockerOutput(ctx, "ps", "--filter", "label=neo.service",
-		"--format", `{{.Label "neo.service"}}	{{.Label "neo.engine"}}	{{.Label "neo.replica-of"}}	{{.Ports}}`)
-	if err != nil || out == "" {
+	var out string // this only ever applied to the local host, the one that had them
+	if ps, err := dockerOutput(withNode(ctx, fleet.node(localNode)), "ps", "--filter", "label=neo.service",
+		"--format", `{{.Label "neo.service"}}	{{.Label "neo.engine"}}	{{.Label "neo.replica-of"}}	{{.Ports}}`); err == nil {
+		out = ps
+	}
+	if out == "" {
 		return
 	}
 	engines, apps := map[string]bool{}, map[string]bool{}
 	for _, line := range strings.Split(out, "\n") {
-		f := strings.SplitN(line, "\t", 4)
-		if len(f) != 4 || !strings.Contains(f[3], "0.0.0.0:") || f[2] != "" {
+		f := fields(line, 4)
+		if !strings.Contains(f[3], "0.0.0.0:") || f[2] != "" {
 			continue // already loopback-only, or a read replica (no published port of its own)
 		}
 		if f[1] != "" {

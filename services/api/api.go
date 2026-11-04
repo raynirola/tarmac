@@ -112,6 +112,9 @@ func (s *server) ensureService(ctx context.Context, project, env, service, typ s
 func (s *server) describe(ctx context.Context, svc Service, single bool) (Service, error) {
 	svc.Project, svc.Environment, svc.PrivateHost = svc.env.project.Name, svc.env.Name, svc.Name
 	if svc.engineBacked() {
+		if svc.Container != "" {
+			svc.RunsOn = []string{fleet.node(svc.NodeID).ID}
+		}
 		users, err := s.linkedBy(ctx, svc.ID)
 		if err != nil {
 			return svc, err
@@ -120,7 +123,7 @@ func (s *server) describe(ctx context.Context, svc Service, single bool) (Servic
 			svc.LinkedBy = append(svc.LinkedBy, u.Name)
 		}
 		if e, ok := engines.Get(svc.Engine); ok {
-			if single && svc.HostPort > 0 && need(ctx, roleDeveloper) == nil {
+			if single && svc.HostPort > 0 && !fleet.node(svc.NodeID).remote() && need(ctx, roleDeveloper) == nil {
 				svc.ConnURL = e.URL(svc.Credentials, "127.0.0.1", svc.HostPort)
 			}
 			if conf, ok := e.(engines.Configurable); ok {
@@ -141,6 +144,13 @@ func (s *server) describe(ctx context.Context, svc Service, single bool) (Servic
 	switch live, err := s.liveDeployment(ctx, svc.ID); {
 	case err == nil:
 		svc.Live = &live
+		seen := map[string]bool{}
+		for _, in := range live.Instances {
+			if n := fleet.node(in.Node).ID; !seen[n] {
+				seen[n] = true
+				svc.RunsOn = append(svc.RunsOn, n)
+			}
+		}
 	case !errors.Is(err, errNotFound):
 		return svc, err
 	}
@@ -269,6 +279,7 @@ func (s *server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 func (s *server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name, From, TTL string // ttl makes it a preview environment, deleted once it passes
+		Cluster         string // the nodes it runs on (default: the platform's default cluster)
 		Default         bool
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -304,9 +315,18 @@ func (s *server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request)
 		writeErr(w, badRequestf("a preview environment (with a lifetime) can't be the default"))
 		return
 	}
+	if req.Cluster != "" && fleet.clusters[req.Cluster] == nil {
+		writeErr(w, badRequestf("no cluster %q; see neo nodes", req.Cluster))
+		return
+	}
 	e, err := s.createEnvironment(ctx, p, req.Name)
 	if errors.Is(err, errExists) {
 		err = conflictf("%s already has an environment named %s", p.Name, req.Name)
+	}
+	if err == nil && req.Cluster != "" && req.Cluster != e.Cluster {
+		if _, err = s.db.Exec(ctx, `UPDATE environments SET cluster = $2 WHERE id = $1`, e.ID, req.Cluster); err == nil {
+			e.Cluster = req.Cluster
+		}
 	}
 	if err == nil && expires != nil {
 		if _, err = s.db.Exec(ctx, `UPDATE environments SET expires_at = $2 WHERE id = $1`, e.ID, expires); err == nil {
@@ -807,12 +827,7 @@ func (s *server) teardownService(ctx context.Context, svc Service) error {
 		return err
 	}
 	defer unlock()
-	if out, err := dockerOutput(ctx, "ps", "-aq", "--filter", "label=neo.service="+svc.ID); err == nil && out != "" {
-		docker(ctx, io.Discard, append([]string{"rm", "-f"}, strings.Fields(out)...)...)
-	}
-	if out, err := dockerOutput(ctx, "volume", "ls", "-q", "--filter", "label=neo.service="+svc.ID); err == nil && out != "" {
-		docker(ctx, io.Discard, append([]string{"volume", "rm"}, strings.Fields(out)...)...)
-	}
+	removeLabelled(ctx, "neo.service="+svc.ID) // on whichever nodes it ran
 	return s.deleteRoutes(ctx, svc)
 }
 
@@ -836,7 +851,11 @@ func (s *server) teardownEnvironment(ctx context.Context, e Environment) error {
 			return err
 		}
 	}
-	if err := docker(ctx, io.Discard, "network", "rm", envNetwork(e)); err != nil {
+	netCtx := withNode(ctx, fleet.node(localNode))
+	if c := fleet.clusters[e.Cluster]; c != nil && c.overlay() {
+		netCtx = withNode(ctx, fleet.node(c.Manager)) // overlay networks are removed on a manager
+	}
+	if err := docker(netCtx, io.Discard, "network", "rm", envNetwork(e)); err != nil {
 		slog.Debug("removing network", "env", e.ID, "err", err)
 	}
 	return nil

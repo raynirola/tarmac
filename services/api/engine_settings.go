@@ -122,8 +122,8 @@ func replicaHost(svc Service) string             { return svc.Name + "-replica" 
 
 // runningReplicas counts a service's read replica containers.
 func runningReplicas(ctx context.Context, svc Service) int {
-	out, _ := dockerOutput(ctx, "ps", "-aq", "--filter", "label=neo.replica-of="+svc.ID)
-	return len(strings.Fields(out))
+	names, _ := labelled(ctx, "label=neo.replica-of="+svc.ID)
+	return len(names)
 }
 
 // setReadReplicas starts or removes read replicas until svc.ReadReplicas are running,
@@ -174,6 +174,16 @@ func (s *server) startReplica(ctx context.Context, svc Service, rep engines.Repl
 	}
 	defer cleanup()
 	name, volume := replicaContainer(svc, i), replicaContainer(svc, i)+"-data"
+	// A replica stays where its volume is; a new one goes where there's most room.
+	n, ok := fleet.find(volume)
+	if !ok {
+		nodes, err := fleet.placeOn(svc.env.Cluster, 1)
+		if err != nil {
+			return err
+		}
+		n = nodes[0]
+	}
+	ctx = withNode(ctx, n)
 	labels := []string{"--label", "neo.service=" + svc.ID, "--label", "neo.replica-of=" + svc.ID, "--label", "neo.replica=" + strconv.Itoa(i)}
 	if _, err := dockerOutput(ctx, append(append([]string{"volume", "create"}, labels...), volume)...); err != nil {
 		return err
@@ -209,10 +219,5 @@ func (s *server) startReplica(ctx context.Context, svc Service, rep engines.Repl
 
 // removeReplicas deletes all of a service's replicas and their data.
 func removeReplicas(ctx context.Context, svc Service) {
-	if out, _ := dockerOutput(ctx, "ps", "-aq", "--filter", "label=neo.replica-of="+svc.ID); out != "" {
-		docker(ctx, io.Discard, append([]string{"rm", "-f"}, strings.Fields(out)...)...)
-	}
-	if out, _ := dockerOutput(ctx, "volume", "ls", "-q", "--filter", "label=neo.replica-of="+svc.ID); out != "" {
-		docker(ctx, io.Discard, append([]string{"volume", "rm"}, strings.Fields(out)...)...)
-	}
+	removeLabelled(ctx, "neo.replica-of="+svc.ID)
 }

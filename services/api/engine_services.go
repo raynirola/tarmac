@@ -190,8 +190,19 @@ func (s *server) startEngine(ctx context.Context, svc Service) error {
 		return err
 	}
 	defer cleanup()
-	if err := ensureNetwork(ctx, envNetwork(svc.env)); err != nil {
+	if err := ensureEnvNetwork(ctx, svc.env); err != nil {
 		return err
+	}
+	// A database stays on the node holding its data (nodes.go).
+	n, err := s.pinnedNode(ctx, svc)
+	if err != nil {
+		return err
+	}
+	ctx = withNode(ctx, n)
+	if strings.HasPrefix(spec.Image, "neo/") { // built here (the point-in-time archiver); a node pulls public images itself
+		if err := ensureImage(ctx, n, spec.Image, io.Discard); err != nil {
+			return err
+		}
 	}
 
 	container := engineContainer(svc)

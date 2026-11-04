@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -38,10 +37,10 @@ type server struct {
 	store           objectStore
 	logins          *loginLimiter
 	mail            mailer
-	keys            *keyring   // encryption at rest (crypto.go)
-	github          *githubApp // nil unless the GitHub App is configured
-	oauthStates     sync.Map   // nonce → oauthState, for GitHub sign-in and connection flows
-	recoveries      sync.Map   // service ID → recovery: databases being restored to a point in time
+	keys            *keyring      // encryption at rest (crypto.go)
+	github          *githubApp    // nil unless the GitHub App is configured
+	oauthStates     sync.Map      // nonce → oauthState, for GitHub sign-in and connection flows
+	recoveries      sync.Map      // service ID → recovery: databases being restored to a point in time
 	dashboardURL    string        // where invitation links point
 	sourceRetention time.Duration // source archives older than this are deleted
 }
@@ -127,6 +126,12 @@ func main() {
 	} else {
 		go s.encryptLegacyObjects()
 	}
+	if err := loadNodes(s.dataDir); err != nil {
+		fatal("nodes", err)
+	}
+	go s.runTunnel()
+	waitForNodes(20 * time.Second)
+	go s.runFleet()
 	if err := s.recoverInterrupted(ctx); err != nil {
 		fatal("recover interrupted work", err)
 	}
@@ -244,6 +249,7 @@ func main() {
 	rt.HandleFunc("POST /v1/auth/github/device", s.handleStartDevice)
 	rt.HandleFunc("POST /v1/auth/github/device/poll", s.handlePollDevice)
 	rt.HandleFunc("POST /webhooks/github", s.handleGitHubWebhook)
+	rt.HandleFunc("GET /v1/nodes", s.handleNodes)
 	rt.HandleFunc("GET /v1/audit", s.handleAudit)
 	rt.HandleFunc("GET /v1/usage", s.handleUsage)
 
@@ -305,8 +311,8 @@ func (s *server) recoverInterrupted(ctx context.Context) error {
 	if err := s.failInterruptedBackups(ctx); err != nil {
 		return err
 	}
-	if out, err := dockerOutput(ctx, "ps", "-aq", "--filter", "label=neo.run"); err == nil && out != "" {
-		containers = append(containers, strings.Fields(out)...)
+	if names, err := labelled(ctx, "label=neo.run"); err == nil {
+		containers = append(containers, names...)
 	}
 	engineContainers, err := s.failInterruptedServices(ctx)
 	for _, c := range append(containers, engineContainers...) {

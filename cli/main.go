@@ -51,7 +51,7 @@ projects and environments (name environments whatever you like)
   neo project create <name> [--env first-env]
   neo project delete <name> [--yes]
   neo env                                 list the project's environments (★ = default)
-  neo env create <name> [--from env] [--default]
+  neo env create <name> [--from env] [--default] [--cluster c]   the cluster: which nodes it runs on
   neo env clone <from> <name> [--default] copy services, variables and links; fresh databases
   neo env rename <name> <new-name>        its apps' URLs follow
   neo env default <name>                  short URLs, and used when -e is omitted
@@ -117,6 +117,7 @@ deployments
   neo promote <deployment> --to <env>     rebuild its source in another environment
   neo approvals / neo approve <deployment> / neo reject <deployment>
 
+  neo nodes                               the hosts apps run on, by cluster (platform operators)
   neo health                              platform health
 `
 
@@ -146,7 +147,7 @@ func main() {
 		"preview": preview,
 		"signup":  signupCmd, "login": loginCmd, "logout": logoutCmd, "whoami": whoami, "workspace": workspaceCmd,
 		"workspaces": workspaceCmd, "members": membersCmd, "join": joinCmd, "tokens": tokensCmd, "audit": auditCmd, "usage": usageCmd,
-		"password": passwordCmd, "github": githubCmd, "notify": notifyCmd, "notifications": notifyCmd,
+		"password": passwordCmd, "github": githubCmd, "nodes": nodesCmd, "notify": notifyCmd, "notifications": notifyCmd,
 		"deployments": deployments, "logs": logs, "redeploy": redeploy, "rollback": rollback, "cancel": cancelCmd,
 		"health": health,
 	}

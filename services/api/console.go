@@ -81,7 +81,7 @@ func (s *server) handleShell(w http.ResponseWriter, r *http.Request) {
 	if tty {
 		args = append(args, "-t", "-e", "TERM=xterm-256color")
 	}
-	cmd := exec.Command("docker", append(args, container, "sh", "-c", command)...)
+	cmd := dockerCmd(context.Background(), append(args, container, "sh", "-c", command)...)
 
 	conn, buf, err := http.NewResponseController(w).Hijack()
 	if err != nil {
@@ -128,7 +128,7 @@ func (s *server) execCommand(ctx context.Context, svc Service, command string) (
 	}
 	ctx, cancel := context.WithTimeout(ctx, execTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "docker", "exec", container, "sh", "-c", command).CombinedOutput()
+	out, err := dockerCmd(ctx, "exec", container, "sh", "-c", command).CombinedOutput()
 	if len(out) > maxExecOutput {
 		out = append(out[:maxExecOutput], "\n[output truncated]"...)
 	}

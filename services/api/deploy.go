@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"maps"
 	"math/rand/v2"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -228,12 +227,22 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 		return err
 	}
 	defer cleanup()
-	if err := ensureNetwork(ctx, envNetwork(svc.env)); err != nil {
+	if err := ensureEnvNetwork(ctx, svc.env); err != nil {
 		return fmt.Errorf("creating environment network: %w", err)
 	}
-	vols, err := s.prepareVolumes(ctx, svc)
+	replicas := max(svc.Replicas, 1)
+	placement, err := s.placeReplicas(ctx, svc, replicas)
+	if err != nil {
+		return err
+	}
+	vols, err := s.prepareVolumes(withNode(ctx, placement[0]), svc)
 	if err != nil {
 		return fmt.Errorf("preparing volumes: %w", err)
+	}
+	for _, n := range distinctNodes(placement) {
+		if err := ensureImage(ctx, n, image, log); err != nil {
+			return err
+		}
 	}
 	previous, err := s.liveDeployment(ctx, svc.ID)
 	if err != nil && !errors.Is(err, errNotFound) {
@@ -245,7 +254,7 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 		log.step("running pre-deploy command: %s", cfg.PreDeploy)
 		once := container + "-predeploy"
 		args := append([]string{"run", "--rm", "--name", once}, containerArgs(svc, envFile, vols)...)
-		err := docker(ctx, log, append(args, "--entrypoint", "/bin/sh", image, "-c", cfg.PreDeploy)...)
+		err := docker(withNode(ctx, placement[0]), log, append(args, "--entrypoint", "/bin/sh", image, "-c", cfg.PreDeploy)...)
 		if err != nil {
 			docker(context.WithoutCancel(ctx), io.Discard, "rm", "-f", once)
 			return fmt.Errorf("pre-deploy command failed (%w); the previous deployment keeps serving", err)
@@ -283,7 +292,6 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 		}
 	}()
 
-	replicas := max(svc.Replicas, 1)
 	defer func() {
 		if err != nil {
 			bg := context.WithoutCancel(ctx)
@@ -298,12 +306,17 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 		if i > 0 {
 			name = fmt.Sprintf("%s-%d", container, i)
 		}
-		log.step("starting %s %s (replica %d of %d) with %d variables", svc.Type, name, i+1, replicas, len(cfg.Variables))
-		port, err := s.start(ctx, d, svc, image, name, envFile, vols, cfg.StartCommand, log)
+		n := placement[i]
+		where := ""
+		if n.remote() || svc.env.Cluster != localNode {
+			where = " on " + n.ID
+		}
+		log.step("starting %s %s (replica %d of %d)%s with %d variables", svc.Type, name, i+1, replicas, where, len(cfg.Variables))
+		port, err := s.start(withNode(ctx, n), d, svc, image, name, envFile, vols, cfg.StartCommand, log)
 		if err != nil {
 			return err
 		}
-		instances = append(instances, Instance{Container: name, HostPort: port})
+		instances = append(instances, Instance{Container: name, HostPort: port, Node: n.ID})
 		if err := s.setInstances(ctx, d.ID, instances); err != nil {
 			return err
 		}
@@ -316,7 +329,7 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 				check = "a 2xx or 3xx from " + svc.HealthcheckPath
 			}
 			log.step("waiting for %s to answer HTTP on $PORT (%d): %s", in.Container, appPort, check)
-			err = waitHealthy(ctx, in.Container, in.HostPort, svc.HealthcheckPath)
+			err = waitHealthy(ctx, in.Container, hostPortAddr(fleet.node(in.Node), in.HostPort), svc.HealthcheckPath)
 		} else {
 			log.step("checking %s stays up for %s", in.Container, workerSettle)
 			err = waitRunning(ctx, in.Container)
@@ -498,8 +511,9 @@ func (s *server) start(ctx context.Context, d Deployment, svc Service, image, co
 		if used[port] {
 			continue
 		}
-		// Loopback only: the edge router reaches it, other containers can't.
-		run := append(slices.Clone(args), "-p", fmt.Sprintf("127.0.0.1:%d:%d", port, appPort))
+		// Loopback here (the edge router reaches it, other containers can't); on a remote
+		// node, its VM-network address, which the edge reaches through the SSH tunnel.
+		run := append(slices.Clone(args), "-p", fmt.Sprintf("%s:%d:%d", publishIP(nodeOrLocal(ctx)), port, appPort))
 		if err = docker(ctx, log, append(run, cmd...)...); err == nil {
 			return port, nil
 		}
@@ -524,8 +538,8 @@ func crashed(ctx context.Context, container string) (bool, string, error) {
 
 // waitHealthy polls until the app answers: any HTTP response on /, or a 2xx/3xx from path
 // if one is set. It fails if the app crashes or healthTimeout passes.
-func waitHealthy(ctx context.Context, container string, port int, path string) error {
-	client := &http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+func waitHealthy(ctx context.Context, container, addr, path string) error {
+	client := nodeHTTP // reaches remote nodes through the tunnel
 	deadline := time.Now().Add(healthTimeout)
 	last := "no response"
 	for time.Now().Before(deadline) {
@@ -534,7 +548,7 @@ func waitHealthy(ctx context.Context, container string, port int, path string) e
 		} else if dead {
 			return fmt.Errorf("app crashed (exit code %s) before answering HTTP", code)
 		}
-		url := fmt.Sprintf("http://127.0.0.1:%d%s", port, path)
+		url := fmt.Sprintf("http://%s%s", addr, path)
 		if path == "" {
 			url += "/"
 		}
@@ -578,14 +592,45 @@ func waitRunning(ctx context.Context, container string) error {
 }
 
 // deploymentContainers lists the containers of a deployment's replicas.
+// deploymentContainers names a deployment's containers, on every node.
 func deploymentContainers(ctx context.Context, deploymentID string) ([]string, error) {
-	out, err := dockerOutput(ctx, "ps", "-aq", "--filter", "label=neo.deployment="+deploymentID)
-	return strings.Fields(out), err
+	return labelled(ctx, "label=neo.deployment="+deploymentID)
+}
+
+// labelled names the containers matching a docker ps filter, on every reachable node.
+func labelled(ctx context.Context, filter string) ([]string, error) {
+	var names []string
+	for _, n := range fleet.all() {
+		if !n.up.Load() {
+			continue
+		}
+		out, err := dockerOutput(withNode(ctx, n), "ps", "-a", "--format", "{{.Names}}", "--filter", filter)
+		if err != nil {
+			return names, err
+		}
+		for _, name := range strings.Fields(out) {
+			fleet.record(name, n)
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
+// removeContainers removes containers by name, each on its node.
+func removeContainers(ctx context.Context, names []string) {
+	byNode := map[*node][]string{}
+	for _, name := range names {
+		n := fleet.nodeOf(name)
+		byNode[n] = append(byNode[n], name)
+	}
+	for n, group := range byNode {
+		docker(withNode(ctx, n), io.Discard, append([]string{"rm", "-f"}, group...)...)
+	}
 }
 
 func removeDeploymentContainers(ctx context.Context, deploymentID string) {
-	if ids, err := deploymentContainers(ctx, deploymentID); err == nil && len(ids) > 0 {
-		docker(ctx, io.Discard, append([]string{"rm", "-f"}, ids...)...)
+	if names, err := deploymentContainers(ctx, deploymentID); err == nil && len(names) > 0 {
+		removeContainers(ctx, names)
 	}
 }
 
@@ -601,14 +646,26 @@ func ensureNetwork(ctx context.Context, name string) error {
 	return err
 }
 
+// fields splits a tab-separated line of docker --format output into n fields. Empty
+// trailing fields (labels a container doesn't have) may have been trimmed away with the
+// output's trailing whitespace, so short lines are padded.
+func fields(line string, n int) []string {
+	f := strings.SplitN(line, "\t", n)
+	for len(f) < n {
+		f = append(f, "")
+	}
+	return f
+}
+
+// docker runs a docker command on the right node (nodes.go).
 func docker(ctx context.Context, out io.Writer, args ...string) error {
-	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd := dockerCmd(ctx, args...)
 	cmd.Stdout, cmd.Stderr = out, out
 	return cmd.Run()
 }
 
 func dockerOutput(ctx context.Context, args ...string) (string, error) {
-	out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput()
+	out, err := dockerCmd(ctx, args...).CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("%w: %s", err, bytes.TrimSpace(out))
 	}

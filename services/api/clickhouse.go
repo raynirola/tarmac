@@ -167,9 +167,15 @@ func (s *server) ingestAccessLogs() {
 func (s *server) collectMetrics() {
 	for range time.Tick(metricsInterval) {
 		ctx, cancel := context.WithTimeout(context.Background(), metricsInterval)
-		if rows, err := sampleContainers(ctx); err != nil {
-			slog.Warn("sampling containers", "err", err)
-		} else if len(rows) > 0 {
+		var rows [][]byte
+		onEachNode(ctx, func(ctx context.Context) {
+			sampled, err := sampleContainers(ctx)
+			if err != nil {
+				slog.Debug("sampling containers", "node", nodeOrLocal(ctx).ID, "err", err) // e.g. one exited mid-sample
+			}
+			rows = append(rows, sampled...)
+		})
+		if len(rows) > 0 {
 			if err := s.chInsert(ctx, "metrics", rows); err != nil {
 				slog.Warn("dropping metrics", "err", err)
 			}
@@ -188,11 +194,9 @@ func sampleContainers(ctx context.Context) ([][]byte, error) {
 	owners := map[string][2]string{}
 	var names []string
 	for _, line := range strings.Split(ps, "\n") {
-		f := strings.Split(line, "\t")
-		if len(f) == 3 {
-			owners[f[0]] = [2]string{f[1], f[2]}
-			names = append(names, f[0])
-		}
+		f := fields(line, 3)
+		owners[f[0]] = [2]string{f[1], f[2]}
+		names = append(names, f[0])
 	}
 	stats, err := dockerOutput(ctx, append([]string{"stats", "--no-stream", "--format", "{{json .}}"}, names...)...)
 	if err != nil {

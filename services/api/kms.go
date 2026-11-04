@@ -198,7 +198,11 @@ path "auth/token/lookup-self" { capabilities = ["read"] }`, k.key)
 	if err := k.call(ctx, http.MethodPut, "sys/policies/acl/neocloud-platform", root, map[string]string{"policy": policy}, nil); err != nil {
 		return err
 	}
-	var tok struct{ Auth struct{ ClientToken string `json:"client_token"` } }
+	var tok struct {
+		Auth struct {
+			ClientToken string `json:"client_token"`
+		}
+	}
 	if err := k.call(ctx, http.MethodPost, "auth/token/create", root, map[string]any{"policies": []string{"neocloud-platform"},
 		"period": "768h", "no_parent": true, "display_name": "neocloud-platform"}, &tok); err != nil {
 		return err

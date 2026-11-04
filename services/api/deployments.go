@@ -40,7 +40,6 @@ func (s *server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Keep the archive, so the deployment can be rebuilt or promoted later, then unpack it.
 	archive, err := os.CreateTemp(filepath.Join(s.dataDir, "builds"), "upload-*.tar.gz")
 	if err != nil {
 		writeErr(w, err)
@@ -52,24 +51,32 @@ func (s *server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, badRequestf("reading upload: %v", err))
 		return
 	}
-	src := filepath.Join(s.dataDir, "builds", newID())
-	if err := extractArchive(archive.Name(), src); err != nil {
-		os.RemoveAll(src)
-		writeErr(w, badRequestf("reading upload: %v", err))
-		return
-	}
-	key := "sources/" + newID() + ".tar.gz"
-	if _, err := s.putSealed(ctx, svc.env.project.WorkspaceID, sourcesBucket, key, archive.Name()); err != nil {
-		slog.Warn("keeping source archive; this deployment can't be rebuilt or promoted", "err", err)
-		key = ""
-	}
-	d, err := s.startDeployment(ctx, svc, "upload", "", deployPlan{Src: src, SourceKey: key})
+	d, err := s.deployArchive(ctx, svc, archive.Name(), "")
 	if err != nil {
-		os.RemoveAll(src)
 		writeErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, d)
+}
+
+// deployArchive builds and deploys a source tarball. It keeps the archive, so the
+// deployment can be rebuilt or promoted later, then unpacks it to build.
+func (s *server) deployArchive(ctx context.Context, svc Service, archive, reason string) (*Deployment, error) {
+	src := filepath.Join(s.dataDir, "builds", newID())
+	if err := extractArchive(archive, src); err != nil {
+		os.RemoveAll(src)
+		return nil, badRequestf("reading upload: %v", err)
+	}
+	key := "sources/" + newID() + ".tar.gz"
+	if _, err := s.putSealed(ctx, svc.env.project.WorkspaceID, sourcesBucket, key, archive); err != nil {
+		slog.Warn("keeping source archive; this deployment can't be rebuilt or promoted", "err", err)
+		key = ""
+	}
+	d, err := s.startDeployment(ctx, svc, "upload", "", deployPlan{Src: src, SourceKey: key, Reason: reason})
+	if err != nil {
+		os.RemoveAll(src)
+	}
+	return d, err
 }
 
 func (s *server) handleListDeployments(w http.ResponseWriter, r *http.Request) {

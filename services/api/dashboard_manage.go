@@ -1,0 +1,852 @@
+package main
+
+// Dashboard forms for everything the CLI changes: projects, environments, services and
+// their settings, variables, databases, links, volumes, domains, alerts, and deploying
+// source from the browser. Forms run the JSON API's own handlers (viaAPI), so both share
+// validation, permissions and side effects; the audit log records the dashboard route.
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"cmp"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"neocloud/api/engines"
+)
+
+func (s *server) manageRoutes(mux *router) {
+	mux.HandleFunc("GET /assets/dashboard.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		io.WriteString(w, dashboardJS)
+	})
+	mux.HandleFunc("POST /projects", s.actionCreateProject)
+	mux.HandleFunc("POST /p/{project}/delete", s.actionDeleteProject)
+	mux.HandleFunc("POST /p/{project}/variables", s.actionVariables(scopeProject))
+	mux.HandleFunc("POST /p/{project}/environments", s.actionCreateEnvironment)
+	mux.HandleFunc("POST /p/{project}/{env}/settings", s.actionUpdateEnvironment)
+	mux.HandleFunc("POST /p/{project}/{env}/delete", s.actionDeleteEnvironment)
+	mux.HandleFunc("POST /p/{project}/{env}/variables", s.actionVariables(scopeEnvironment))
+	mux.HandleFunc("POST /p/{project}/{env}/services", s.actionCreateService)
+	const svc = "POST /p/{project}/{env}/{service}"
+	mux.HandleFunc(svc+"/deploy", s.actionDeploy)
+	mux.HandleFunc(svc+"/settings", s.actionServiceSettings)
+	mux.HandleFunc(svc+"/delete", s.actionDeleteService)
+	mux.HandleFunc(svc+"/variables", s.actionVariables(scopeService))
+	mux.HandleFunc(svc+"/links", s.actionLink)
+	mux.HandleFunc(svc+"/links/{target}/remove", s.simpleAction(s.handleUnlink, "Unlinked."))
+	mux.HandleFunc(svc+"/volumes", s.actionAddVolume)
+	mux.HandleFunc(svc+"/volumes/remove", s.simpleAction(s.handleRemoveVolume, "Volume removed; its data is deleted."))
+	mux.HandleFunc(svc+"/domains", s.actionAddDomain)
+	mux.HandleFunc(svc+"/domains/{hostname}/remove", s.simpleAction(s.handleRemoveDomain, "Domain removed."))
+	mux.HandleFunc(svc+"/alerts", s.actionAddAlert)
+	mux.HandleFunc(svc+"/alerts/{id}/remove", s.simpleAction(s.handleRemoveAlert, "Alert removed."))
+	mux.HandleFunc("POST /backups/{id}/restore", s.actionRestoreBackup)
+	mux.HandleFunc("POST /workspace/rename", s.actionRenameWorkspace)
+	mux.HandleFunc("POST /workspace/invitations/{id}/revoke", s.simpleAction(s.handleRevokeInvite, "Invitation revoked."))
+}
+
+// apiResponse records an API handler's response for viaAPI.
+type apiResponse struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (a *apiResponse) Header() http.Header { return a.header }
+
+func (a *apiResponse) WriteHeader(code int) {
+	if a.status == 0 {
+		a.status = code
+	}
+}
+
+func (a *apiResponse) Write(b []byte) (int, error) {
+	a.WriteHeader(http.StatusOK)
+	return a.body.Write(b)
+}
+
+// viaAPI runs a JSON API handler for a dashboard form: body is sent as its JSON request,
+// out (if non-nil) receives its response, and pathValues ("service", "web", ...) override
+// the form route's path values. The form's query string is passed along.
+func (s *server) viaAPI(r *http.Request, h http.HandlerFunc, body, out any, pathValues ...string) error {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req := r.Clone(r.Context())
+	req.Body, req.ContentLength = io.NopCloser(bytes.NewReader(b)), int64(len(b))
+	req.Header.Set("Content-Type", "application/json")
+	for i := 0; i+1 < len(pathValues); i += 2 {
+		req.SetPathValue(pathValues[i], pathValues[i+1])
+	}
+	res := &apiResponse{header: http.Header{}}
+	h(res, req)
+	if res.status >= 300 {
+		var e struct {
+			Error string `json:"error"`
+		}
+		json.Unmarshal(res.body.Bytes(), &e)
+		return &apiError{res.status, cmp.Or(e.Error, http.StatusText(res.status))}
+	}
+	if out != nil && res.body.Len() > 0 {
+		return json.Unmarshal(res.body.Bytes(), out)
+	}
+	return nil
+}
+
+// done sends a form back to a page, with its error or a message to show there.
+func done(w http.ResponseWriter, r *http.Request, to string, err error, msg string) {
+	to, frag, _ := strings.Cut(to, "#")
+	q := url.Values{}
+	if err != nil {
+		q.Set("error", err.Error())
+	} else if msg != "" {
+		q.Set("flash", msg)
+	}
+	if len(q) > 0 {
+		to += "?" + q.Encode()
+	}
+	if frag != "" {
+		to += "#" + frag
+	}
+	http.Redirect(w, r, to, http.StatusSeeOther)
+}
+
+// parseForm reads a form's fields into r.PostForm whether it's urlencoded or multipart.
+func parseForm(r *http.Request) {
+	r.ParseMultipartForm(1 << 20) // also parses urlencoded bodies
+}
+
+// backTo is where a form returns: its "back" field (a path on this site), or fallback.
+func backTo(r *http.Request, fallback string) string {
+	if b := r.FormValue("back"); b != "" {
+		return safeNext(b)
+	}
+	return fallback
+}
+
+func envURL(project, env string) string { return "/p/" + project + "/" + env }
+
+func pathURL(r *http.Request) string {
+	u := envURL(r.PathValue("project"), r.PathValue("env"))
+	if svc := r.PathValue("service"); svc != "" {
+		u += "/" + svc
+	}
+	return u
+}
+
+// simpleAction runs an API handler with no request body and returns to the form's page.
+func (s *server) simpleAction(h http.HandlerFunc, msg string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		parseForm(r)
+		err := s.viaAPI(r, h, nil, nil)
+		done(w, r, backTo(r, pathURL(r)), err, msg)
+	}
+}
+
+// --- projects and environments
+
+func (s *server) actionCreateProject(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(r.FormValue("name"))
+	err := s.viaAPI(r, s.handleCreateProject, map[string]string{"name": name, "environment": strings.TrimSpace(r.FormValue("environment"))}, nil)
+	if err != nil {
+		done(w, r, "/", err, "")
+		return
+	}
+	http.Redirect(w, r, "/p/"+name, http.StatusSeeOther)
+}
+
+func (s *server) actionDeleteProject(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("project")
+	var err error
+	if strings.TrimSpace(r.FormValue("confirm")) != name {
+		err = badRequestf("type the project's name, %s, to delete it", name)
+	} else {
+		err = s.viaAPI(r, s.handleDeleteProject, nil, nil)
+	}
+	if err != nil {
+		done(w, r, backTo(r, "/p/"+name), err, "")
+		return
+	}
+	done(w, r, "/", nil, "Deleted "+name+" and everything in it.")
+}
+
+func (s *server) actionCreateEnvironment(w http.ResponseWriter, r *http.Request) {
+	project := r.PathValue("project")
+	body := map[string]any{"name": strings.TrimSpace(r.FormValue("name")), "from": r.FormValue("from"),
+		"ttl": strings.TrimSpace(r.FormValue("ttl")), "default": r.FormValue("default") != ""}
+	var e Environment
+	if err := s.viaAPI(r, s.handleCreateEnvironment, body, &e); err != nil {
+		done(w, r, backTo(r, "/p/"+project), err, "")
+		return
+	}
+	msg := "Created " + e.Name + "."
+	if from := r.FormValue("from"); from != "" {
+		msg = "Cloned " + from + " into " + e.Name + ": services, variables and links, with fresh databases. Deploy its apps to start them."
+	}
+	done(w, r, envURL(project, e.Name), nil, msg)
+}
+
+// actionUpdateEnvironment changes whichever of name, default, ttl and protected the form sends.
+func (s *server) actionUpdateEnvironment(w http.ResponseWriter, r *http.Request) {
+	parseForm(r)
+	body := map[string]any{}
+	if r.PostForm.Has("name") {
+		body["name"] = strings.TrimSpace(r.PostFormValue("name"))
+	}
+	if r.PostForm.Has("default") {
+		body["default"] = true
+	}
+	if r.PostForm.Has("ttl") {
+		body["ttl"] = strings.TrimSpace(r.PostFormValue("ttl"))
+	}
+	if r.PostForm.Has("protected") {
+		body["protected"] = r.PostFormValue("protected") == "1"
+	}
+	var e Environment
+	if err := s.viaAPI(r, s.handleUpdateEnvironment, body, &e); err != nil {
+		done(w, r, pathURL(r), err, "")
+		return
+	}
+	done(w, r, envURL(r.PathValue("project"), e.Name), nil, "Saved.")
+}
+
+func (s *server) actionDeleteEnvironment(w http.ResponseWriter, r *http.Request) {
+	project, env := r.PathValue("project"), r.PathValue("env")
+	if err := s.viaAPI(r, s.handleDeleteEnvironment, nil, nil); err != nil {
+		done(w, r, envURL(project, env), err, "")
+		return
+	}
+	done(w, r, "/p/"+project, nil, "Deleted "+env+" and everything in it.")
+}
+
+// --- services
+
+// actionCreateService creates an app, worker or scheduled job, or (kind = an engine) a
+// database, cache, queue or bucket.
+func (s *server) actionCreateService(w http.ResponseWriter, r *http.Request) {
+	kind, name := r.FormValue("kind"), strings.TrimSpace(r.FormValue("name"))
+	var body map[string]string
+	if runsCode(kind) {
+		body = map[string]string{"name": name, "type": kind, "start_command": strings.TrimSpace(r.FormValue("start_command")),
+			"schedule": strings.TrimSpace(r.FormValue("schedule")), "healthcheck_path": strings.TrimSpace(r.FormValue("healthcheck_path"))}
+	} else {
+		body = map[string]string{"engine": kind, "name": name, "version": r.FormValue("version"), "link": r.FormValue("link"),
+			"prefix": strings.TrimSpace(r.FormValue("prefix"))}
+	}
+	var svc Service
+	if err := s.viaAPI(r, s.handleCreateService, body, &svc); err != nil {
+		done(w, r, pathURL(r)+"#new-service", err, "")
+		return
+	}
+	msg := "Created " + svc.Name + ". Deploy its code below."
+	if svc.Engine != "" {
+		msg = "Creating " + svc.Name + "; it's ready in a few seconds."
+		if l := r.FormValue("link"); l != "" {
+			msg += " " + l + " gets its variables once it is."
+		}
+	}
+	done(w, r, pathURL(r)+"/"+svc.Name, nil, msg)
+}
+
+func (s *server) actionDeleteService(w http.ResponseWriter, r *http.Request) {
+	if err := s.viaAPI(r, s.handleDeleteService, nil, nil); err != nil {
+		done(w, r, pathURL(r), err, "")
+		return
+	}
+	done(w, r, envURL(r.PathValue("project"), r.PathValue("env")), nil, "Deleted "+r.PathValue("service")+".")
+}
+
+// actionServiceSettings saves whichever settings the form sends; with redeploy=1 it then
+// redeploys, so start commands, healthchecks and replicas take effect now.
+func (s *server) actionServiceSettings(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.pathService(r)
+	if err == nil {
+		svc, err = s.describe(r.Context(), svc, false)
+	}
+	if err != nil {
+		done(w, r, pathURL(r), err, "")
+		return
+	}
+	parseForm(r)
+	str := func(key string) *string {
+		if !r.PostForm.Has(key) {
+			return nil
+		}
+		v := strings.TrimSpace(r.PostFormValue(key))
+		return &v
+	}
+	num := func(key string) *int {
+		v := str(key)
+		if v == nil || *v == "" {
+			return nil
+		}
+		n, perr := strconv.Atoi(*v)
+		if perr != nil {
+			err = badRequestf("%s: a whole number, please", strings.ReplaceAll(key, "_", " "))
+		}
+		return &n
+	}
+	set := serviceSettings{StartCommand: str("start_command"), PreDeploy: str("pre_deploy"), Schedule: str("schedule"),
+		HealthcheckPath: str("healthcheck_path"), BackupSchedule: str("backup_schedule"),
+		Replicas: num("replicas"), BackupRetention: num("backup_retention"), ReadReplicas: num("read_replicas")}
+	for k, v := range r.PostForm {
+		if key, ok := strings.CutPrefix(k, "setting."); ok && strings.TrimSpace(v[0]) != svc.Settings[key] {
+			if set.Settings == nil {
+				set.Settings = map[string]string{}
+			}
+			set.Settings[key] = strings.TrimSpace(v[0])
+		}
+	}
+	if err == nil && reflect.ValueOf(set).IsZero() {
+		err = badRequestf("nothing to change")
+	}
+	if err == nil {
+		err = s.viaAPI(r, s.handleUpdateService, set, nil)
+	}
+	if err != nil {
+		done(w, r, pathURL(r)+"#settings", err, "")
+		return
+	}
+	if r.PostFormValue("redeploy") == "1" && svc.Live != nil {
+		d, err := s.redeploy(context.WithoutCancel(r.Context()), svc)
+		if err != nil {
+			done(w, r, pathURL(r)+"#settings", err, "")
+			return
+		}
+		http.Redirect(w, r, "/deployments/"+d.ID, http.StatusSeeOther)
+		return
+	}
+	msg := "Saved."
+	if runsCode(svc.Type) && svc.Live != nil {
+		msg = "Saved. Schedules apply now; everything else applies from the next deploy."
+	}
+	done(w, r, pathURL(r)+"#settings", nil, msg)
+}
+
+// actionVariables sets variables pasted as KEY=value lines (a .env file works) and
+// unsets those named in "unset", then redeploys what's live and affected.
+func (s *server) actionVariables(scope string) http.HandlerFunc {
+	h := s.handleUpdateVariables(scope)
+	return func(w http.ResponseWriter, r *http.Request) {
+		back := backTo(r, pathURL(r)) + "#variables"
+		set, err := parseDotenv(r.FormValue("set"))
+		var res struct {
+			Deployments []Deployment `json:"deployments"`
+		}
+		if err == nil {
+			err = s.viaAPI(r, h, map[string]any{"set": set, "unset": r.Form["unset"]}, &res)
+		}
+		msg := "Saved; it applies from the next deploy."
+		if n := len(res.Deployments); n == 1 {
+			msg = "Saved. Redeploying " + res.Deployments[0].Service + " with the new values."
+		} else if n > 1 {
+			msg = fmt.Sprintf("Saved. Redeploying %d services with the new values.", n)
+		}
+		done(w, r, back, err, msg)
+	}
+}
+
+// parseDotenv reads KEY=value lines, skipping blanks, comments and "export ".
+func parseDotenv(text string) (map[string]string, error) {
+	vars := map[string]string{}
+	for i, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(strings.TrimPrefix(line, "export "), "=")
+		if !ok {
+			return nil, badRequestf("line %d: use KEY=value", i+1)
+		}
+		value = strings.TrimSpace(value)
+		if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0] {
+			value = value[1 : len(value)-1]
+		}
+		vars[strings.TrimSpace(key)] = value
+	}
+	return vars, nil
+}
+
+// actionLink links a database to a service. From an app's page, "target" names the
+// database; from a database's page, "service" names the app.
+func (s *server) actionLink(w http.ResponseWriter, r *http.Request) {
+	prefix := strings.TrimSpace(r.FormValue("prefix"))
+	var err error
+	var msg string
+	if app := r.FormValue("service"); app != "" {
+		err = s.viaAPI(r, s.handleLink, map[string]string{"target": r.PathValue("service"), "prefix": prefix}, nil, "service", app)
+		msg = "Linked to " + app + "; it redeploys with the variables if it's live."
+	} else {
+		err = s.viaAPI(r, s.handleLink, map[string]string{"target": r.FormValue("target"), "prefix": prefix}, nil)
+		msg = "Linked " + r.FormValue("target") + "; this service redeploys with its variables if it's live."
+	}
+	done(w, r, pathURL(r)+"#links", err, msg)
+}
+
+func (s *server) actionAddVolume(w http.ResponseWriter, r *http.Request) {
+	err := s.viaAPI(r, s.handleAddVolume, map[string]string{"path": strings.TrimSpace(r.FormValue("path"))}, nil)
+	done(w, r, pathURL(r)+"#volumes", err, "Volume added; it's mounted from the next deploy.")
+}
+
+func (s *server) actionAddDomain(w http.ResponseWriter, r *http.Request) {
+	err := s.viaAPI(r, s.handleAddDomain, map[string]string{"hostname": strings.TrimSpace(r.FormValue("hostname"))}, nil)
+	done(w, r, pathURL(r)+"#domains", err, "Domain added.")
+}
+
+func (s *server) actionAddAlert(w http.ResponseWriter, r *http.Request) {
+	threshold, err := strconv.ParseFloat(strings.TrimSpace(r.FormValue("threshold")), 64)
+	if err != nil {
+		err = badRequestf("the threshold is a number, e.g. 5")
+	}
+	window, _ := strconv.Atoi(r.FormValue("window_minutes"))
+	if err == nil {
+		err = s.viaAPI(r, s.handleAddAlert, map[string]any{"metric": r.FormValue("metric"), "threshold": threshold,
+			"window_minutes": window, "webhook_url": strings.TrimSpace(r.FormValue("webhook_url"))}, nil)
+	}
+	done(w, r, pathURL(r)+"#alerts", err, "Alert added.")
+}
+
+func (s *server) actionRestoreBackup(w http.ResponseWriter, r *http.Request) {
+	var res struct{ Into string }
+	err := s.viaAPI(r, s.handleRestore, map[string]string{"environment": r.FormValue("environment"),
+		"service": strings.TrimSpace(r.FormValue("service"))}, &res)
+	done(w, r, backTo(r, "/")+"#backups", err, "Restored backup "+r.PathValue("id")+" into "+res.Into+".")
+}
+
+func (s *server) actionRenameWorkspace(w http.ResponseWriter, r *http.Request) {
+	err := s.viaAPI(r, s.handleUpdateWorkspace, map[string]string{"name": r.FormValue("name")}, nil)
+	done(w, r, "/workspace", err, "Renamed.")
+}
+
+// --- deploying from the browser
+
+// actionDeploy deploys source sent from the dashboard: a folder (files plus their
+// relative paths), a .zip or .tar.gz archive, or a public Git repository's branch or tag.
+func (s *server) actionDeploy(w http.ResponseWriter, r *http.Request) {
+	back := pathURL(r) + "#deploy"
+	svc, err := s.pathService(r)
+	if err == nil && svc.engineBacked() {
+		err = badRequestf("%s is a %s; only apps, workers and jobs are deployed from source", svc.Name, svc.Type)
+	}
+	if err != nil {
+		done(w, r, back, err, "")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxUpload)
+	if err := r.ParseMultipartForm(32 << 20); err != nil && !errors.Is(err, http.ErrNotMultipart) {
+		done(w, r, back, badRequestf("reading upload: %v", err), "")
+		return
+	}
+	if r.MultipartForm != nil {
+		defer r.MultipartForm.RemoveAll()
+	}
+	files := func(key string) []*multipart.FileHeader {
+		if r.MultipartForm == nil {
+			return nil
+		}
+		return r.MultipartForm.File[key]
+	}
+	ctx := context.WithoutCancel(r.Context())
+	stage, err := os.MkdirTemp(filepath.Join(s.dataDir, "builds"), "stage-*")
+	if err != nil {
+		done(w, r, back, err, "")
+		return
+	}
+	defer os.RemoveAll(stage)
+
+	root, reason := stage, ""
+	switch gitURL := strings.TrimSpace(r.FormValue("git_url")); {
+	case gitURL != "":
+		ref := strings.TrimSpace(r.FormValue("git_ref"))
+		reason, err = cloneRepo(ctx, gitURL, ref, stage)
+	case len(files("files")) > 0:
+		uploads := files("files")
+		err = writeUploadedFiles(stage, r.FormValue("manifest"), uploads)
+		reason = fmt.Sprintf("uploaded a folder from the dashboard (%d files)", len(uploads))
+	case len(files("archive")) == 1:
+		a := files("archive")[0]
+		root, err = unpackUpload(a, stage)
+		reason = "uploaded " + filepath.Base(a.Filename) + " from the dashboard"
+	default:
+		err = badRequestf("choose a folder or an archive to upload, or enter a Git URL")
+	}
+	auditNote(r.Context(), "source", reason)
+	var archive string
+	if err == nil {
+		archive, err = tarDir(root, filepath.Join(s.dataDir, "builds"))
+	}
+	var d *Deployment
+	if err == nil {
+		defer os.Remove(archive)
+		d, err = s.deployArchive(ctx, svc, archive, reason)
+	}
+	if err != nil {
+		done(w, r, back, err, "")
+		return
+	}
+	http.Redirect(w, r, "/deployments/"+d.ID, http.StatusSeeOther)
+}
+
+// cloneRepo shallow-clones a public HTTPS repository's branch or tag (default: its
+// default branch) into dst, without its .git directory. It returns a description of
+// the source with any credentials in the URL redacted.
+func cloneRepo(ctx context.Context, rawURL, ref, dst string) (string, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return "", badRequestf("Git URLs start with https://, e.g. https://github.com/owner/repo")
+	}
+	if strings.HasPrefix(ref, "-") {
+		return "", badRequestf("%q isn't a branch or tag", ref)
+	}
+	what := "cloned " + u.Redacted()
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	// HTTPS only, also for redirects and submodules: no file://, ssh or ext:: transports.
+	args := []string{"-c", "credential.helper=", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "clone", "--depth", "1", "--single-branch", "--no-tags"}
+	if ref != "" {
+		args, what = append(args, "--branch", ref), what+" at "+ref
+	}
+	cmd := exec.CommandContext(ctx, "git", append(args, "--", rawURL, dst)...)
+	// Public repositories only: the host's git config and credential helpers (its
+	// keychain, its insteadOf rewrites) must never apply to a workspace's clone.
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=true", "SSH_ASKPASS=true",
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GCM_INTERACTIVE=never")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		msg := strings.TrimSpace(strings.ReplaceAll(string(out), rawURL, u.Redacted()))
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			msg = "timed out after 5 minutes"
+		}
+		return what, badRequestf("git clone failed: %s", cmp.Or(msg, err.Error()))
+	}
+	return what, os.RemoveAll(filepath.Join(dst, ".git"))
+}
+
+// writeUploadedFiles writes a folder upload into dst: manifest is a JSON array of the
+// files' paths in it, in order. Browsers don't send file modes, so everything is 0644.
+func writeUploadedFiles(dst, manifest string, files []*multipart.FileHeader) error {
+	var paths []string
+	if err := json.Unmarshal([]byte(manifest), &paths); err != nil || len(paths) != len(files) {
+		return badRequestf("reading upload: the file list doesn't match the %d files sent", len(files))
+	}
+	root, err := os.OpenRoot(dst)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	for i, fh := range files {
+		name := path.Clean(strings.TrimPrefix(paths[i], "/"))
+		if name == "." || strings.HasPrefix(name, "../") {
+			return badRequestf("reading upload: bad path %q", paths[i])
+		}
+		if err := writeRootFile(root, name, 0o644, func(w io.Writer) error {
+			f, err := fh.Open()
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			_, err = io.Copy(w, f)
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeRootFile(root *os.Root, name string, mode fs.FileMode, write func(io.Writer) error) error {
+	if dir := path.Dir(name); dir != "." {
+		if err := root.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	f, err := root.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	return errors.Join(write(f), f.Close())
+}
+
+// maxUnpacked caps how much an uploaded archive may expand to.
+const maxUnpacked = 2 << 30
+
+// unpackUpload unpacks a .zip or .tar.gz into dst and returns the folder to build: dst,
+// or its only folder when the archive wraps everything in one (as GitHub's downloads do).
+func unpackUpload(fh *multipart.FileHeader, dst string) (string, error) {
+	f, err := fh.Open()
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	name := strings.ToLower(fh.Filename)
+	switch {
+	case strings.HasSuffix(name, ".zip"):
+		err = extractZip(f, fh.Size, dst)
+	case strings.HasSuffix(name, ".tar.gz"), strings.HasSuffix(name, ".tgz"):
+		err = extractTarGz(f, dst)
+	default:
+		return "", badRequestf("archives can be .zip, .tar.gz or .tgz (got %s)", filepath.Base(fh.Filename))
+	}
+	if err != nil {
+		return "", badRequestf("reading %s: %v", filepath.Base(fh.Filename), err)
+	}
+	os.RemoveAll(filepath.Join(dst, "__MACOSX")) // Finder's zips carry resource forks
+	entries, err := os.ReadDir(dst)
+	if err != nil {
+		return "", err
+	}
+	if len(entries) == 1 && entries[0].IsDir() {
+		return filepath.Join(dst, entries[0].Name()), nil
+	}
+	return dst, nil
+}
+
+// extractZip unpacks a zip into dst through os.Root, so entries can't escape it;
+// symlinks are skipped.
+func extractZip(r io.ReaderAt, size int64, dst string) error {
+	zr, err := zip.NewReader(r, size)
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(dst)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	var total int64
+	for _, zf := range zr.File {
+		name := path.Clean(zf.Name)
+		mode := zf.Mode()
+		switch {
+		case mode.IsDir():
+			if err := root.MkdirAll(name, 0o755); err != nil {
+				return err
+			}
+		case mode.IsRegular():
+			err := writeRootFile(root, name, mode.Perm()|0o600, func(w io.Writer) error {
+				rc, err := zf.Open()
+				if err != nil {
+					return err
+				}
+				defer rc.Close()
+				n, err := io.Copy(w, io.LimitReader(rc, maxUnpacked-total+1))
+				if total += n; total > maxUnpacked {
+					return errors.New("it unpacks to more than 2 GB")
+				}
+				return err
+			})
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// tarDir packs dir's regular files into a new .tar.gz in tmpDir and returns its path.
+func tarDir(dir, tmpDir string) (string, error) {
+	f, err := os.CreateTemp(tmpDir, "upload-*.tar.gz")
+	if err != nil {
+		return "", err
+	}
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	count := 0
+	err = filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if e.IsDir() && e.Name() == ".git" {
+			return filepath.SkipDir
+		}
+		if !e.Type().IsRegular() {
+			return nil
+		}
+		info, err := e.Info()
+		if err != nil {
+			return err
+		}
+		h, err := tar.FileInfoHeader(info, "")
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		h.Name, h.Uname, h.Gname = filepath.ToSlash(rel), "", ""
+		src, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		defer src.Close()
+		if err := tw.WriteHeader(h); err != nil {
+			return err
+		}
+		count++
+		_, err = io.Copy(tw, src)
+		return err
+	})
+	err = errors.Join(err, tw.Close(), gz.Close(), f.Close())
+	if err == nil && count == 0 {
+		err = badRequestf("there are no files to deploy")
+	}
+	if err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+// --- page data
+
+// engineChoice is an engine on the new-service form.
+type engineChoice struct {
+	Type, Name, Category string
+	Versions             []string
+}
+
+func engineChoices() []engineChoice {
+	var out []engineChoice
+	for _, e := range engines.All() {
+		out = append(out, engineChoice{Type: e.Type(), Name: e.Name(), Category: e.Category(), Versions: e.Versions()})
+	}
+	return out
+}
+
+// kv is a variable as the dashboard shows it; Value is empty for viewers.
+type kv struct{ Key, Value string }
+
+func visibleVars(vars map[string]string, show bool) []kv {
+	var out []kv
+	for _, k := range sortedKeys(vars) {
+		v := ""
+		if show {
+			v = vars[k]
+		}
+		out = append(out, kv{k, v})
+	}
+	return out
+}
+
+// linkChoices lists the services in svc's environment it could be linked with: for an
+// app, databases it isn't linked to; for a database, apps not linked to it.
+func linkChoices(svc Service, all []Service) []string {
+	linked := map[string]bool{}
+	for _, l := range svc.Links {
+		linked[l.Target] = true
+	}
+	for _, u := range svc.LinkedBy {
+		linked[u] = true
+	}
+	var out []string
+	for _, o := range all {
+		if o.Name != svc.Name && !linked[o.Name] && o.engineBacked() != svc.engineBacked() {
+			out = append(out, o.Name)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// dashboardJS enhances forms that work without it: the new-service form shows the fields
+// for the chosen kind, and folder uploads send relative paths with progress.
+const dashboardJS = `"use strict";
+(() => {
+  // A form's message shows once: drop it from the URL, so refreshes don't repeat it.
+  const here = new URL(location.href);
+  if (here.searchParams.has("flash") || here.searchParams.has("error")) {
+    here.searchParams.delete("flash");
+    here.searchParams.delete("error");
+    history.replaceState(null, "", here);
+  }
+
+  const kind = document.getElementById("svc-kind");
+  if (kind) {
+    const form = kind.form, version = form.elements.version;
+    const sync = () => {
+      const k = kind.value, code = ["app", "worker", "cron"].includes(k);
+      for (const el of form.querySelectorAll("[data-for]")) {
+        const f = el.dataset.for;
+        el.hidden = !(f === k || (f === "code" && code) || (f === "engine" && !code));
+      }
+      const versions = (kind.selectedOptions[0].dataset.versions || "").split(",").filter(Boolean);
+      version.replaceChildren(new Option("latest (" + (versions[0] || "default") + ")", ""), ...versions.map(v => new Option(v, v)));
+      form.elements.name.placeholder = code ? "web" : k;
+    };
+    kind.addEventListener("change", sync);
+    sync();
+  }
+
+  // A folder upload: skip what deploys never need, like neo deploy does. With a
+  // .gitignore, skip what it lists; without one, VCS, dependency and .env files.
+  const folder = document.getElementById("deploy-folder");
+  if (!folder) return;
+  const glob = pattern => {
+    const dirOnly = pattern.endsWith("/");
+    if (dirOnly) pattern = pattern.slice(0, -1);
+    const anchored = pattern.includes("/");
+    pattern = pattern.replace(/^\//, "");
+    const esc = s => s.replace(/[.+^$(){}|\\[\]]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]");
+    const re = new RegExp("^" + pattern.split("**").map(esc).join(".*") + "$");
+    return path => {
+      const parts = path.split("/");
+      for (let i = 1; i <= parts.length; i++) {
+        if (dirOnly && i === parts.length) break;
+        if (re.test(anchored ? parts.slice(0, i).join("/") : parts[i - 1])) return true;
+      }
+      return false;
+    };
+  };
+  folder.addEventListener("submit", async ev => {
+    ev.preventDefault();
+    const status = folder.querySelector("[data-status]"), button = folder.querySelector("button");
+    const all = [...folder.elements.files.files];
+    const rel = f => f.webkitRelativePath.split("/").slice(1).join("/") || f.name;
+    const gitignore = all.find(f => rel(f) === ".gitignore");
+    let skip;
+    if (gitignore) {
+      const rules = (await gitignore.text()).split("\n").map(l => l.trim())
+        .filter(l => l && !l.startsWith("#") && !l.startsWith("!")).map(glob);
+      skip = p => p.split("/")[0] === ".git" || rules.some(r => r(p));
+    } else {
+      const never = new Set([".git", "node_modules", "vendor", ".venv", "__pycache__", ".DS_Store", ".env"]);
+      skip = p => p.split("/").some(part => never.has(part));
+    }
+    const keep = all.filter(f => !skip(rel(f)));
+    if (!keep.length) {
+      status.textContent = "Nothing to upload: every file in that folder is skipped.";
+      return;
+    }
+    const data = new FormData();
+    data.append("manifest", JSON.stringify(keep.map(rel)));
+    for (const f of keep) data.append("files", f);
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", folder.action);
+    xhr.upload.onprogress = e => {
+      if (e.lengthComputable) status.textContent = "Uploading " + keep.length + " files (" + (all.length - keep.length) + " skipped): " + Math.round(e.loaded / e.total * 100) + "%";
+    };
+    xhr.upload.onload = () => { status.textContent = "Uploaded; starting the build..."; };
+    xhr.onload = () => { location.href = xhr.responseURL; };
+    xhr.onerror = () => { status.textContent = "The upload failed; check the connection and try again."; button.disabled = false; };
+    button.disabled = true;
+    xhr.send(data);
+  });
+})();
+`

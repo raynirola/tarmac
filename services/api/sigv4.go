@@ -42,7 +42,9 @@ func uriEncode(s string, path bool) string {
 }
 
 // signV4 signs req for S3 at now, with an unsigned (streamed) body.
-func signV4(req *http.Request, c s3Credentials, now time.Time) { signV4Payload(req, c, now, "UNSIGNED-PAYLOAD") }
+func signV4(req *http.Request, c s3Credentials, now time.Time) {
+	signV4Payload(req, c, now, "UNSIGNED-PAYLOAD")
+}
 
 // signV4Payload signs every header req has so far, plus host.
 func signV4Payload(req *http.Request, c s3Credentials, now time.Time, payloadHash string) {

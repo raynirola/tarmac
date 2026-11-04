@@ -228,13 +228,22 @@ func (s *server) runJob(ctx context.Context, run Run, svc Service, d Deployment,
 		return err
 	}
 	defer cleanup()
+	placement, err := s.placeReplicas(ctx, svc, 1)
+	if err != nil {
+		return err
+	}
+	ctx = withNode(ctx, placement[0])
 	vols, err := s.prepareVolumes(ctx, svc)
 	if err != nil {
 		return err
 	}
-	if err := ensureNetwork(ctx, envNetwork(svc.env)); err != nil {
+	if err := ensureEnvNetwork(ctx, svc.env); err != nil {
 		return err
 	}
+	if err := ensureImage(ctx, placement[0], d.Image, log); err != nil {
+		return err
+	}
+	s.db.Exec(ctx, `UPDATE job_runs SET node_id = $2 WHERE id = $1`, run.ID, placement[0].ID)
 	name := "neo-" + svc.ID + "-run-" + run.ID
 	args := append([]string{"run", "--rm", "--name", name, "--memory", "512m", "--cpus", "1"},
 		containerArgs(svc, envFile, vols, "neo.run="+run.ID)...)
