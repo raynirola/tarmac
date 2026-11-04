@@ -467,7 +467,7 @@ func nodeInfos() []NodeInfo {
 	return out
 }
 
-// handleNodes lists the nodes, for the platform's operators (owners of the built-in workspace).
+// handleNodes lists the nodes, for the platform's operators.
 func (s *server) handleNodes(w http.ResponseWriter, r *http.Request) {
 	if err := s.needOperator(r.Context()); err != nil {
 		writeErr(w, err)
@@ -476,13 +476,14 @@ func (s *server) handleNodes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, nodeInfos())
 }
 
-// needOperator allows the platform's operators: owners of its built-in workspace.
+// needOperator allows the platform's operators: accounts flagged by whoever runs the
+// platform (`just operator <email>`), whatever their workspaces.
 func (s *server) needOperator(ctx context.Context) error {
 	p, _ := principalFrom(ctx)
-	var role string
-	s.db.QueryRow(ctx, `SELECT role FROM memberships WHERE workspace_id = 'ws_default' AND user_id = $1`, p.User.ID).Scan(&role)
-	if role != "owner" {
-		return &apiError{http.StatusForbidden, "this is for the platform's operators (owners of its built-in workspace)"}
+	var operator bool
+	s.db.QueryRow(ctx, `SELECT operator FROM users WHERE id = $1`, p.User.ID).Scan(&operator)
+	if !operator {
+		return &apiError{http.StatusForbidden, "this is for the platform's operators"}
 	}
 	return nil
 }

@@ -15,7 +15,7 @@ tarmac deploy
 
 ## Getting started
 
-Sign up first; the first account owns everything already on the platform:
+Sign up first; each account gets a workspace of its own:
 
 ```bash
 tarmac signup --email you@example.com      # prompts for a password; or open http://localhost:8080

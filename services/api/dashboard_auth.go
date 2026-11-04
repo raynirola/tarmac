@@ -72,12 +72,6 @@ func setWorkspaceCookie(w http.ResponseWriter, slug string) {
 }
 
 func (s *server) pageLogin(w http.ResponseWriter, r *http.Request) {
-	var users int
-	s.db.QueryRow(r.Context(), `SELECT count(*) FROM users`).Scan(&users)
-	if users == 0 {
-		http.Redirect(w, r, "/signup", http.StatusSeeOther)
-		return
-	}
 	render(w, loginPage, map[string]any{"Title": "Sign in", "Next": safeNext(r.URL.Query().Get("next")), "GitHub": s.github != nil})
 }
 
@@ -108,9 +102,7 @@ func (s *server) actionLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) pageSignup(w http.ResponseWriter, r *http.Request) {
-	var users int
-	s.db.QueryRow(r.Context(), `SELECT count(*) FROM users`).Scan(&users)
-	render(w, signupPage, map[string]any{"Title": "Create your account", "First": users == 0, "GitHub": s.github != nil,
+	render(w, signupPage, map[string]any{"Title": "Create your account", "GitHub": s.github != nil,
 		"Invite": r.URL.Query().Get("invite"), "Email": r.URL.Query().Get("email")})
 }
 
@@ -437,7 +429,6 @@ const resetHTML = `{{define "content"}}<div class="auth">
 
 const signupHTML = `{{define "content"}}<div class="auth">
 <h1>Create your account</h1>
-{{if .First}}<p class="flash">You're the first user: you'll own this platform's existing projects.</p>{{end}}
 {{if .Invite}}<p class="muted">You'll join the workspace that invited you.</p>{{end}}
 {{if .Err}}<p class="err">{{.Err}}</p>{{end}}
 <form method="post" action="/signup">

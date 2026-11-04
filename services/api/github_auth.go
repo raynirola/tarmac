@@ -365,7 +365,7 @@ func (s *server) githubSignIn(ctx context.Context, gu ghUser, current *User) (Us
 	if invites > 0 {
 		err = s.acceptInvitationsFor(ctx, u)
 	} else {
-		err = s.placeNewUser(ctx, u, users == 0, "")
+		err = s.placeNewUser(ctx, u, "")
 	}
 	s.writeAudit(nil, u, "", "dashboard", "account.signup", u.Email, http.StatusCreated, map[string]any{"via": "github", "github": gu.Login})
 	return u, err

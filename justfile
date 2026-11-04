@@ -58,6 +58,10 @@ ps:
 psql:
     psql "$DATABASE_URL"
 
+# Make an account a platform operator (it can see and manage the nodes)
+operator email:
+    echo "UPDATE users SET operator = true WHERE email = lower(:'email')" | psql "$DATABASE_URL" -v email='{{email}}'
+
 # Run only the control-plane API
 api:
     go run ./services/api

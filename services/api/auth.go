@@ -386,9 +386,8 @@ func (l *loginLimiter) fail(key string) {
 
 // --- account handlers
 
-// signup creates a user. The very first user owns the built-in default workspace (and
-// the projects already in it); later ones join a workspace through an invitation, or
-// get a new workspace of their own. TARMAC_SIGNUP=invite allows only invited signups.
+// signup creates a user, who joins a workspace through an invitation or gets a new one
+// of their own. TARMAC_SIGNUP=invite allows only invited signups (and the first account).
 func (s *server) signup(ctx context.Context, email, name, password, invite string) (User, error) {
 	email, err := checkCredentials(email, password)
 	if err != nil {
@@ -411,19 +410,16 @@ func (s *server) signup(ctx context.Context, email, name, password, invite strin
 	if err != nil {
 		return u, err
 	}
-	return u, s.placeNewUser(ctx, u, users == 0, invite)
+	return u, s.placeNewUser(ctx, u, invite)
 }
 
-// placeNewUser gives a new account its first workspace: the built-in one for the very
-// first account, the inviting one, or a new one of its own.
-func (s *server) placeNewUser(ctx context.Context, u User, first bool, invite string) error {
+// placeNewUser gives a new account its first workspace: the inviting one, or a new one
+// of its own.
+func (s *server) placeNewUser(ctx context.Context, u User, invite string) error {
 	var err error
-	switch {
-	case first:
-		_, err = s.db.Exec(ctx, `INSERT INTO memberships (workspace_id, user_id, role) VALUES ('ws_default', $1, 'owner')`, u.ID)
-	case invite != "":
+	if invite != "" {
 		_, err = s.acceptInvitation(ctx, u, invite)
-	default:
+	} else {
 		_, err = s.createWorkspace(ctx, u, u.Name+"'s workspace")
 	}
 	return err

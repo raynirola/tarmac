@@ -1,7 +1,7 @@
 // Command api is the tarmac control-plane API and dashboard.
 //
 // Resources nest as workspace → project → environment → service → deployment
-// (see docs/roadmap.md). Until auth lands there is one built-in workspace.
+// (see docs/roadmap.md). Each account works in its own workspaces.
 package main
 
 import (
