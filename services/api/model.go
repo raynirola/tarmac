@@ -46,6 +46,7 @@ const defaultEnvName = "production"
 
 type Project struct {
 	ID           string        `json:"id"`
+	WorkspaceID  string        `json:"-"`
 	Name         string        `json:"name"`
 	CreatedAt    time.Time     `json:"created_at"`
 	Environments []Environment `json:"environments"`
@@ -142,6 +143,7 @@ type Deployment struct {
 	HasSource    bool         `json:"has_source"` // can be rebuilt or promoted
 	PromotedFrom string       `json:"promoted_from,omitempty"`
 	ApprovedAt   *time.Time   `json:"approved_at,omitempty"`
+	WorkspaceID  string       `json:"-"`
 	Error        string       `json:"error,omitempty"`
 	CreatedAt    time.Time    `json:"created_at"`
 	UpdatedAt    time.Time    `json:"updated_at"`
@@ -197,4 +199,5 @@ type Run struct {
 	Service      string     `json:"service"`
 	Project      string     `json:"project"`
 	Environment  string     `json:"environment"`
+	WorkspaceID  string     `json:"-"`
 }

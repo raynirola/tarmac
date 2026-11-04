@@ -16,7 +16,8 @@ import (
 )
 
 // The dashboard has no auth yet (roadmap phase 4); it's for local use.
-func (s *server) dashboardRoutes(mux *http.ServeMux) {
+func (s *server) dashboardRoutes(mux *router) {
+	s.dashboardAuthRoutes(mux)
 	mux.HandleFunc("GET /{$}", s.pageHome)
 	mux.HandleFunc("GET /p/{project}", s.pageProject)
 	mux.HandleFunc("GET /p/{project}/{env}", s.pageEnvironment)
@@ -65,7 +66,7 @@ func (s *server) pageHome(w http.ResponseWriter, r *http.Request) {
 		rows = append(rows, rw)
 	}
 	checks, healthy := s.health(r.Context())
-	render(w, homePage, map[string]any{"Title": "Projects", "Rows": rows, "Healthy": healthy, "Checks": checks})
+	s.render(w, r, homePage, map[string]any{"Title": "Projects", "Rows": rows, "Healthy": healthy, "Checks": checks})
 }
 
 func (s *server) pageProject(w http.ResponseWriter, r *http.Request) {
@@ -112,7 +113,7 @@ func (s *server) pageEnvironment(w http.ResponseWriter, r *http.Request) {
 		pageErr(w, err)
 		return
 	}
-	render(w, envPage, map[string]any{
+	s.render(w, r, envPage, map[string]any{
 		"Title": p.Name + " · " + e.Name, "Refresh": refresh, "Project": p, "Env": e, "Services": svcs,
 		"Shared": sortedKeys(shared), "EnvVars": sortedKeys(envVars), "Approvals": approvals,
 	})
@@ -199,7 +200,7 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 			data["Console"] = out
 		}
 	}
-	render(w, servicePage, data)
+	s.render(w, r, servicePage, data)
 }
 
 func (s *server) pageDeployment(w http.ResponseWriter, r *http.Request) {
@@ -228,8 +229,8 @@ func (s *server) pageDeployment(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	render(w, deploymentPage, map[string]any{
-		"Title": d.Service + " · " + d.ID, "Refresh": inProgress(d.Status), "D": d, "PromoteTo": others,
+	s.render(w, r, deploymentPage, map[string]any{
+		"Title": d.Service + " · " + d.ID, "Refresh": inProgress(d.Status), "D": d, "PromoteTo": others, "CanApprove": need(r.Context(), roleAdmin) == nil,
 		"Log": string(log), "Runtime": runtime, "Flash": r.URL.Query().Get("flash"),
 	})
 }
@@ -275,6 +276,7 @@ func (s *server) actionConsole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	command := strings.TrimSpace(r.FormValue("command"))
+	auditNote(r.Context(), "command", command)
 	res := consoleResult{Command: command}
 	if command != "" {
 		out, exit, err := s.execCommand(r.Context(), svc, command)
@@ -368,7 +370,7 @@ func (s *server) pageRun(w http.ResponseWriter, r *http.Request) {
 		pageErr(w, err)
 		return
 	}
-	render(w, runPage, map[string]any{"Title": run.Service + " · run " + run.ID, "Refresh": run.Status == runRunning, "Run": run, "Log": string(log)})
+	s.render(w, r, runPage, map[string]any{"Title": run.Service + " · run " + run.ID, "Refresh": run.Status == runRunning, "Run": run, "Log": string(log)})
 }
 
 func duration(start time.Time, end *time.Time) string {
@@ -461,6 +463,16 @@ func pageErr(w http.ResponseWriter, err error) {
 	}
 	w.WriteHeader(status)
 	render(w, errorPage, map[string]any{"Title": "Error", "Err": err.Error()})
+}
+
+// render draws a page with the signed-in user's header: who they are, the workspace
+// they're in and a switcher.
+func (s *server) render(w http.ResponseWriter, r *http.Request, t *template.Template, data map[string]any) {
+	if p, ok := principalFrom(r.Context()); ok {
+		workspaces, _ := s.workspacesFor(r.Context(), p.User.ID)
+		data["Me"] = map[string]any{"User": p.User, "Workspace": p.Workspace, "Role": p.Role.String(), "Workspaces": workspaces}
+	}
+	render(w, t, data)
 }
 
 func render(w http.ResponseWriter, t *template.Template, data map[string]any) {
@@ -596,16 +608,29 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
            background: var(--card); color: var(--fg); cursor: pointer; }
   button.primary { background: var(--fg); color: var(--bg); border-color: var(--fg); }
   .empty { text-align: center; padding: 2.5rem 1rem; } .empty pre { display: inline-block; text-align: left; }
+  .me { display: flex; gap: .6rem; align-items: center; font-size: .88rem; flex-wrap: wrap; justify-content: flex-end; }
+  .me form { margin: 0; } .me select { font: inherit; padding: .2rem .4rem; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--fg); }
+  button.link { border: 0; background: none; padding: 0; color: var(--link); cursor: pointer; font-size: .88rem; }
+  .auth { max-width: 24rem; margin: 3rem auto; } .auth input { width: 100%; margin: .2rem 0 .8rem; padding: .5rem .6rem; font: inherit;
+    border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--fg); }
+  .auth label { font-size: .88rem; color: var(--muted); } .auth button { width: 100%; padding: .55rem; }
   .flash { background: var(--busy-bg); color: var(--busy); padding: .5rem .9rem; border-radius: 8px; margin-bottom: 1rem; }
 </style>
 </head>
 <body>
-<header><div><a class="brand" href="/">neocloud</a><span class="crumbs">{{template "crumbs" .}}</span></div></header>
+<header><div><span><a class="brand" href="/">neocloud</a> <span class="crumbs">{{template "crumbs" .}}</span></span>
+{{with .Me}}<span class="me">
+  <form method="post" action="/workspace/switch"><select name="slug" onchange="this.form.submit()" aria-label="Workspace">
+    {{range .Workspaces}}<option value="{{.Slug}}"{{if eq .ID $.Me.Workspace.ID}} selected{{end}}>{{.Name}}</option>{{end}}
+    <option value="+new">+ New workspace</option></select></form>
+  <a href="/workspace">{{.Role}}</a> · <span class="muted">{{.User.Email}}</span>
+  <form method="post" action="/logout"><button class="link">Sign out</button></form>
+</span>{{end}}</div></header>
 <main>{{template "content" .}}</main>
 <script>for (const el of document.querySelectorAll("pre.log")) el.scrollTop = el.scrollHeight;</script>
 </body>
 </html>{{end}}
-{{define "crumbs"}}default workspace{{end}}`
+{{define "crumbs"}}{{end}}`
 
 const homeHTML = `{{define "content"}}
 <h1>Projects <span class="badge {{if .Healthy}}live{{else}}failed{{end}}">{{if .Healthy}}platform healthy{{else}}platform degraded{{end}}</span></h1>
@@ -785,7 +810,7 @@ const deploymentHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/
 {{if .Flash}}<div class="flash">{{.Flash}}</div>{{end}}
 <h1>Deployment <code>{{.D.ID}}</code> <span class="badge {{.D.Status}}">{{.D.Status}}</span></h1>
 <div class="actions">
-  {{if eq .D.Status "awaiting_approval"}}<form method="post" action="/deployments/{{.D.ID}}/approve"><button class="primary">Approve and deploy</button></form>
+  {{if and (eq .D.Status "awaiting_approval") .CanApprove}}<form method="post" action="/deployments/{{.D.ID}}/approve"><button class="primary">Approve and deploy</button></form>
   <form method="post" action="/deployments/{{.D.ID}}/reject"><button>Reject</button></form>{{end}}
   {{if inProgress .D.Status}}<form method="post" action="/deployments/{{.D.ID}}/cancel"><button>Cancel</button></form>{{end}}
   {{if and .D.HasSource .PromoteTo (eq .D.Status "live")}}<form method="post" action="/deployments/{{.D.ID}}/promote">

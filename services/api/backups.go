@@ -52,8 +52,13 @@ func scanBackup(row pgx.Row) (Backup, error) {
 	return b, notFound(err)
 }
 
+// getBackup finds a backup by ID; other workspaces' are not found.
 func (s *server) getBackup(ctx context.Context, id string) (Backup, error) {
-	return scanBackup(s.db.QueryRow(ctx, `SELECT `+backupCols+` FROM backups WHERE id = $1`, id))
+	b, err := scanBackup(s.db.QueryRow(ctx, `SELECT `+backupCols+` FROM backups WHERE id = $1`, id))
+	if err == nil {
+		_, err = s.serviceByID(ctx, b.ServiceID) // checks the workspace
+	}
+	return b, err
 }
 
 func (s *server) listBackups(ctx context.Context, serviceID string) ([]Backup, error) {
@@ -149,6 +154,9 @@ func (s *server) restoreBackup(ctx context.Context, b Backup, target Service) er
 		return badRequestf("%s is %s and the backup is %s; restore into a database of the same engine", target.Name, target.Engine, src.Engine)
 	case target.Status != svcReady:
 		return conflictf("%s is %s", target.Name, target.Status)
+	}
+	if err := need(ctx, roleAdmin); err != nil {
+		return err
 	}
 	if err := refuseIfProtected(target.env, "restore over its data"); err != nil {
 		return err

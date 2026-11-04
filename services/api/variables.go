@@ -163,6 +163,10 @@ func linkEnv(target Service, prefix string) map[string]string {
 // gets, with sources; for a project or environment, just the ones set there.
 func (s *server) handleGetVariables(scope string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if err := need(r.Context(), roleDeveloper); err != nil { // values are secrets
+			writeErr(w, err)
+			return
+		}
 		if scope == scopeService {
 			svc, err := s.pathService(r)
 			if err != nil {
@@ -260,6 +264,7 @@ func (s *server) handleUpdateVariables(scope string) http.HandlerFunc {
 		}
 
 		changed := append(slices.Sorted(maps.Keys(req.Set)), prefixAll("-", req.Unset)...)
+		auditNote(ctx, "variables", changed) // names only
 		reason := "variables changed (" + strings.Join(changed, ", ") + ")"
 		deployments := []*Deployment{}
 		for _, svc := range affected {

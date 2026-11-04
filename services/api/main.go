@@ -36,6 +36,8 @@ type server struct {
 	inFlight        sync.Map           // deployment ID → inFlightDeploy
 	consoleOut      sync.Map           // token → consoleResult, shown once on the dashboard
 	store           objectStore
+	logins          *loginLimiter
+	dashboardURL    string        // where invitation links point
 	sourceRetention time.Duration // source archives older than this are deleted
 }
 
@@ -76,6 +78,8 @@ func main() {
 		caFile:       filepath.Join(env("EDGE_CA_DIR", "var/edge-ca"), "ca.crt"),
 		store:        objectStore{endpoint: env("S3_ENDPOINT", "http://localhost:8333")},
 		railpack:     env("RAILPACK_BIN", ".tools/bin/railpack"),
+		logins:       &loginLimiter{fails: map[string][]time.Time{}},
+		dashboardURL: env("DASHBOARD_URL", "http://localhost:8080"),
 	}
 	if s.sourceRetention, err = time.ParseDuration(env("SOURCE_RETENTION", "720h")); err != nil {
 		fatal("SOURCE_RETENTION", err)
@@ -99,79 +103,98 @@ func main() {
 	go s.runAlerts()
 	go s.runReaper()
 
-	mux := http.NewServeMux()
+	rt := &router{mux: http.NewServeMux(), s: s}
 	const (
 		project = "/v1/projects/{project}"
 		envPath = project + "/environments/{env}"
 		svcPath = envPath + "/services/{service}"
 	)
-	mux.HandleFunc("GET /healthz", s.handleHealthz)
-	mux.HandleFunc("GET /v1/engines", s.handleEngines)
-	mux.HandleFunc("GET /v1/ca", s.handleCA)
+	rt.HandleFunc("GET /healthz", s.handleHealthz)
+	rt.HandleFunc("GET /v1/engines", s.handleEngines)
+	rt.HandleFunc("GET /v1/ca", s.handleCA)
 
-	mux.HandleFunc("GET /v1/projects", s.handleListProjects)
-	mux.HandleFunc("POST /v1/projects", s.handleCreateProject)
-	mux.HandleFunc("GET "+project, s.handleGetProject)
-	mux.HandleFunc("DELETE "+project, s.handleDeleteProject)
-	mux.HandleFunc("GET "+project+"/variables", s.handleGetVariables(scopeProject))
-	mux.HandleFunc("PATCH "+project+"/variables", s.handleUpdateVariables(scopeProject))
+	rt.HandleFunc("GET /v1/projects", s.handleListProjects)
+	rt.HandleFunc("POST /v1/projects", s.handleCreateProject)
+	rt.HandleFunc("GET "+project, s.handleGetProject)
+	rt.HandleFunc("DELETE "+project, s.handleDeleteProject)
+	rt.HandleFunc("GET "+project+"/variables", s.handleGetVariables(scopeProject))
+	rt.HandleFunc("PATCH "+project+"/variables", s.handleUpdateVariables(scopeProject))
 
-	mux.HandleFunc("POST "+project+"/environments", s.handleCreateEnvironment)
-	mux.HandleFunc("GET "+envPath, s.handleGetEnvironment)
-	mux.HandleFunc("PATCH "+envPath, s.handleUpdateEnvironment)
-	mux.HandleFunc("DELETE "+envPath, s.handleDeleteEnvironment)
-	mux.HandleFunc("GET "+envPath+"/variables", s.handleGetVariables(scopeEnvironment))
-	mux.HandleFunc("PATCH "+envPath+"/variables", s.handleUpdateVariables(scopeEnvironment))
+	rt.HandleFunc("POST "+project+"/environments", s.handleCreateEnvironment)
+	rt.HandleFunc("GET "+envPath, s.handleGetEnvironment)
+	rt.HandleFunc("PATCH "+envPath, s.handleUpdateEnvironment)
+	rt.HandleFunc("DELETE "+envPath, s.handleDeleteEnvironment)
+	rt.HandleFunc("GET "+envPath+"/variables", s.handleGetVariables(scopeEnvironment))
+	rt.HandleFunc("PATCH "+envPath+"/variables", s.handleUpdateVariables(scopeEnvironment))
 
-	mux.HandleFunc("POST "+envPath+"/services", s.handleCreateService)
-	mux.HandleFunc("GET "+svcPath, s.handleGetService)
-	mux.HandleFunc("PATCH "+svcPath, s.handleUpdateService)
-	mux.HandleFunc("DELETE "+svcPath, s.handleDeleteService)
-	mux.HandleFunc("GET "+svcPath+"/variables", s.handleGetVariables(scopeService))
-	mux.HandleFunc("PATCH "+svcPath+"/variables", s.handleUpdateVariables(scopeService))
-	mux.HandleFunc("POST "+svcPath+"/links", s.handleLink)
-	mux.HandleFunc("DELETE "+svcPath+"/links/{target}", s.handleUnlink)
-	mux.HandleFunc("POST "+svcPath+"/deployments", s.handleUpload)
-	mux.HandleFunc("GET "+svcPath+"/deployments", s.handleListDeployments)
-	mux.HandleFunc("POST "+svcPath+"/redeploy", s.handleRedeploy)
-	mux.HandleFunc("POST "+svcPath+"/rebuild", s.handleRebuild)
-	mux.HandleFunc("GET "+svcPath+"/backups", s.handleListBackups)
-	mux.HandleFunc("POST "+svcPath+"/backups", s.handleStartBackup)
-	mux.HandleFunc("GET /v1/backups/{id}", s.handleGetBackup)
-	mux.HandleFunc("POST /v1/backups/{id}/restore", s.handleRestore)
-	mux.HandleFunc("GET "+svcPath+"/logs", s.handleServiceLogs)
-	mux.HandleFunc("POST "+svcPath+"/runs", s.handleStartRun)
-	mux.HandleFunc("GET "+svcPath+"/runs", s.handleListRuns)
-	mux.HandleFunc("GET "+svcPath+"/volumes", s.handleListVolumes)
-	mux.HandleFunc("POST "+svcPath+"/volumes", s.handleAddVolume)
-	mux.HandleFunc("DELETE "+svcPath+"/volumes", s.handleRemoveVolume)
-	mux.HandleFunc("GET "+svcPath+"/requests", s.handleRequests)
-	mux.HandleFunc("GET "+svcPath+"/metrics", s.handleMetrics)
-	mux.HandleFunc("GET "+svcPath+"/alerts", s.handleListAlerts)
-	mux.HandleFunc("POST "+svcPath+"/alerts", s.handleAddAlert)
-	mux.HandleFunc("DELETE "+svcPath+"/alerts/{id}", s.handleRemoveAlert)
-	mux.HandleFunc("POST "+svcPath+"/shell", s.handleShell)
-	mux.HandleFunc("POST "+svcPath+"/domains", s.handleAddDomain)
-	mux.HandleFunc("DELETE "+svcPath+"/domains/{hostname}", s.handleRemoveDomain)
+	rt.HandleFunc("POST "+envPath+"/services", s.handleCreateService)
+	rt.HandleFunc("GET "+svcPath, s.handleGetService)
+	rt.HandleFunc("PATCH "+svcPath, s.handleUpdateService)
+	rt.HandleFunc("DELETE "+svcPath, s.handleDeleteService)
+	rt.HandleFunc("GET "+svcPath+"/variables", s.handleGetVariables(scopeService))
+	rt.HandleFunc("PATCH "+svcPath+"/variables", s.handleUpdateVariables(scopeService))
+	rt.HandleFunc("POST "+svcPath+"/links", s.handleLink)
+	rt.HandleFunc("DELETE "+svcPath+"/links/{target}", s.handleUnlink)
+	rt.HandleFunc("POST "+svcPath+"/deployments", s.handleUpload)
+	rt.HandleFunc("GET "+svcPath+"/deployments", s.handleListDeployments)
+	rt.HandleFunc("POST "+svcPath+"/redeploy", s.handleRedeploy)
+	rt.HandleFunc("POST "+svcPath+"/rebuild", s.handleRebuild)
+	rt.HandleFunc("GET "+svcPath+"/backups", s.handleListBackups)
+	rt.HandleFunc("POST "+svcPath+"/backups", s.handleStartBackup)
+	rt.HandleFunc("GET /v1/backups/{id}", s.handleGetBackup)
+	rt.HandleFunc("POST /v1/backups/{id}/restore", s.handleRestore)
+	rt.HandleFunc("GET "+svcPath+"/logs", s.handleServiceLogs)
+	rt.HandleFunc("POST "+svcPath+"/runs", s.handleStartRun)
+	rt.HandleFunc("GET "+svcPath+"/runs", s.handleListRuns)
+	rt.HandleFunc("GET "+svcPath+"/volumes", s.handleListVolumes)
+	rt.HandleFunc("POST "+svcPath+"/volumes", s.handleAddVolume)
+	rt.HandleFunc("DELETE "+svcPath+"/volumes", s.handleRemoveVolume)
+	rt.HandleFunc("GET "+svcPath+"/requests", s.handleRequests)
+	rt.HandleFunc("GET "+svcPath+"/metrics", s.handleMetrics)
+	rt.HandleFunc("GET "+svcPath+"/alerts", s.handleListAlerts)
+	rt.HandleFunc("POST "+svcPath+"/alerts", s.handleAddAlert)
+	rt.HandleFunc("DELETE "+svcPath+"/alerts/{id}", s.handleRemoveAlert)
+	rt.HandleFunc("POST "+svcPath+"/shell", s.handleShell)
+	rt.HandleFunc("POST "+svcPath+"/domains", s.handleAddDomain)
+	rt.HandleFunc("DELETE "+svcPath+"/domains/{hostname}", s.handleRemoveDomain)
 
-	mux.HandleFunc("GET /v1/deployments/{id}", s.handleGetDeployment)
-	mux.HandleFunc("GET /v1/deployments/{id}/logs", s.handleDeploymentLogs)
-	mux.HandleFunc("GET /v1/deployments/{id}/runtime-logs", s.handleRuntimeLogs)
-	mux.HandleFunc("POST /v1/deployments/{id}/cancel", s.handleCancel)
-	mux.HandleFunc("POST /v1/deployments/{id}/rollback", s.handleRollback)
-	mux.HandleFunc("POST /v1/deployments/{id}/approve", s.handleApprove)
-	mux.HandleFunc("POST /v1/deployments/{id}/reject", s.handleReject)
-	mux.HandleFunc("POST /v1/deployments/{id}/promote", s.handlePromote)
-	mux.HandleFunc("GET "+project+"/approvals", s.handleListApprovals)
-	mux.HandleFunc("GET /v1/runs/{id}", s.handleGetRun)
-	mux.HandleFunc("GET /v1/runs/{id}/logs", s.handleRunLogs)
+	rt.HandleFunc("GET /v1/deployments/{id}", s.handleGetDeployment)
+	rt.HandleFunc("GET /v1/deployments/{id}/logs", s.handleDeploymentLogs)
+	rt.HandleFunc("GET /v1/deployments/{id}/runtime-logs", s.handleRuntimeLogs)
+	rt.HandleFunc("POST /v1/deployments/{id}/cancel", s.handleCancel)
+	rt.HandleFunc("POST /v1/deployments/{id}/rollback", s.handleRollback)
+	rt.HandleFunc("POST /v1/deployments/{id}/approve", s.handleApprove)
+	rt.HandleFunc("POST /v1/deployments/{id}/reject", s.handleReject)
+	rt.HandleFunc("POST /v1/deployments/{id}/promote", s.handlePromote)
+	rt.HandleFunc("GET "+project+"/approvals", s.handleListApprovals)
+	rt.HandleFunc("GET /v1/runs/{id}", s.handleGetRun)
+	rt.HandleFunc("GET /v1/runs/{id}/logs", s.handleRunLogs)
 
-	s.dashboardRoutes(mux)
+	rt.HandleFunc("POST /v1/auth/signup", s.handleSignup)
+	rt.HandleFunc("POST /v1/auth/login", s.handleLogin)
+	rt.HandleFunc("POST /v1/auth/logout", s.handleLogout)
+	rt.HandleFunc("GET /v1/me", s.handleMe)
+	rt.HandleFunc("GET /v1/tokens", s.handleListTokens)
+	rt.HandleFunc("POST /v1/tokens", s.handleCreateToken)
+	rt.HandleFunc("DELETE /v1/tokens/{id}", s.handleDeleteToken)
+	rt.HandleFunc("GET /v1/workspaces", s.handleListWorkspaces)
+	rt.HandleFunc("POST /v1/workspaces", s.handleCreateWorkspace)
+	rt.HandleFunc("PATCH /v1/workspace", s.handleUpdateWorkspace)
+	rt.HandleFunc("GET /v1/workspace/members", s.handleMembers)
+	rt.HandleFunc("POST /v1/workspace/invitations", s.handleInvite)
+	rt.HandleFunc("DELETE /v1/workspace/invitations/{id}", s.handleRevokeInvite)
+	rt.HandleFunc("PATCH /v1/workspace/members/{member}", s.handleSetRole)
+	rt.HandleFunc("DELETE /v1/workspace/members/{member}", s.handleSetRole)
+	rt.HandleFunc("POST /v1/invitations/accept", s.handleAcceptInvite)
+	rt.HandleFunc("GET /v1/audit", s.handleAudit)
+	rt.HandleFunc("GET /v1/usage", s.handleUsage)
+
+	s.dashboardRoutes(rt)
 
 	// Loopback only, and guarded: there's no auth yet (roadmap phase 4).
 	addr := env("API_ADDR", "127.0.0.1:8080")
 	slog.Info("api listening", "addr", addr)
-	if err := http.ListenAndServe(addr, guard(mux)); err != nil {
+	if err := http.ListenAndServe(addr, guard(rt.mux)); err != nil {
 		fatal("serve", err)
 	}
 }

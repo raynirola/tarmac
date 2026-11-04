@@ -73,13 +73,20 @@ The product's spine. Everything later hangs off it.
 
 Deferred: **point-in-time restore** for Postgres. It needs continuous WAL archiving to object storage from inside the database container (an archive agent such as WAL-G, plus base backups and a restore flow). That's a project of its own and fits better with the production runtime (phase 5). Scheduled `pg_dump` backups (phase 3a) cover restores to a backup's point in time until then.
 
-## Phase 4: Workspace, access and business (deferred)
+## Phase 4a: Workspaces and access ✓
 
-- **Authentication**: users, sessions, API tokens, SSO later.
-- **Workspaces, members & roles**, project access and defaults.
-- **Audit log** of every change, by actor.
-- **Integrations**: GitHub app (push-to-deploy, and a preview environment per pull request, built on phase 3a's previews), Slack and webhooks.
-- **Billing & usage**: per-second metering of CPU, memory, storage and egress; plans; spend limits.
+- **Authentication**: email and password (bcrypt), dashboard sessions, and API tokens for the CLI and CI (`neo login`, `NEO_TOKEN`). Only hashes of sessions and tokens are stored. Sign-ins are rate-limited, logout revokes the token, and everything but health and sign-in needs a session or token.
+- **Workspaces, members and roles**: viewer < developer < admin < owner. Viewers read; developers deploy and change things, and see secrets; admins also approve deployments, protect environments, delete environments and databases, restore backups and manage members; owners also manage admins and owners. The last owner can't leave or be demoted. Invitations are links that work once, for 7 days, for the invited email only. The first account owns the built-in workspace; later ones get their own, or join by invitation (`NEO_SIGNUP=invite` makes signups invitation-only).
+- **Isolation**: every project query is scoped to the caller's workspace, and lookups by ID (deployments, runs, backups) return not found across workspaces.
+- **Audit log**: every change, and every denied one, with actor, channel (cli, dashboard, api, system), action, target, result and IP. Details carry names, never secrets.
+- **Usage metering** per service: CPU core-hours, memory GB-hours, egress, requests and backup storage, from the ClickHouse metrics.
+
+## Phase 4b: Integrations and billing (next)
+
+- **GitHub**: a GitHub App for push-to-deploy, a preview environment per pull request (built on 3a's previews), and "Sign in with GitHub".
+- **Slack and webhooks**: deploy, approval and alert notifications (generalizing 2b's alert webhooks).
+- **Billing**: plans, prices and spend limits on top of 4a's usage, invoiced through Stripe.
+- Password reset and email invitations (needs an email provider).
 
 ## Phase 5: Production runtime
 

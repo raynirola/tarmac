@@ -120,7 +120,7 @@ func (s *server) describe(ctx context.Context, svc Service, single bool) (Servic
 			svc.LinkedBy = append(svc.LinkedBy, u.Name)
 		}
 		if e, ok := engines.Get(svc.Engine); ok {
-			if single && svc.HostPort > 0 {
+			if single && svc.HostPort > 0 && need(ctx, roleDeveloper) == nil {
 				svc.ConnURL = e.URL(svc.Credentials, "127.0.0.1", svc.HostPort)
 			}
 			if conf, ok := e.(engines.Configurable); ok {
@@ -229,6 +229,10 @@ func (s *server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
+	if err := need(r.Context(), roleAdmin); err != nil {
+		writeErr(w, err)
+		return
+	}
 	p, err := s.pathProject(r)
 	if err != nil {
 		writeErr(w, err)
@@ -376,6 +380,11 @@ func (s *server) handleUpdateEnvironment(w http.ResponseWriter, r *http.Request)
 		e.ExpiresAt = expires
 	}
 	if req.Protected != nil {
+		if err := need(ctx, roleAdmin); err != nil {
+			writeErr(w, err)
+			return
+		}
+		auditNote(ctx, "protected", *req.Protected)
 		if _, err := s.db.Exec(ctx, `UPDATE environments SET protected = $2 WHERE id = $1`, e.ID, *req.Protected); err != nil {
 			writeErr(w, err)
 			return
@@ -536,6 +545,10 @@ func (s *server) handleGetEnvironment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleDeleteEnvironment(w http.ResponseWriter, r *http.Request) {
+	if err := need(r.Context(), roleAdmin); err != nil {
+		writeErr(w, err)
+		return
+	}
 	e, err := s.pathEnv(r)
 	if err != nil {
 		writeErr(w, err)
@@ -737,6 +750,10 @@ func (s *server) handleDeleteService(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := context.WithoutCancel(r.Context())
 	if svc.engineBacked() {
+		if err := need(ctx, roleAdmin); err != nil { // its data goes with it
+			writeErr(w, err)
+			return
+		}
 		users, err := s.linkedBy(ctx, svc.ID)
 		if err != nil {
 			writeErr(w, err)

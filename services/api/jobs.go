@@ -44,7 +44,7 @@ func nextRun(expr string, after time.Time) *time.Time {
 // --- store
 
 const runCols = `r.id, r.service_id, r.deployment_id, r.trigger, r.status, r.exit_code, r.error, r.started_at, r.finished_at,
-	s.slug, e.slug, p.slug`
+	s.slug, e.slug, p.slug, p.workspace_id`
 
 const runFrom = ` FROM job_runs r JOIN services s ON s.id = r.service_id
 	JOIN environments e ON e.id = s.environment_id JOIN projects p ON p.id = e.project_id`
@@ -52,12 +52,17 @@ const runFrom = ` FROM job_runs r JOIN services s ON s.id = r.service_id
 func scanRun(row pgx.Row) (Run, error) {
 	var r Run
 	err := row.Scan(&r.ID, &r.ServiceID, &r.DeploymentID, &r.Trigger, &r.Status, &r.ExitCode, &r.Error, &r.StartedAt,
-		&r.FinishedAt, &r.Service, &r.Environment, &r.Project)
+		&r.FinishedAt, &r.Service, &r.Environment, &r.Project, &r.WorkspaceID)
 	return r, notFound(err)
 }
 
+// getRun finds a run by ID; other workspaces' are not found.
 func (s *server) getRun(ctx context.Context, id string) (Run, error) {
-	return scanRun(s.db.QueryRow(ctx, `SELECT `+runCols+runFrom+` WHERE r.id = $1`, id))
+	r, err := scanRun(s.db.QueryRow(ctx, `SELECT `+runCols+runFrom+` WHERE r.id = $1`, id))
+	if err == nil {
+		err = visible(ctx, r.WorkspaceID)
+	}
+	return r, err
 }
 
 func (s *server) listRuns(ctx context.Context, serviceID string, limit int) ([]Run, error) {

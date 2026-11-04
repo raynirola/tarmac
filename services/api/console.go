@@ -72,6 +72,7 @@ func (s *server) handleShell(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	command := r.URL.Query().Get("cmd")
+	auditNote(r.Context(), "command", command)
 	if command == "" {
 		command = defaultShell
 	}

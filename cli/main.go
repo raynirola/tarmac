@@ -20,6 +20,16 @@ Most commands act on a project, environment and service, taken from -p/-e/-s,
 then from 'neo link' for this folder, then defaulting to the folder's name,
 the project's default environment, and the folder's name.
 
+account and workspace
+  neo signup / neo login [--email e]      sign in (password from a prompt, or stdin); NEO_TOKEN for CI
+  neo logout / neo whoami
+  neo workspace [list | create <name> | use <slug>]
+  neo members [invite <email> --role developer | role <email> <role> | remove <email>]
+  neo join <invitation link>
+  neo tokens [list | create <name> | revoke <id>]   API tokens, e.g. for CI
+  neo audit [-n 30] [-p project]          who changed what
+  neo usage [--days 30]                   CPU, memory, egress and storage per service
+
   neo deploy [dir] [--worker]             build and deploy a folder (creates what's missing)
   neo link [-p project] [-e env] [-s service]   remember them for this folder
   neo unlink
@@ -109,6 +119,7 @@ func main() {
 		os.Exit(2)
 	}
 	cmd, args := os.Args[1], os.Args[2:]
+	http.DefaultClient.Transport = authTransport{http.DefaultTransport}
 	commands := map[string]func([]string) error{
 		"deploy": deploy, "link": linkCmd, "unlink": unlinkCmd, "status": status, "open": openCmd,
 		"projects": projects, "project": projectCmd, "env": envCmd, "services": services, "service": serviceCmd,
@@ -118,7 +129,9 @@ func main() {
 		"shell": shell, "domain": domainCmd, "domains": domainCmd, "scale": scale,
 		"requests": requests, "metrics": metrics, "alert": alertCmd, "alerts": alertCmd, "ca": caCmd,
 		"approve": approve, "reject": reject, "approvals": approvals, "promote": promoteCmd, "rebuild": rebuild,
-		"preview":     preview,
+		"preview": preview,
+		"signup":  signupCmd, "login": loginCmd, "logout": logoutCmd, "whoami": whoami, "workspace": workspaceCmd,
+		"workspaces": workspaceCmd, "members": membersCmd, "join": joinCmd, "tokens": tokensCmd, "audit": auditCmd, "usage": usageCmd,
 		"deployments": deployments, "logs": logs, "redeploy": redeploy, "rollback": rollback, "cancel": cancelCmd,
 		"health": health,
 	}

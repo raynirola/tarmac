@@ -1,0 +1,233 @@
+package main
+
+// The audit log: every change, by whom, through what, and whether it worked. Routes are
+// registered through router, which wraps each handler with authentication (protect) and,
+// for anything but reads, an audit entry. Handlers can attach details with auditNote;
+// they never attach secrets (variable values are recorded by name only).
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// router registers handlers with authentication and auditing.
+type router struct {
+	mux *http.ServeMux
+	s   *server
+}
+
+func (rt *router) HandleFunc(pattern string, h http.HandlerFunc) {
+	rt.mux.HandleFunc(pattern, rt.s.protect(pattern, rt.s.audited(pattern, h)))
+}
+
+// Readable names for changes; anything missing is logged by its route.
+var auditActions = map[string]string{
+	"POST /v1/projects":                                                                      "project.create",
+	"DELETE /v1/projects/{project}":                                                          "project.delete",
+	"PATCH /v1/projects/{project}/variables":                                                 "variables.set_shared",
+	"POST /v1/projects/{project}/environments":                                               "environment.create",
+	"PATCH /v1/projects/{project}/environments/{env}":                                        "environment.update",
+	"DELETE /v1/projects/{project}/environments/{env}":                                       "environment.delete",
+	"PATCH /v1/projects/{project}/environments/{env}/variables":                              "variables.set_environment",
+	"POST /v1/projects/{project}/environments/{env}/services":                                "service.create",
+	"PATCH /v1/projects/{project}/environments/{env}/services/{service}":                     "service.update",
+	"DELETE /v1/projects/{project}/environments/{env}/services/{service}":                    "service.delete",
+	"PATCH /v1/projects/{project}/environments/{env}/services/{service}/variables":           "variables.set",
+	"POST /v1/projects/{project}/environments/{env}/services/{service}/links":                "service.link",
+	"DELETE /v1/projects/{project}/environments/{env}/services/{service}/links/{target}":     "service.unlink",
+	"POST /v1/projects/{project}/environments/{env}/services/{service}/deployments":          "deploy",
+	"POST /v1/projects/{project}/environments/{env}/services/{service}/redeploy":             "deployment.redeploy",
+	"POST /v1/projects/{project}/environments/{env}/services/{service}/rebuild":              "deployment.rebuild",
+	"POST /v1/projects/{project}/environments/{env}/services/{service}/runs":                 "job.run",
+	"POST /v1/projects/{project}/environments/{env}/services/{service}/volumes":              "volume.add",
+	"DELETE /v1/projects/{project}/environments/{env}/services/{service}/volumes":            "volume.remove",
+	"POST /v1/projects/{project}/environments/{env}/services/{service}/domains":              "domain.add",
+	"DELETE /v1/projects/{project}/environments/{env}/services/{service}/domains/{hostname}": "domain.remove",
+	"POST /v1/projects/{project}/environments/{env}/services/{service}/alerts":               "alert.add",
+	"DELETE /v1/projects/{project}/environments/{env}/services/{service}/alerts/{id}":        "alert.remove",
+	"POST /v1/projects/{project}/environments/{env}/services/{service}/backups":              "backup.create",
+	"POST /v1/projects/{project}/environments/{env}/services/{service}/shell":                "shell.open",
+	"POST /v1/deployments/{id}/cancel":                                                       "deployment.cancel",
+	"POST /v1/deployments/{id}/rollback":                                                     "deployment.rollback",
+	"POST /v1/deployments/{id}/approve":                                                      "deployment.approve",
+	"POST /v1/deployments/{id}/reject":                                                       "deployment.reject",
+	"POST /v1/deployments/{id}/promote":                                                      "deployment.promote",
+	"POST /v1/backups/{id}/restore":                                                          "backup.restore",
+	"POST /v1/workspaces":                                                                    "workspace.create",
+	"PATCH /v1/workspace":                                                                    "workspace.update",
+	"POST /v1/workspace/invitations":                                                         "member.invite",
+	"DELETE /v1/workspace/invitations/{id}":                                                  "member.invite_revoke",
+	"PATCH /v1/workspace/members/{member}":                                                   "member.role",
+	"DELETE /v1/workspace/members/{member}":                                                  "member.remove",
+	"POST /v1/invitations/accept":                                                            "member.join",
+	"POST /v1/tokens":                                                                        "token.create",
+	"DELETE /v1/tokens/{id}":                                                                 "token.revoke",
+	"POST /v1/auth/logout":                                                                   "account.logout",
+	// Dashboard actions
+	"POST /p/{project}/{env}/{service}/redeploy": "deployment.redeploy",
+	"POST /p/{project}/{env}/{service}/rebuild":  "deployment.rebuild",
+	"POST /p/{project}/{env}/{service}/run":      "job.run",
+	"POST /p/{project}/{env}/{service}/console":  "console.exec",
+	"POST /p/{project}/{env}/{service}/backup":   "backup.create",
+	"POST /deployments/{id}/cancel":              "deployment.cancel",
+	"POST /deployments/{id}/rollback":            "deployment.rollback",
+	"POST /deployments/{id}/approve":             "deployment.approve",
+	"POST /deployments/{id}/reject":              "deployment.reject",
+	"POST /deployments/{id}/promote":             "deployment.promote",
+	"POST /workspace/invite":                     "member.invite",
+	"POST /workspace/members/{member}/role":      "member.role",
+	"POST /workspace/members/{member}/remove":    "member.remove",
+	"POST /workspace/tokens":                     "token.create",
+	"POST /workspace/tokens/{id}/revoke":         "token.revoke",
+	"POST /invite/{token}":                       "member.join",
+	"POST /logout":                               "account.logout",
+	"POST /workspace/switch":                     "workspace.switch",
+}
+
+var wildcard = regexp.MustCompile(`\{([a-z]+)(\.\.\.)?\}`)
+
+type auditEntry struct{ details map[string]any }
+
+// auditNote attaches a detail to the request's audit entry. Never pass secrets.
+func auditNote(ctx context.Context, key string, value any) {
+	if e, ok := ctx.Value(auditKey).(*auditEntry); ok {
+		e.details[key] = value
+	}
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
+// audited records changes made through a route. Reads aren't logged; neither are the
+// public sign-in routes, which log themselves.
+func (s *server) audited(pattern string, h http.HandlerFunc) http.HandlerFunc {
+	method, _, _ := strings.Cut(pattern, " ")
+	if method == http.MethodGet || method == http.MethodHead || publicRoutes[pattern] {
+		return h
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		entry := &auditEntry{details: map[string]any{}}
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		h(rec, r.WithContext(context.WithValue(r.Context(), auditKey, entry)))
+		p, _ := principalFrom(r.Context())
+		s.writeAudit(r, p.User, wsFrom(r.Context()), p.Via, auditAction(pattern), auditTarget(pattern, r), rec.status, entry.details)
+	}
+}
+
+func auditAction(pattern string) string {
+	if a, ok := auditActions[pattern]; ok {
+		return a
+	}
+	return pattern
+}
+
+// auditTarget names what a request acted on, from its path: shop/production/web, a deployment ID...
+func auditTarget(pattern string, r *http.Request) string {
+	var parts []string
+	for _, m := range wildcard.FindAllStringSubmatch(pattern, -1) {
+		if m[1] == "token" { // invitation links are secrets
+			parts = append(parts, "(invitation)")
+			continue
+		}
+		parts = append(parts, r.PathValue(m[1]))
+	}
+	if q := r.URL.Query().Get("path"); q != "" { // volume removal
+		parts = append(parts, q)
+	}
+	return strings.Join(parts, "/")
+}
+
+func (s *server) writeAudit(r *http.Request, u User, wsID, via, action, target string, status int, details map[string]any) {
+	ip := ""
+	if r != nil {
+		ip, _, _ = net.SplitHostPort(r.RemoteAddr)
+	}
+	actor := u.Email
+	if actor == "" {
+		actor = "system"
+	}
+	var ws, uid *string
+	if wsID != "" {
+		ws = &wsID
+	}
+	if u.ID != "" {
+		uid = &u.ID
+	}
+	if details == nil {
+		details = map[string]any{}
+	}
+	s.db.Exec(context.Background(),
+		`INSERT INTO audit_log (workspace_id, actor_id, actor, via, action, target, status, details, ip) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		ws, uid, actor, via, action, target, status, details, ip)
+}
+
+// auditAs logs an event outside the router's wrapping, e.g. sign-ins.
+func (s *server) auditAs(r *http.Request, u User, wsID, action, target string, status int, details map[string]any) {
+	via := "api"
+	if strings.HasPrefix(r.UserAgent(), "neo-cli") {
+		via = "cli"
+	} else if !strings.HasPrefix(r.URL.Path, "/v1/") {
+		via = "dashboard"
+	}
+	s.writeAudit(r, u, wsID, via, action, target, status, details)
+}
+
+// auditSystem logs something the platform did on its own.
+func (s *server) auditSystem(wsID, action, target string, details map[string]any) {
+	s.writeAudit(nil, User{}, wsID, "system", action, target, http.StatusOK, details)
+}
+
+type AuditEvent struct {
+	ID      int64          `json:"id"`
+	Actor   string         `json:"actor"`
+	Via     string         `json:"via"`
+	Action  string         `json:"action"`
+	Target  string         `json:"target"`
+	Status  int            `json:"status"`
+	Details map[string]any `json:"details,omitempty"`
+	IP      string         `json:"ip,omitempty"`
+	At      time.Time      `json:"at"`
+}
+
+func (s *server) auditEvents(ctx context.Context, wsID, project string, limit int) ([]AuditEvent, error) {
+	query := `SELECT id, actor, via, action, target, status, details, ip, at FROM audit_log WHERE workspace_id = $1`
+	args := []any{wsID, limit}
+	if project != "" {
+		query += ` AND (target = $3 OR target LIKE $3 || '/%')`
+		args = append(args, project)
+	}
+	rows, err := s.db.Query(ctx, query+` ORDER BY at DESC LIMIT $2`, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (AuditEvent, error) {
+		var e AuditEvent
+		return e, row.Scan(&e.ID, &e.Actor, &e.Via, &e.Action, &e.Target, &e.Status, &e.Details, &e.IP, &e.At)
+	})
+}
+
+func (s *server) handleAudit(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	events, err := s.auditEvents(r.Context(), wsFrom(r.Context()), r.URL.Query().Get("project"), min(max(limit, 1), 1000))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, events)
+}

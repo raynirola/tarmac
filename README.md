@@ -13,6 +13,17 @@ neo deploy
 # ✓ my-app is live at http://my-app.localhost
 ```
 
+## Getting started
+
+Sign up first; the first account owns everything already on the platform:
+
+```bash
+neo signup --email you@example.com      # prompts for a password; or open http://localhost:8080
+neo whoami
+```
+
+Then `neo login` on other machines, and an API token (`neo tokens create github-actions`, used as `NEO_TOKEN`) in CI.
+
 ## The model
 
 ```
@@ -28,7 +39,7 @@ Workspace ─► Project ─► Environment ─► Service ─► Deployment
 - Each environment has a **private network**: services reach each other by name (`postgres:5432`, `api:8080`), and other environments can't reach them at all.
 - Apps get a URL per environment: `web-shop.localhost` in the default environment, `web-shop-staging.localhost` in `staging`. A service named after its project gets just `shop.localhost`. URLs follow when you rename an environment or change the default.
 - **Deployments** keep a **configuration snapshot**: the variables, start command and pre-deploy command they ran with. You can **cancel** one, **redeploy**, or **roll back** to an old image *with* its old config.
-- One built-in workspace for now. Members, auth and billing come later ([roadmap](docs/roadmap.md), phase 4).
+- **Workspaces** hold projects and members. Roles: viewers read; developers deploy and change things; admins also approve deployments, protect environments, delete environments and databases, restore backups and manage members; owners also manage admins and owners.
 
 ## What works today
 
@@ -50,6 +61,9 @@ Workspace ─► Project ─► Environment ─► Service ─► Deployment
 - **Database backups**: `neo db backup db`, `neo db backups db`, `neo db restore <backup>` (or `-e qa --into db` to restore production data into another environment), and `neo db backup-schedule db "0 3 * * *" --keep 7`. Postgres and MySQL; stored in the platform's object storage.
 - **Engine settings**: `neo db settings cache` lists what an engine can do, and `neo db set cache maxmemory=256mb maxmemory-policy=allkeys-lru` changes it: cache eviction and persistence (Valkey), retries via delivery limits plus dead letters, TTLs and max lengths (RabbitMQ), and bucket lifecycle via `object_ttl` (S3).
 - **Read replicas**: `neo db replicas db 2` adds Postgres hot standbys at `db-replica`, and linked services get `DATABASE_READ_URL` and `DB_READ_HOST`.
+- **Accounts and workspaces**: `neo signup`, `neo login`, `neo workspace create|use`, `neo members invite <email> --role developer` (prints a one-time link; `neo join <link>`), `neo members role <email> admin`, and `neo tokens` for CI. The dashboard has the same: sign-in, a workspace switcher, and a workspace page with members, invitations, tokens, activity and usage.
+- **Audit log**: `neo audit` shows every change, and every refused one, by whom, via the CLI, dashboard or API, with the result.
+- **Usage**: `neo usage` reports CPU core-hours, memory GB-hours, egress, requests and backup storage per service, the basis for billing (phase 4b).
 - **Console**: `neo shell` opens an interactive shell in the live container (`--replica n`, or `-- <command>` for one command, also into databases), and the dashboard has a run-a-command console.
 - **Workers**: same codebase, different start command, e.g. `php artisan queue:work`.
 - **Environment management**: create (`neo env create qa`), clone (`neo env clone production qa` copies services, variables and links, with fresh, empty databases), rename (`neo env rename qa test`, which moves the URLs live without restarting anything), change the default (`neo env default test`), and delete. A project always keeps at least one environment; deleting the default promotes the oldest remaining one.
@@ -114,7 +128,7 @@ neo vars -e production                          # every variable web gets there,
 
 ## Not built yet
 
-See [docs/roadmap.md](docs/roadmap.md). Next up (phase 4): authentication, workspaces with members and roles, the audit log, integrations (GitHub push-to-deploy and per-PR previews, Slack), and billing. Point-in-time restore for Postgres is deferred to phase 5. Later: preview environments, protection and approvals, database backups, restore and replicas (phase 3); auth, members and roles, audit log, GitHub integration, billing (phase 4); Firecracker and multi-host (phase 5).
+See [docs/roadmap.md](docs/roadmap.md). Next up (phase 4b): GitHub push-to-deploy and per-PR previews, Slack notifications, billing through Stripe, and password reset by email. Point-in-time restore for Postgres is deferred to phase 5. Later: preview environments, protection and approvals, database backups, restore and replicas (phase 3); auth, members and roles, audit log, GitHub integration, billing (phase 4); Firecracker and multi-host (phase 5).
 
 ## Run it
 
@@ -170,7 +184,7 @@ Write one file in [services/api/engines](services/api/engines) that implements `
 
 - Railpack builds get the service's variables (as BuildKit secrets, like Railway), because frameworks like Laravel cache config at build time. A `secrets-hash` build argument stops one environment's cached config from being reused in another's build. The catch: such a cache can end up in the image.
 - Variable values, database credentials and configuration snapshots aren't encrypted at rest yet.
-- There's no authentication until phase 4, and the API can deploy code and open shells. So it listens on 127.0.0.1 only, answers only requests addressed to localhost (blocking DNS rebinding), and refuses cross-site writes (blocking CSRF from pages in your browser). The edge router (:80, :443) is the only part reachable from the network.
+- The API requires a session or API token for everything but health checks and sign-in. It still listens on 127.0.0.1 only, answers only requests addressed to localhost (blocking DNS rebinding), and refuses cross-site writes (blocking CSRF), because it serves plain HTTP; the edge router (:80, :443) is the only part reachable from the network. Session cookies are HttpOnly and SameSite=Lax.
 - Rolling back restores a deployment's image and configuration, not the service's settings. The next deploy uses the current variables again.
 - Docker networks, containers and volumes are named by ID, so renaming an environment never touches what's running. After a rename, running apps keep their old `NEO_ENVIRONMENT` and `NEO_PUBLIC_URL` until their next deploy.
 
@@ -178,7 +192,7 @@ Write one file in [services/api/engines](services/api/engines) that implements `
 
 | Service | Port(s) | Notes |
 |---|---|---|
-| Dashboard / API | 127.0.0.1:8080 | loopback only until auth exists |
+| Dashboard / API | 127.0.0.1:8080 | sign in first; loopback only (plain HTTP) |
 | Edge router | 80, 443 | serves `*.localhost` and custom domains; HTTPS via the local CA in `var/edge-ca` |
 | Postgres 18 | 5432 | platform database; `neo` / `neo`; `just psql` |
 | NATS (JetStream) | 4222, monitor 8222 | holds the routes bucket |

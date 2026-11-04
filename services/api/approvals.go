@@ -45,6 +45,9 @@ func (s *server) appendLog(id, line string) error {
 // approve starts an awaiting deployment. The status update is conditional, so a
 // deployment can't be approved (or rejected) twice.
 func (s *server) approve(ctx context.Context, id string) (Deployment, error) {
+	if err := s.checkApprover(ctx, id); err != nil {
+		return Deployment{}, err
+	}
 	var raw []byte
 	err := s.db.QueryRow(ctx,
 		`UPDATE deployments d SET status = $2, approved_at = now(), plan = NULL, updated_at = now()
@@ -70,6 +73,9 @@ func (s *server) approve(ctx context.Context, id string) (Deployment, error) {
 }
 
 func (s *server) reject(ctx context.Context, id string) error {
+	if err := s.checkApprover(ctx, id); err != nil {
+		return err
+	}
 	var raw []byte
 	err := s.db.QueryRow(ctx,
 		`UPDATE deployments d SET status = $2, error = 'rejected', plan = NULL, updated_at = now()
@@ -86,6 +92,16 @@ func (s *server) reject(ctx context.Context, id string) error {
 		os.RemoveAll(plan.Src)
 	}
 	return s.appendLog(id, "==> rejected\n")
+}
+
+// checkApprover lets admins approve or reject deployments in their workspace.
+func (s *server) checkApprover(ctx context.Context, id string) error {
+	if _, err := s.getDeployment(ctx, id); errors.Is(err, errNotFound) {
+		return notFoundf("no deployment %s", id)
+	} else if err != nil {
+		return err
+	}
+	return need(ctx, roleAdmin)
 }
 
 // awaitingApprovals lists a project's deployments waiting for approval.
@@ -167,22 +183,23 @@ func (s *server) runReaper() {
 		ctx := context.Background()
 		s.expireSources(ctx)
 		rows, err := s.db.Query(ctx,
-			`SELECT p.slug, e.slug FROM environments e JOIN projects p ON p.id = e.project_id
+			`SELECT p.workspace_id, p.slug, e.slug FROM environments e JOIN projects p ON p.id = e.project_id
 			 WHERE e.expires_at < now() AND NOT e.protected AND NOT e.is_default`)
 		if err != nil {
 			slog.Error("listing expired environments", "err", err)
 			continue
 		}
-		type pe struct{ project, env string }
+		type pe struct{ ws, project, env string }
 		expired, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (pe, error) {
 			var x pe
-			return x, row.Scan(&x.project, &x.env)
+			return x, row.Scan(&x.ws, &x.project, &x.env)
 		})
 		if err != nil {
 			slog.Error("listing expired environments", "err", err)
 			continue
 		}
 		for _, x := range expired {
+			ctx := withWorkspace(ctx, x.ws)
 			p, err := s.getProject(ctx, x.project)
 			if err == nil {
 				var e Environment
@@ -197,6 +214,7 @@ func (s *server) runReaper() {
 				continue
 			}
 			slog.Info("deleted expired preview environment", "project", x.project, "env", x.env)
+			s.auditSystem(x.ws, "environment.expire", x.project+"/"+x.env, nil)
 		}
 	}
 }

@@ -13,8 +13,6 @@ import (
 	"neocloud/api/engines"
 )
 
-const defaultWorkspace = "ws_default"
-
 var (
 	errNotFound = errors.New("not found")
 	errExists   = errors.New("already exists")
@@ -39,7 +37,7 @@ func (s *server) createProject(ctx context.Context, name, envName string) (Proje
 	p := Project{ID: "prj_" + newID(), Name: name}
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `INSERT INTO projects (id, workspace_id, slug) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-			p.ID, defaultWorkspace, name)
+			p.ID, wsFrom(ctx), name)
 		if err == nil && tag.RowsAffected() == 0 {
 			return errExists
 		}
@@ -59,7 +57,7 @@ func (s *server) createProject(ctx context.Context, name, envName string) (Proje
 func (s *server) getProject(ctx context.Context, name string) (Project, error) {
 	var p Project
 	err := s.db.QueryRow(ctx, `SELECT id, slug, created_at FROM projects WHERE workspace_id = $1 AND slug = $2`,
-		defaultWorkspace, name).Scan(&p.ID, &p.Name, &p.CreatedAt)
+		wsFrom(ctx), name).Scan(&p.ID, &p.Name, &p.CreatedAt)
 	if err != nil {
 		return p, notFound(err)
 	}
@@ -68,7 +66,7 @@ func (s *server) getProject(ctx context.Context, name string) (Project, error) {
 }
 
 func (s *server) listProjects(ctx context.Context) ([]Project, error) {
-	rows, err := s.db.Query(ctx, `SELECT slug FROM projects WHERE workspace_id = $1 ORDER BY slug`, defaultWorkspace)
+	rows, err := s.db.Query(ctx, `SELECT slug FROM projects WHERE workspace_id = $1 ORDER BY slug`, wsFrom(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -248,12 +246,15 @@ func (s *server) serviceByID(ctx context.Context, id string) (Service, error) {
 	var e Environment
 	var p Project
 	svc, err := scanService(s.db.QueryRow(ctx,
-		`SELECT `+serviceCols+`, e.id, e.slug, e.is_default, e.protected, e.expires_at, e.created_at, p.id, p.slug, p.created_at
+		`SELECT `+serviceCols+`, e.id, e.slug, e.is_default, e.protected, e.expires_at, e.created_at, p.id, p.slug, p.created_at, p.workspace_id
 		 FROM services s JOIN environments e ON e.id = s.environment_id JOIN projects p ON p.id = e.project_id
 		 WHERE s.id = $1`, id),
-		&e.ID, &e.Name, &e.IsDefault, &e.Protected, &e.ExpiresAt, &e.CreatedAt, &p.ID, &p.Name, &p.CreatedAt)
+		&e.ID, &e.Name, &e.IsDefault, &e.Protected, &e.ExpiresAt, &e.CreatedAt, &p.ID, &p.Name, &p.CreatedAt, &p.WorkspaceID)
 	e.project = p
 	svc.env = e
+	if err == nil {
+		err = visible(ctx, p.WorkspaceID)
+	}
 	return svc, err
 }
 
@@ -426,7 +427,7 @@ func (s *server) updateVariables(ctx context.Context, scope, id string, set map[
 // --- deployments
 
 const deploymentCols = `d.id, d.service_id, d.status, d.trigger, d.reason, d.rollback_of, d.image, d.config,
-	d.container, d.host_port, d.instances, d.source_key, d.promoted_from, d.approved_at, d.error, d.created_at, d.updated_at, s.slug, s.type, s.domain, e.slug, p.slug`
+	d.container, d.host_port, d.instances, d.source_key, d.promoted_from, d.approved_at, d.error, d.created_at, d.updated_at, s.slug, s.type, s.domain, e.slug, p.slug, p.workspace_id`
 
 const deploymentFrom = ` FROM deployments d JOIN services s ON s.id = d.service_id
 	JOIN environments e ON e.id = s.environment_id JOIN projects p ON p.id = e.project_id`
@@ -435,7 +436,7 @@ func (s *server) scanDeployment(row pgx.Row) (Deployment, error) {
 	var d Deployment
 	var domain *string
 	err := row.Scan(&d.ID, &d.ServiceID, &d.Status, &d.Trigger, &d.Reason, &d.RollbackOf, &d.Image, &d.Config,
-		&d.Container, &d.HostPort, &d.Instances, &d.SourceKey, &d.PromotedFrom, &d.ApprovedAt, &d.Error, &d.CreatedAt, &d.UpdatedAt, &d.Service, &d.ServiceType, &domain, &d.Environment, &d.Project)
+		&d.Container, &d.HostPort, &d.Instances, &d.SourceKey, &d.PromotedFrom, &d.ApprovedAt, &d.Error, &d.CreatedAt, &d.UpdatedAt, &d.Service, &d.ServiceType, &domain, &d.Environment, &d.Project, &d.WorkspaceID)
 	if domain != nil {
 		d.URL = s.appURL(*domain)
 	}
@@ -462,8 +463,13 @@ func (s *server) createDeployment(ctx context.Context, svc Service, trigger, rea
 	return s.getDeployment(ctx, id)
 }
 
+// getDeployment finds a deployment by ID; other workspaces' are not found.
 func (s *server) getDeployment(ctx context.Context, id string) (Deployment, error) {
-	return s.scanDeployment(s.db.QueryRow(ctx, `SELECT `+deploymentCols+deploymentFrom+` WHERE d.id = $1`, id))
+	d, err := s.scanDeployment(s.db.QueryRow(ctx, `SELECT `+deploymentCols+deploymentFrom+` WHERE d.id = $1`, id))
+	if err == nil {
+		err = visible(ctx, d.WorkspaceID)
+	}
+	return d, err
 }
 
 func (s *server) listDeployments(ctx context.Context, serviceID string, limit int) ([]Deployment, error) {

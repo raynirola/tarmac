@@ -1,0 +1,384 @@
+package main
+
+// Accounts, workspaces, members, tokens, the audit log and usage.
+//
+// neo login stores an API token in ~/.config/neo/credentials.json (readable only by you);
+// NEO_TOKEN overrides it, e.g. in CI. Requests act in the stored workspace, or
+// NEO_WORKSPACE, or the account's first one.
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"golang.org/x/term"
+)
+
+type credentials struct {
+	Token     string `json:"token"`
+	Email     string `json:"email"`
+	Workspace string `json:"workspace"`
+}
+
+func credentialsFile() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".config", "neo", "credentials.json")
+}
+
+func loadCredentials() credentials {
+	var c credentials
+	if b, err := os.ReadFile(credentialsFile()); err == nil {
+		json.Unmarshal(b, &c)
+	}
+	if t := os.Getenv("NEO_TOKEN"); t != "" {
+		c.Token = t
+	}
+	if w := os.Getenv("NEO_WORKSPACE"); w != "" {
+		c.Workspace = w
+	}
+	return c
+}
+
+func saveCredentials(c credentials) error {
+	if err := os.MkdirAll(filepath.Dir(credentialsFile()), 0o700); err != nil {
+		return err
+	}
+	b, _ := json.MarshalIndent(c, "", "  ")
+	return os.WriteFile(credentialsFile(), b, 0o600)
+}
+
+// authTransport signs every request to the API with the stored token and workspace.
+type authTransport struct{ base http.RoundTripper }
+
+func (t authTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.HasPrefix(r.URL.String(), apiURL) {
+		c := loadCredentials()
+		r = r.Clone(r.Context())
+		r.Header.Set("User-Agent", "neo-cli/1")
+		if c.Token != "" {
+			r.Header.Set("Authorization", "Bearer "+c.Token)
+		}
+		if c.Workspace != "" {
+			r.Header.Set("X-Neo-Workspace", c.Workspace)
+		}
+	}
+	return t.base.RoundTrip(r)
+}
+
+var stdin = bufio.NewReader(os.Stdin)
+
+// readLine reads one line of input; the last line may lack a newline.
+func readLine() (string, error) {
+	line, err := stdin.ReadString('\n')
+	if errors.Is(err, io.EOF) && line != "" {
+		err = nil
+	}
+	return strings.TrimRight(line, "\r\n"), err
+}
+
+// readPassword prompts without echo, or reads a line from stdin when it isn't a terminal.
+func readPassword(prompt string) (string, error) {
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		fmt.Fprint(os.Stderr, prompt)
+		b, err := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Fprintln(os.Stderr)
+		return string(b), err
+	}
+	return readLine()
+}
+
+type authResponse struct {
+	Token      string `json:"token"`
+	User       struct{ Email, Name string }
+	Workspaces []struct{ Slug, Name, Role string }
+}
+
+func authenticate(path string, body map[string]string) error {
+	var resp authResponse
+	if err := sendJSON(http.MethodPost, path, body, &resp); err != nil {
+		return err
+	}
+	c := credentials{Token: resp.Token, Email: resp.User.Email}
+	if len(resp.Workspaces) > 0 {
+		c.Workspace = resp.Workspaces[0].Slug
+	}
+	if err := saveCredentials(c); err != nil {
+		return err
+	}
+	fmt.Printf("Signed in as %s", resp.User.Email)
+	if c.Workspace != "" {
+		fmt.Printf(", in workspace %s (%s)", resp.Workspaces[0].Name, resp.Workspaces[0].Role)
+	}
+	fmt.Println(".")
+	return nil
+}
+
+func emailAndPassword(args []string, name string) (map[string]string, error) {
+	flags := flag.NewFlagSet(name, flag.ExitOnError)
+	email := flags.String("email", "", "your email")
+	display := flags.String("name", "", "your name (signup)")
+	invite := flags.String("invite", "", "invitation link or token (signup)")
+	parseFlags(flags, args)
+	if *email == "" {
+		fmt.Fprint(os.Stderr, "Email: ")
+		line, _ := readLine()
+		*email = strings.TrimSpace(line)
+	}
+	password, err := readPassword("Password: ")
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{"email": *email, "password": password, "name": *display, "invite": inviteToken(*invite)}, nil
+}
+
+// inviteToken accepts a token or an invitation URL.
+func inviteToken(s string) string {
+	if i := strings.LastIndex(s, "/invite/"); i >= 0 {
+		return s[i+len("/invite/"):]
+	}
+	return s
+}
+
+func signupCmd(args []string) error {
+	body, err := emailAndPassword(args, "signup")
+	if err != nil {
+		return err
+	}
+	return authenticate("/v1/auth/signup", body)
+}
+
+func loginCmd(args []string) error {
+	body, err := emailAndPassword(args, "login")
+	if err != nil {
+		return err
+	}
+	host, _ := os.Hostname()
+	body["tokenname"] = "neo CLI on " + host
+	return authenticate("/v1/auth/login", body)
+}
+
+func logoutCmd([]string) error {
+	if err := sendJSON(http.MethodPost, "/v1/auth/logout", nil, nil); err != nil {
+		fmt.Fprintln(os.Stderr, "warning:", err)
+	}
+	os.Remove(credentialsFile())
+	fmt.Println("Signed out; the token is revoked.")
+	return nil
+}
+
+func whoami([]string) error {
+	var me struct {
+		User       struct{ Email, Name string }
+		Workspaces []struct{ Slug, Name, Role string }
+	}
+	if err := getJSON("/v1/me", &me); err != nil {
+		return err
+	}
+	current := loadCredentials().Workspace
+	fmt.Printf("%s (%s)\n", me.User.Email, me.User.Name)
+	for i, w := range me.Workspaces {
+		mark := " "
+		if w.Slug == current || (current == "" && i == 0) {
+			mark = "*"
+		}
+		fmt.Printf(" %s %-24s %-10s %s\n", mark, w.Slug, w.Role, w.Name)
+	}
+	return nil
+}
+
+func workspaceCmd(args []string) error {
+	switch {
+	case len(args) == 0 || args[0] == "list":
+		return whoami(nil)
+	case args[0] == "create" && len(args) >= 2:
+		var w struct{ Slug, Name string }
+		if err := sendJSON(http.MethodPost, "/v1/workspaces", map[string]string{"name": strings.Join(args[1:], " ")}, &w); err != nil {
+			return err
+		}
+		c := loadCredentials()
+		c.Workspace = w.Slug
+		if err := saveCredentials(c); err != nil {
+			return err
+		}
+		fmt.Printf("Created workspace %s (%s) and switched to it.\n", w.Name, w.Slug)
+		return nil
+	case args[0] == "use" && len(args) == 2:
+		c := loadCredentials()
+		c.Workspace = args[1]
+		if err := saveCredentials(c); err != nil {
+			return err
+		}
+		if err := getJSON("/v1/workspace/members", nil); err != nil {
+			return err
+		}
+		fmt.Println("Now working in", args[1])
+		return nil
+	}
+	return errors.New("usage: neo workspace [list | create <name> | use <slug>]")
+}
+
+func membersCmd(args []string) error {
+	flags := flag.NewFlagSet("members", flag.ExitOnError)
+	roleFlag := flags.String("role", "developer", "viewer, developer, admin or owner")
+	pos := parseFlags(flags, args)
+	switch {
+	case len(pos) == 0 || pos[0] == "list":
+		var m struct {
+			Members     []struct{ Email, Name, Role string }
+			Invitations []struct{ Email, Role string }
+		}
+		if err := getJSON("/v1/workspace/members", &m); err != nil {
+			return err
+		}
+		tw := table()
+		fmt.Fprintln(tw, "MEMBER\tROLE\tNAME")
+		for _, x := range m.Members {
+			fmt.Fprintf(tw, "%s\t%s\t%s\n", x.Email, x.Role, x.Name)
+		}
+		for _, x := range m.Invitations {
+			fmt.Fprintf(tw, "%s\t%s\t(invited)\n", x.Email, x.Role)
+		}
+		return tw.Flush()
+	case pos[0] == "invite" && len(pos) == 2:
+		var inv struct{ Email, Role, URL string }
+		if err := sendJSON(http.MethodPost, "/v1/workspace/invitations", map[string]string{"email": pos[1], "role": *roleFlag}, &inv); err != nil {
+			return err
+		}
+		fmt.Printf("Invited %s as %s. Send them this link (it works once, for 7 days):\n\n  %s\n\nOr: neo join %s\n", inv.Email, inv.Role, inv.URL, inv.URL)
+		return nil
+	case pos[0] == "role" && len(pos) == 3:
+		if err := sendJSON(http.MethodPatch, "/v1/workspace/members/"+url.PathEscape(pos[1]), map[string]string{"role": pos[2]}, nil); err != nil {
+			return err
+		}
+		fmt.Printf("%s is now %s.\n", pos[1], pos[2])
+		return nil
+	case pos[0] == "remove" && len(pos) == 2:
+		if err := sendJSON(http.MethodDelete, "/v1/workspace/members/"+url.PathEscape(pos[1]), nil, nil); err != nil {
+			return err
+		}
+		fmt.Printf("Removed %s.\n", pos[1])
+		return nil
+	}
+	return errors.New("usage: neo members [list | invite <email> [--role r] | role <email> <role> | remove <email>]")
+}
+
+func joinCmd(args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: neo join <invitation link or token>")
+	}
+	var w struct{ Slug, Name, Role string }
+	if err := sendJSON(http.MethodPost, "/v1/invitations/accept", map[string]string{"token": inviteToken(args[0])}, &w); err != nil {
+		return err
+	}
+	c := loadCredentials()
+	c.Workspace = w.Slug
+	if err := saveCredentials(c); err != nil {
+		return err
+	}
+	fmt.Printf("Joined %s as %s, and switched to it.\n", w.Name, w.Role)
+	return nil
+}
+
+func tokensCmd(args []string) error {
+	switch {
+	case len(args) == 0 || args[0] == "list":
+		var ts []struct {
+			ID, Name, CreatedAt string
+			LastUsedAt          string `json:"last_used_at"`
+			Current             bool
+		}
+		if err := getJSON("/v1/tokens", &ts); err != nil {
+			return err
+		}
+		tw := table()
+		fmt.Fprintln(tw, "TOKEN\tNAME\tCREATED\tLAST USED")
+		for _, t := range ts {
+			name := t.Name
+			if t.Current {
+				name += " (this one)"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", t.ID, name, ago(t.CreatedAt), orDash(ago(t.LastUsedAt)))
+		}
+		return tw.Flush()
+	case args[0] == "create" && len(args) >= 2:
+		var t struct{ ID, Token string }
+		if err := sendJSON(http.MethodPost, "/v1/tokens", map[string]string{"name": strings.Join(args[1:], " ")}, &t); err != nil {
+			return err
+		}
+		fmt.Printf("Created %s. It's shown once; store it as a secret, e.g. NEO_TOKEN in CI:\n\n  %s\n", t.ID, t.Token)
+		return nil
+	case args[0] == "revoke" && len(args) == 2:
+		if err := sendJSON(http.MethodDelete, "/v1/tokens/"+url.PathEscape(args[1]), nil, nil); err != nil {
+			return err
+		}
+		fmt.Println("Revoked", args[1])
+		return nil
+	}
+	return errors.New("usage: neo tokens [list | create <name> | revoke <id>]")
+}
+
+func auditCmd(args []string) error {
+	flags := flag.NewFlagSet("audit", flag.ExitOnError)
+	limit := flags.Int("n", 30, "how many")
+	projectFlag := flags.String("p", "", "only this project")
+	parseFlags(flags, args)
+	var events []struct {
+		Actor, Via, Action, Target, At string
+		Status                         int
+		Details                        map[string]any
+	}
+	q := url.Values{"limit": {fmt.Sprint(*limit)}, "project": {*projectFlag}}
+	if err := getJSON("/v1/audit?"+q.Encode(), &events); err != nil {
+		return err
+	}
+	tw := table()
+	fmt.Fprintln(tw, "WHEN\tWHO\tVIA\tACTION\tTARGET\tRESULT")
+	for _, e := range events {
+		target := e.Target
+		for k, v := range e.Details {
+			target += fmt.Sprintf(" %s=%v", k, v)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\n", ago(e.At), e.Actor, e.Via, e.Action, target, e.Status)
+	}
+	return tw.Flush()
+}
+
+func usageCmd(args []string) error {
+	flags := flag.NewFlagSet("usage", flag.ExitOnError)
+	days := flags.Int("days", 30, "how far back")
+	parseFlags(flags, args)
+	type row struct {
+		Project, Environment, Service, Type string
+		CPU                                 float64 `json:"cpu_core_hours"`
+		Mem                                 float64 `json:"memory_gb_hours"`
+		Egress                              float64 `json:"egress_gb"`
+		Requests                            int64
+		Backups                             float64 `json:"backup_storage_gb"`
+	}
+	var u struct {
+		Days     int
+		Services []row
+		Total    row
+	}
+	if err := getJSON(fmt.Sprintf("/v1/usage?days=%d", *days), &u); err != nil {
+		return err
+	}
+	tw := table()
+	fmt.Fprintf(tw, "SERVICE (last %d days)\tCPU CORE-H\tMEMORY GB-H\tEGRESS GB\tREQUESTS\tBACKUPS GB\n", u.Days)
+	for _, r := range append(u.Services, u.Total) {
+		name := r.Project + "/" + r.Environment + "/" + r.Service
+		if r.Service == "" {
+			name = "TOTAL"
+		}
+		fmt.Fprintf(tw, "%s\t%.3f\t%.3f\t%.4f\t%d\t%.4f\n", name, r.CPU, r.Mem, r.Egress, r.Requests, r.Backups)
+	}
+	return tw.Flush()
+}
