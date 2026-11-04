@@ -197,9 +197,11 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 		if err != nil {
 			return err
 		}
-		if err := s.build(ctx, image, plan.Src, buildEnv, svc.env.project.WorkspaceID, svc.env.project.ID, log); err != nil {
+		runtime, err := s.build(ctx, image, plan.Src, buildEnv, svc.env.project.WorkspaceID, svc.env.project.ID, log)
+		if err != nil {
 			return fmt.Errorf("build: %w", err)
 		}
+		s.db.Exec(ctx, `UPDATE deployments SET runtime = $2 WHERE id = $1`, d.ID, runtime)
 	case image == "":
 		live, err := s.liveDeployment(ctx, svc.ID)
 		if err != nil {
@@ -411,11 +413,11 @@ func (s *server) buildConfig(ctx context.Context, svc Service, vars map[string]s
 // build turns src into an image: with the app's Dockerfile if it has one, otherwise
 // with a Railpack plan (language auto-detection) fed to BuildKit.
 // build makes image from src with the workspace's own builder (builders.go). cacheScope
-// (the project) names its Railpack caches.
-func (s *server) build(ctx context.Context, image, src string, config []string, wsID, cacheScope string, log deployLog) error {
+// (the project) names its Railpack caches. It returns what the image runs (icons.go).
+func (s *server) build(ctx context.Context, image, src string, config []string, wsID, cacheScope string, log deployLog) (string, error) {
 	builder, err := ensureBuilder(ctx, wsID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if _, err := os.Stat(filepath.Join(src, "Dockerfile")); err == nil {
 		log.step("building with Dockerfile")
@@ -424,12 +426,15 @@ func (s *server) build(ctx context.Context, image, src string, config []string, 
 		if line := cacheLine(counter); line != "" && err == nil {
 			log.step("%s", line)
 		}
-		return err
+		if err != nil {
+			return "", err
+		}
+		return guessRuntime(ctx, image), nil
 	}
 
 	log.step("no Dockerfile found, detecting the app with Railpack")
-	plan := filepath.Join(src, "railpack-plan.json")
-	args := []string{"prepare", src, "--plan-out", plan, "--error-missing-start"}
+	plan, info := filepath.Join(src, "railpack-plan.json"), filepath.Join(src, "railpack-info.json")
+	args := []string{"prepare", src, "--plan-out", plan, "--info-out", info, "--error-missing-start"}
 	for _, kv := range config {
 		if k, v, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "RAILPACK_") {
 			log.step("build config: %s=%s", k, v)
@@ -440,11 +445,15 @@ func (s *server) build(ctx context.Context, image, src string, config []string, 
 	cmd.Env = append(os.Environ(), "NO_COLOR=1")
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("railpack: %w", err)
+		return "", fmt.Errorf("railpack: %w", err)
+	}
+	runtime := runtimeFromInfo(info)
+	if runtime != "" {
+		log.step("detected %s", runtime)
 	}
 
 	if err := scopeCaches(plan, cacheScope); err != nil {
-		return fmt.Errorf("railpack plan: %w", err)
+		return "", fmt.Errorf("railpack plan: %w", err)
 	}
 	log.step("building image")
 	// BuildKit leaves secrets out of its cache keys, so without secrets-hash a layer that
@@ -470,7 +479,7 @@ func (s *server) build(ctx context.Context, image, src string, config []string, 
 	if line := cacheLine(counter); line != "" && err == nil {
 		log.step("%s", line)
 	}
-	return err
+	return runtime, err
 }
 
 // containerArgs are the docker run flags every container of a service gets: its

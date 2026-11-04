@@ -110,6 +110,7 @@ type Service struct {
 	Volumes     []Volume          `json:"volumes,omitempty"`
 	Domains     []string          `json:"domains,omitempty"`      // custom hostnames
 	NextRun     *time.Time        `json:"next_run,omitempty"`     // scheduled jobs
+	Runtime     string            `json:"runtime,omitempty"`      // what its build runs: node, next, python, laravel... (icons.go)
 	Settings    map[string]string `json:"settings,omitempty"`     // engine settings in effect
 	SettingDefs []engines.Setting `json:"setting_defs,omitempty"` // what each engine setting is
 	Repo        *RepoLink         `json:"github,omitempty"`       // deploys on pushes to this repository

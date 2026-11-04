@@ -160,6 +160,7 @@ func (s *server) describe(ctx context.Context, svc Service, single bool) (Servic
 	if svc.Type == typeCron && svc.Live != nil {
 		svc.NextRun = nextRun(svc.Schedule, time.Now().UTC())
 	}
+	svc.Runtime = s.serviceRuntime(ctx, svc)
 	if svc.Volumes, err = s.listVolumes(ctx, svc.ID); err != nil {
 		return svc, err
 	}

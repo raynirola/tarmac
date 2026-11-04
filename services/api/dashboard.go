@@ -23,6 +23,7 @@ func (s *server) dashboardRoutes(mux *router) {
 	mux.HandleFunc("GET /p/{project}", s.pageProject)
 	mux.HandleFunc("GET /p/{project}/{env}", s.pageEnvironment)
 	mux.HandleFunc("GET /p/{project}/{env}/{service}", s.pageService)
+	mux.HandleFunc("GET /p/{project}/{env}/{service}/favicon", s.handleFavicon)
 	mux.HandleFunc("GET /p/{project}/{env}/{service}/{id}", s.pageScoped)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/redeploy", s.actionRedeploy)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/restart", s.actionRestart)
@@ -847,7 +848,7 @@ func ago(t time.Time) string {
 }
 
 func page(content string) *template.Template {
-	funcs := template.FuncMap{"list": func(v ...string) []string { return v }, "ago": ago, "inProgress": inProgress, "duration": duration, "num": num, "bytes": humanBytes,
+	funcs := template.FuncMap{"list": func(v ...string) []string { return v }, "icon": serviceIcon, "ago": ago, "inProgress": inProgress, "duration": duration, "num": num, "bytes": humanBytes,
 		"utc": func(t time.Time) string { return t.UTC().Format("Jan 2 15:04 UTC") }, "join": strings.Join,
 		"dict": func(kv ...any) map[string]any { // arguments for a sub-template
 			m := map[string]any{}
@@ -1065,6 +1066,8 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
   .pcard-foot .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); text-decoration: none; }
   .pcard-foot .what:hover { text-decoration: underline; } .pcard-foot code { font-size: 12px; }
   .dot { width: .55rem; height: .55rem; border-radius: 50%; background: var(--line); flex: none; }
+  .pcard-state { display: inline-flex; align-items: center; gap: .4rem; } .pcard-head .svc-icon { width: 1.6rem; height: 1.6rem; }
+  .svc-icon.blank { display: inline-block; background: var(--tab); }
   .dot.ok { background: var(--ok); } .dot.busy { background: var(--busy); } .dot.bad { background: var(--bad); }
   .head-actions { display: flex; align-items: center; gap: .5rem; }
   .seg { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
@@ -1106,6 +1109,10 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
   table.recent td.what { max-width: 26rem; overflow: hidden; text-overflow: ellipsis; }
   table.recent a { text-decoration: none; color: var(--fg); } table.recent a:hover { text-decoration: underline; }
   @media (max-width: 760px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .svc-icon { width: 1.3rem; height: 1.3rem; flex: none; padding: 2px; border: 1px solid var(--line); border-radius: 6px;
+    background: #fff; object-fit: contain; vertical-align: middle; } /* white: dark logos stay visible in dark mode */
+  h1 .svc-icon { width: 2rem; height: 2rem; padding: 3px; border-radius: 8px; }
+  a.svc-name { display: inline-flex; align-items: center; gap: .55rem; }
   .chips { display: flex; flex-wrap: wrap; gap: .3rem; }
   .chips code { background: var(--tab); border-radius: 5px; padding: .05rem .4rem; font-size: 12px; }
   .toc { display: flex; flex-wrap: wrap; gap: .2rem 1rem; font-size: .85rem; margin: 0 0 1.2rem; }
@@ -1359,7 +1366,7 @@ const envHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{.Pro
 <div class="card"><table>
 <tr><th>Service</th><th>Type</th><th>Status</th><th>URL / private address</th><th class="num">Last deploy</th></tr>
 {{range .Services}}<tr>
-  <td><a href="/p/{{$.Project.Name}}/{{$.Env.Name}}/{{.Name}}"><strong>{{.Name}}</strong></a></td>
+  <td><a class="svc-name" href="/p/{{$.Project.Name}}/{{$.Env.Name}}/{{.Name}}">{{icon .}}<strong>{{.Name}}</strong></a></td>
   <td><span class="type">{{.Type}}{{if .Engine}} · {{.Engine}} {{.Version}}{{end}}</span></td>
   <td><span class="badge {{.Status}}" data-service="{{.ID}}">{{.Status}}</span></td>
   <td>{{if and .URL .Live}}<a href="{{.URL}}" target="_blank">{{.URL}}</a>{{else if .Schedule}}<code class="muted">{{.Schedule}}</code> <span class="muted">UTC</span>{{else}}<code class="muted">{{.PrivateHost}}</code>{{end}}</td>
@@ -1423,7 +1430,7 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
   {{if .CanEdit}}<option value="/p/{{.Svc.Project}}#new-environment">+ New environment</option>{{end}}</select>
   {{else}}<a href="/p/{{.Svc.Project}}/{{.Svc.Environment}}">{{.Svc.Environment}}</a>{{end}}<span class="sep">/</span><span>{{.Svc.Name}}</span>{{end}}
 {{define "content"}}{{$svc := printf "/p/%s/%s/%s" .Svc.Project .Svc.Environment .Svc.Name}}
-<h1>{{.Svc.Name}} <span class="type">{{.Svc.Type}}{{if .Svc.Engine}} · {{.Svc.Engine}} {{.Svc.Version}}{{end}}</span> <span class="badge {{.Svc.Status}}" data-service="{{.Svc.ID}}"{{if .Svc.Engine}} data-reload="1"{{end}}>{{.Svc.Status}}</span></h1>
+<h1>{{icon .Svc}}{{.Svc.Name}} <span class="type">{{.Svc.Type}}{{if .Svc.Engine}} · {{.Svc.Engine}} {{.Svc.Version}}{{end}}</span> <span class="badge {{.Svc.Status}}" data-service="{{.Svc.ID}}"{{if .Svc.Engine}} data-reload="1"{{end}}>{{.Svc.Status}}</span></h1>
 {{if .Svc.Error}}<p class="{{if eq .Svc.Status "provisioning"}}muted{{else}}err{{end}}">{{.Svc.Error}}</p>{{end}}
 {{if and .Svc.Engine (ne .Svc.Status "provisioning")}}<div class="actions"><button type="button" data-modal="connect">Connect</button><form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/restart"><button{{if eq .Svc.Status "failed"}} class="primary"{{end}} title="{{if eq .Svc.Status "failed"}}Starts it again on its data{{else}}Recreates its container on the same data (a few seconds' outage){{end}}">Restart</button></form></div>{{end}}
 {{if not .Svc.Engine}}<div class="actions">

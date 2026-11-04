@@ -23,7 +23,8 @@ type homeProject struct {
 	ErrorText        string
 	ErrorsBad        bool
 	Trend            template.HTML
-	Last             *Deployment // the newest deployment of any of its services
+	Last             *Deployment   // the newest deployment of any of its services
+	Icon             template.HTML // its main service's: the public app, else any
 	series           []float64
 }
 
@@ -36,6 +37,7 @@ func (s *server) pageHome(w http.ResponseWriter, r *http.Request) {
 	}
 	rows := make([]homeProject, len(projects))
 	owner := map[string]int{} // service ID → its project's row
+	svcIcons := map[string]template.HTML{}
 	failing := 0
 	for i, p := range projects {
 		row := homeProject{Project: p, State: "none", StateMsg: "No services yet", series: make([]float64, 24)}
@@ -47,6 +49,10 @@ func (s *server) pageHome(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			for _, svc := range svcs {
+				svcIcons[svc.ID] = serviceIcon(svc)
+				if row.Icon == "" || (e.IsDefault && svc.Type == typeApp && svc.URL != "" && svc.Live != nil && row.URL == "") {
+					row.Icon = serviceIcon(svc)
+				}
 				total++
 				if svc.Live != nil || svc.Status == svcReady {
 					running++
@@ -142,7 +148,7 @@ func (s *server) pageHome(w http.ResponseWriter, r *http.Request) {
 		topics = append(topics, "deployment:"+d.ID)
 	}
 
-	data := map[string]any{"Title": "Projects", "Rows": rows, "Recent": recent, "Topics": strings.Join(topics, " "),
+	data := map[string]any{"Title": "Projects", "Rows": rows, "Recent": recent, "Icons": svcIcons, "Topics": strings.Join(topics, " "),
 		"Deploys": deploys, "FailedDeploys": failedDeploys, "Failing": failing, "Awaiting": awaiting, "Attention": failing + awaiting,
 		"Requests": "–", "ErrorRate": "–", "Errors": 0}
 	if trafficErr == nil {
@@ -188,7 +194,7 @@ const homeHTML = `{{define "content"}}
 <div class="pgrid">
 <div class="pgrid-head" aria-hidden="true"><span>Project</span><span>URL</span><span>Requests · 24h</span><span></span><span>Last deploy</span></div>
 {{range .Rows}}<div class="pcard">
-  <div class="pcard-head"><span class="dot {{.State}}" aria-hidden="true"></span><a class="pcard-name" href="/p/{{.Project.Name}}">{{.Project.Name}}</a><span class="pcard-state">{{.StateMsg}}</span></div>
+  <div class="pcard-head">{{with .Icon}}{{.}}{{else}}<span class="svc-icon blank"></span>{{end}}<a class="pcard-name" href="/p/{{.Project.Name}}">{{.Project.Name}}</a><span class="pcard-state"><span class="dot {{.State}}" aria-hidden="true"></span>{{.StateMsg}}</span></div>
   {{if .URL}}<a class="pcard-url" href="{{.URL}}" target="_blank">{{.URLLabel}} ↗</a>{{else}}<span class="pcard-url">No public URL</span>{{end}}
   <div class="pcard-trend">{{.Trend}}</div>
   <div class="pcard-stats"><span><strong>{{.RequestsText}}</strong> requests</span><span{{if .ErrorsBad}} class="bad"{{end}}><strong>{{.ErrorText}}</strong> errors</span><span class="muted">24h</span></div>
@@ -211,7 +217,7 @@ const homeHTML = `{{define "content"}}
 {{with .Recent}}<h2>Recent deployments</h2>
 <div class="card"><table class="recent">{{range .}}<tr>
   <td><span class="badge {{.Status}}" data-deployment="{{.ID}}">{{.Status}}</span></td>
-  <td><a href="/p/{{.Project}}/{{.Environment}}/{{.Service}}/{{.ID}}">{{.Project}} <span class="muted">/</span> {{.Environment}} <span class="muted">/</span> <strong>{{.Service}}</strong></a></td>
+  <td><a class="svc-name" href="/p/{{.Project}}/{{.Environment}}/{{.Service}}/{{.ID}}">{{index $.Icons .ServiceID}}<span>{{.Project}} <span class="muted">/</span> {{.Environment}} <span class="muted">/</span> <strong>{{.Service}}</strong></span></a></td>
   <td class="what muted">{{with .Git}}<code>{{.Short}}</code> {{.Message}}{{else}}{{.Trigger}}{{end}}</td>
   <td class="muted num">{{ago .CreatedAt}}</td></tr>{{end}}
 </table></div>{{end}}
