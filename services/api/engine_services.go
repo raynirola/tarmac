@@ -205,7 +205,7 @@ func (s *server) startEngine(ctx context.Context, svc Service) error {
 			"--network", envNetwork(svc.env), "--network-alias", svc.Name,
 			"--label", "neo.service=" + svc.ID, "--label", "neo.engine=" + svc.Engine,
 			"--env-file", envFile, "-v", engineVolume(svc) + ":" + spec.DataDir,
-			"-p", fmt.Sprintf("%d:%d", port, spec.Port)}
+			"-p", fmt.Sprintf("127.0.0.1:%d:%d", port, spec.Port)} // for tools on this machine, not other containers
 		if spec.Entrypoint != "" {
 			args = append(args, "--entrypoint", spec.Entrypoint)
 		}

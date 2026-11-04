@@ -22,6 +22,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -58,7 +59,8 @@ const (
 
 type keyring struct {
 	db      *pgxpool.Pool
-	current string            // master key ID new data keys are wrapped with
+	kms     *kmsClient        // when set, it holds the master key (kms.go)
+	current string            // master key ID new data keys are wrapped with: "kms" or a local key's
 	masters map[string][]byte // ID → 32-byte key
 	mu      sync.RWMutex
 	deks    map[string][]byte // workspace → data key
@@ -158,7 +160,7 @@ func (k *keyring) dek(ctx context.Context, wsID string) ([]byte, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		fresh := make([]byte, 32)
 		rand.Read(fresh)
-		w, err := sealWith(k.masters[k.current], fresh, []byte("workspace-key:"+wsID))
+		w, err := k.wrap(ctx, wsID, fresh)
 		if err != nil {
 			return nil, err
 		}
@@ -174,16 +176,44 @@ func (k *keyring) dek(ctx context.Context, wsID string) ([]byte, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	master, ok := k.masters[masterID]
-	if !ok {
-		return nil, fmt.Errorf("encryption: workspace %s's key is wrapped by master key %q, which isn't configured", wsID, masterID)
-	}
-	if key, err = openWith(master, wrapped, []byte("workspace-key:"+wsID)); err != nil {
-		return nil, fmt.Errorf("encryption: unwrapping workspace %s's key: %w", wsID, err)
+	if key, err = k.unwrap(ctx, wsID, masterID, wrapped); err != nil {
+		return nil, err
 	}
 	k.mu.Lock()
 	k.deks[wsID] = key
 	k.mu.Unlock()
+	return key, nil
+}
+
+func workspaceKeyContext(wsID string) []byte { return []byte("workspace-key:" + wsID) }
+
+// wrap wraps a workspace key with the current master key: the KMS's, or a local one.
+func (k *keyring) wrap(ctx context.Context, wsID string, key []byte) ([]byte, error) {
+	if k.current == kmsMasterID {
+		return k.kms.wrap(ctx, key, workspaceKeyContext(wsID))
+	}
+	return sealWith(k.masters[k.current], key, workspaceKeyContext(wsID))
+}
+
+func (k *keyring) unwrap(ctx context.Context, wsID, masterID string, wrapped []byte) ([]byte, error) {
+	if masterID == kmsMasterID {
+		if k.kms == nil {
+			return nil, fmt.Errorf("encryption: workspace %s's key is in the KMS; set NEO_KMS_ADDR", wsID)
+		}
+		key, err := k.kms.unwrap(ctx, wrapped, workspaceKeyContext(wsID))
+		if err != nil {
+			return nil, fmt.Errorf("encryption: unwrapping workspace %s's key: %w", wsID, err)
+		}
+		return key, nil
+	}
+	master, ok := k.masters[masterID]
+	if !ok {
+		return nil, fmt.Errorf("encryption: workspace %s's key is wrapped by master key %q, which isn't configured", wsID, masterID)
+	}
+	key, err := openWith(master, wrapped, workspaceKeyContext(wsID))
+	if err != nil {
+		return nil, fmt.Errorf("encryption: unwrapping workspace %s's key: %w", wsID, err)
+	}
 	return key, nil
 }
 
@@ -291,7 +321,7 @@ func (k *keyring) workspaceOf(ctx context.Context, scope, id string) (string, er
 // --- start-up: rewrap data keys under the current master key, and encrypt legacy rows
 
 func (k *keyring) rewrap(ctx context.Context) error {
-	rows, err := k.db.Query(ctx, `SELECT workspace_id, master_key_id, wrapped_key FROM workspace_keys WHERE master_key_id <> $1`, k.current)
+	rows, err := k.db.Query(ctx, `SELECT workspace_id, master_key_id, wrapped_key FROM workspace_keys`)
 	if err != nil {
 		return err
 	}
@@ -299,34 +329,47 @@ func (k *keyring) rewrap(ctx context.Context) error {
 		ws, master string
 		wrapped    []byte
 	}
-	old, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (wk, error) {
+	all, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (wk, error) {
 		var x wk
 		return x, r.Scan(&x.ws, &x.master, &x.wrapped)
 	})
 	if err != nil {
 		return err
 	}
-	for _, x := range old {
-		master, ok := k.masters[x.master]
-		if !ok {
-			return fmt.Errorf("workspace %s's key is wrapped by master key %q, which isn't configured", x.ws, x.master)
-		}
-		aad := []byte("workspace-key:" + x.ws)
-		key, err := openWith(master, x.wrapped, aad)
-		if err != nil {
-			return fmt.Errorf("unwrapping workspace %s's key: %w", x.ws, err)
-		}
-		w, err := sealWith(k.masters[k.current], key, aad)
-		if err != nil {
-			return err
+	moved, refreshed := 0, 0
+	for _, x := range all {
+		var w []byte
+		switch {
+		case x.master != k.current: // wrapped by an older master key: unwrap and wrap again
+			key, err := k.unwrap(ctx, x.ws, x.master, x.wrapped)
+			if err != nil {
+				return err
+			}
+			if w, err = k.wrap(ctx, x.ws, key); err != nil {
+				return err
+			}
+			moved++
+		case k.current == kmsMasterID: // in the KMS: move to its newest key version, inside the KMS
+			if w, err = k.kms.rewrap(ctx, x.wrapped, workspaceKeyContext(x.ws)); err != nil {
+				return err
+			}
+			if bytes.Equal(w, x.wrapped) {
+				continue
+			}
+			refreshed++
+		default:
+			continue
 		}
 		if _, err := k.db.Exec(ctx, `UPDATE workspace_keys SET master_key_id = $2, wrapped_key = $3, rewrapped_at = now() WHERE workspace_id = $1`,
 			x.ws, k.current, w); err != nil {
 			return err
 		}
 	}
-	if len(old) > 0 {
-		slog.Info("rewrapped workspace keys with the current master key", "count", len(old), "master", k.current)
+	if moved > 0 {
+		slog.Info("rewrapped workspace keys with the current master key", "count", moved, "master", k.current)
+	}
+	if refreshed > 0 {
+		slog.Info("rewrapped workspace keys to the KMS key's newest version", "count", refreshed)
 	}
 	return nil
 }

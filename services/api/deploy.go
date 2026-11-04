@@ -85,7 +85,8 @@ func (s *server) startDeployment(ctx context.Context, svc Service, trigger, roll
 		}
 		d.Git = plan.Git
 	}
-	if svc.env.Protected {
+	// Maintenance restarts run what's live, unchanged, so they don't need approval.
+	if svc.env.Protected && trigger != triggerMaintenance {
 		if err := s.awaitApproval(ctx, d, svc, plan); err != nil {
 			return nil, err
 		}
@@ -197,7 +198,7 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 		if err != nil {
 			return err
 		}
-		if err := s.build(ctx, image, plan.Src, buildEnv, svc.env.project.ID, log); err != nil {
+		if err := s.build(ctx, image, plan.Src, buildEnv, svc.env.project.WorkspaceID, svc.env.project.ID, log); err != nil {
 			return fmt.Errorf("build: %w", err)
 		}
 	case image == "":
@@ -396,12 +397,17 @@ func (s *server) buildConfig(ctx context.Context, svc Service, vars map[string]s
 
 // build turns src into an image: with the app's Dockerfile if it has one, otherwise
 // with a Railpack plan (language auto-detection) fed to BuildKit.
-// build makes image from src. cacheScope (the project) names its Railpack caches.
-func (s *server) build(ctx context.Context, image, src string, config []string, cacheScope string, log deployLog) error {
+// build makes image from src with the workspace's own builder (builders.go). cacheScope
+// (the project) names its Railpack caches.
+func (s *server) build(ctx context.Context, image, src string, config []string, wsID, cacheScope string, log deployLog) error {
+	builder, err := ensureBuilder(ctx, wsID)
+	if err != nil {
+		return err
+	}
 	if _, err := os.Stat(filepath.Join(src, "Dockerfile")); err == nil {
 		log.step("building with Dockerfile")
 		counter := newCacheCounter()
-		err := docker(ctx, deployLog{io.MultiWriter(log, counter)}, "build", "--progress=plain", "-t", image, src)
+		err := docker(ctx, deployLog{io.MultiWriter(log, counter)}, "buildx", "build", "--builder", builder, "--progress=plain", "--load", "-t", image, src)
 		if line := cacheLine(counter); line != "" && err == nil {
 			log.step("%s", line)
 		}
@@ -432,7 +438,7 @@ func (s *server) build(ctx context.Context, image, src string, config []string, 
 	// baked in one environment's values (e.g. Laravel's config cache) would be reused in
 	// another's build. Railpack's frontend uses the hash to invalidate those layers.
 	secretsHash := sha256.Sum256([]byte(strings.Join(config, "\n")))
-	build := exec.CommandContext(ctx, "docker", "buildx", "build", "--progress=plain",
+	build := exec.CommandContext(ctx, "docker", "buildx", "build", "--builder", builder, "--progress=plain",
 		"--build-arg", "BUILDKIT_SYNTAX="+railpackFrontend,
 		"--build-arg", "secrets-hash="+hex.EncodeToString(secretsHash[:]),
 		"-f", plan, "-t", image, "--load")
@@ -447,7 +453,7 @@ func (s *server) build(ctx context.Context, image, src string, config []string, 
 	counter := newCacheCounter()
 	out := io.MultiWriter(log, counter)
 	build.Stdout, build.Stderr = out, out
-	err := build.Run()
+	err = build.Run()
 	if line := cacheLine(counter); line != "" && err == nil {
 		log.step("%s", line)
 	}
@@ -492,7 +498,8 @@ func (s *server) start(ctx context.Context, d Deployment, svc Service, image, co
 		if used[port] {
 			continue
 		}
-		run := append(slices.Clone(args), "-p", fmt.Sprintf("%d:%d", port, appPort))
+		// Loopback only: the edge router reaches it, other containers can't.
+		run := append(slices.Clone(args), "-p", fmt.Sprintf("127.0.0.1:%d:%d", port, appPort))
 		if err = docker(ctx, log, append(run, cmd...)...); err == nil {
 			return port, nil
 		}

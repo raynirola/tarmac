@@ -1,0 +1,208 @@
+package main
+
+// The KMS: workspace data keys are wrapped by a transit key in OpenBao (or Vault), which
+// never leaves it. The platform asks it to wrap and unwrap, with a token that can only
+// encrypt, decrypt and rewrap with that one key. Each wrap uses the workspace as the
+// key-derivation context, so a wrapped key only unwraps for its own workspace.
+//
+// NEO_KMS_ADDR turns it on. In production NEO_KMS_TOKEN carries a scoped token and the
+// KMS unseals itself (cloud auto-unseal). Locally the platform does that setup on first
+// start: it initializes OpenBao with one unseal key, keeps that and the root token in
+// var/kms/ (owner-only), unseals it on each start, enables transit, creates the key and
+// a policy, and makes itself a token with only that policy.
+//
+// Rotating: POST transit/keys/neo-master/rotate in the KMS, then restart; every wrapped
+// key is rewrapped to the newest key version. Keys wrapped by a local master key (before
+// the KMS) are moved to the KMS on start.
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const kmsMasterID = "kms" // workspace_keys.master_key_id for keys the KMS wrapped
+
+type kmsClient struct {
+	addr, token, key string
+	http             *http.Client
+}
+
+func (k *kmsClient) call(ctx context.Context, method, path, token string, body, out any) error {
+	var r io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		r = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(k.addr, "/")+"/v1/"+path, r)
+	if err != nil {
+		return err
+	}
+	if token != "" {
+		req.Header.Set("X-Vault-Token", token)
+	}
+	resp, err := k.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("KMS: %w", err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode >= 300 {
+		var e struct{ Errors []string }
+		json.Unmarshal(b, &e)
+		return fmt.Errorf("KMS: %s %s: %s %s", method, path, resp.Status, strings.Join(e.Errors, "; "))
+	}
+	if out != nil && len(b) > 0 {
+		return json.Unmarshal(b, out)
+	}
+	return nil
+}
+
+func (k *kmsClient) wrap(ctx context.Context, plaintext, keyContext []byte) ([]byte, error) {
+	var out struct{ Data struct{ Ciphertext string } }
+	err := k.call(ctx, http.MethodPost, "transit/encrypt/"+k.key, k.token, map[string]string{
+		"plaintext": base64.StdEncoding.EncodeToString(plaintext), "context": base64.StdEncoding.EncodeToString(keyContext)}, &out)
+	return []byte(out.Data.Ciphertext), err
+}
+
+func (k *kmsClient) unwrap(ctx context.Context, wrapped, keyContext []byte) ([]byte, error) {
+	var out struct{ Data struct{ Plaintext string } }
+	if err := k.call(ctx, http.MethodPost, "transit/decrypt/"+k.key, k.token, map[string]string{
+		"ciphertext": string(wrapped), "context": base64.StdEncoding.EncodeToString(keyContext)}, &out); err != nil {
+		return nil, err
+	}
+	return base64.StdEncoding.DecodeString(out.Data.Plaintext)
+}
+
+// rewrap moves a wrapped key to the newest version of the KMS key, without the key
+// ever leaving the KMS.
+func (k *kmsClient) rewrap(ctx context.Context, wrapped, keyContext []byte) ([]byte, error) {
+	var out struct{ Data struct{ Ciphertext string } }
+	err := k.call(ctx, http.MethodPost, "transit/rewrap/"+k.key, k.token, map[string]string{
+		"ciphertext": string(wrapped), "context": base64.StdEncoding.EncodeToString(keyContext)}, &out)
+	return []byte(out.Data.Ciphertext), err
+}
+
+// connectKMS returns a KMS client ready to wrap keys, or nil if NEO_KMS_ADDR isn't set.
+func connectKMS(ctx context.Context, dataDir string) (*kmsClient, error) {
+	addr := os.Getenv("NEO_KMS_ADDR")
+	if addr == "" {
+		return nil, nil
+	}
+	k := &kmsClient{addr: addr, key: env("NEO_KMS_KEY", "neo-master"), http: &http.Client{Timeout: 15 * time.Second}}
+	if k.token = os.Getenv("NEO_KMS_TOKEN"); k.token != "" {
+		return k, k.call(ctx, http.MethodGet, "auth/token/lookup-self", k.token, nil, nil)
+	}
+	return k, k.bootstrap(ctx, filepath.Join(dataDir, "kms"))
+}
+
+type kmsInit struct {
+	UnsealKey string `json:"unseal_key"`
+	RootToken string `json:"root_token"`
+}
+
+// bootstrap does the local KMS's setup: initialize, unseal, transit key, policy, token.
+func (k *kmsClient) bootstrap(ctx context.Context, dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	initPath, tokenPath := filepath.Join(dir, "init.json"), filepath.Join(dir, "platform-token")
+	var status struct{ Initialized, Sealed bool }
+	for attempt := 0; ; attempt++ { // the KMS may still be starting
+		err := k.call(ctx, http.MethodGet, "sys/seal-status", "", nil, &status)
+		if err == nil {
+			break
+		}
+		if attempt == 20 {
+			return err
+		}
+		time.Sleep(time.Second)
+	}
+	var in kmsInit
+	if !status.Initialized {
+		var out struct {
+			KeysB64   []string `json:"keys_base64"`
+			RootToken string   `json:"root_token"`
+		}
+		if err := k.call(ctx, http.MethodPut, "sys/init", "", map[string]int{"secret_shares": 1, "secret_threshold": 1}, &out); err != nil {
+			return err
+		}
+		in = kmsInit{out.KeysB64[0], out.RootToken}
+		b, _ := json.MarshalIndent(in, "", "  ")
+		if err := os.WriteFile(initPath, b, 0o600); err != nil {
+			return fmt.Errorf("saving the KMS unseal key: %w", err)
+		}
+		slog.Warn("initialized the KMS; its unseal key and root token are in "+initPath+": back them up", "path", initPath)
+		status.Sealed = true
+	} else {
+		b, err := os.ReadFile(initPath)
+		if err != nil {
+			return fmt.Errorf("the KMS is initialized but %s is missing: %w", initPath, err)
+		}
+		if err := json.Unmarshal(b, &in); err != nil {
+			return err
+		}
+	}
+	if status.Sealed {
+		if err := k.call(ctx, http.MethodPut, "sys/unseal", "", map[string]string{"key": in.UnsealKey}, nil); err != nil {
+			return err
+		}
+	}
+	for attempt := 0; ; attempt++ { // unsealed; wait until it's active
+		if k.call(ctx, http.MethodGet, "sys/health", "", nil, nil) == nil {
+			break
+		}
+		if attempt == 30 {
+			return errors.New("KMS: not active after unsealing")
+		}
+		time.Sleep(time.Second)
+	}
+
+	// The platform's own token, if it still works.
+	if b, err := os.ReadFile(tokenPath); err == nil {
+		k.token = strings.TrimSpace(string(b))
+		if k.call(ctx, http.MethodPost, "auth/token/renew-self", k.token, nil, nil) == nil {
+			return nil
+		}
+	}
+	root := in.RootToken
+	var mounts map[string]any
+	if err := k.call(ctx, http.MethodGet, "sys/mounts", root, nil, &mounts); err != nil {
+		return err
+	}
+	if _, ok := mounts["transit/"]; !ok {
+		if err := k.call(ctx, http.MethodPost, "sys/mounts/transit", root, map[string]string{"type": "transit"}, nil); err != nil {
+			return err
+		}
+	}
+	if err := k.call(ctx, http.MethodGet, "transit/keys/"+k.key, root, nil, nil); err != nil {
+		if err := k.call(ctx, http.MethodPost, "transit/keys/"+k.key, root, map[string]any{"type": "aes256-gcm96", "derived": true}, nil); err != nil {
+			return err
+		}
+	}
+	policy := fmt.Sprintf(`path "transit/encrypt/%[1]s" { capabilities = ["update"] }
+path "transit/decrypt/%[1]s" { capabilities = ["update"] }
+path "transit/rewrap/%[1]s" { capabilities = ["update"] }
+path "auth/token/renew-self" { capabilities = ["update"] }
+path "auth/token/lookup-self" { capabilities = ["read"] }`, k.key)
+	if err := k.call(ctx, http.MethodPut, "sys/policies/acl/neocloud-platform", root, map[string]string{"policy": policy}, nil); err != nil {
+		return err
+	}
+	var tok struct{ Auth struct{ ClientToken string `json:"client_token"` } }
+	if err := k.call(ctx, http.MethodPost, "auth/token/create", root, map[string]any{"policies": []string{"neocloud-platform"},
+		"period": "768h", "no_parent": true, "display_name": "neocloud-platform"}, &tok); err != nil {
+		return err
+	}
+	k.token = tok.Auth.ClientToken
+	return os.WriteFile(tokenPath, []byte(k.token), 0o600)
+}

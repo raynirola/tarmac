@@ -63,6 +63,7 @@ Workspace ─► Project ─► Environment ─► Service ─► Deployment
 - **Database backups**: `neo db backup db`, `neo db backups db`, `neo db restore <backup>` (or `-e qa --into db` to restore production data into another environment), and `neo db backup-schedule db "0 3 * * *" --keep 7`. Postgres and MySQL; stored in the platform's object storage.
 - **Engine settings**: `neo db settings cache` lists what an engine can do, and `neo db set cache maxmemory=256mb maxmemory-policy=allkeys-lru` changes it: cache eviction and persistence (Valkey), retries via delivery limits plus dead letters, TTLs and max lengths (RabbitMQ), and bucket lifecycle via `object_ttl` (S3).
 - **Point-in-time restore**: `neo db pitr db on` archives a Postgres database's log continuously; `neo db restore db --to-time "2026-11-04 08:39:09"` makes a new database with its data as it was then (any moment of the last week, to within a minute), leaving the original running.
+- **Isolation between workspaces**: each workspace builds in its own BuildKit builder, stores point-in-time archives in its own bucket with its own storage account, and its containers can't reach the platform's services or other workspaces' ports. The master key lives in a KMS (OpenBao).
 - **Encryption at rest**: variables, database credentials, deployment snapshots, webhook URLs, backups and source archives are encrypted with a key per workspace, wrapped by a master key in `var/keys/master.key` (back it up; rotate by adding a new key first).
 - **Read replicas**: `neo db replicas db 2` adds Postgres hot standbys at `db-replica`, and linked services get `DATABASE_READ_URL` and `DB_READ_HOST`.
 - **Accounts and workspaces**: `neo signup`, `neo login`, `neo workspace create|use`, `neo members invite <email> --role developer` (emails a one-time link, also printed; `neo join <link>`), `neo password forgot` / `neo password reset <link>`, `neo members role <email> admin`, and `neo tokens` for CI. The dashboard has the same: sign-in, a workspace switcher, and a workspace page with members, invitations, tokens, activity and usage.
@@ -207,6 +208,8 @@ Write one file in [services/api/engines](services/api/engines) that implements `
 | OCI registry | 5050 | 5000 is taken by macOS AirPlay |
 | SeaweedFS S3 | 8333, 9333 | no auth locally; holds source archives (`neo-sources`) and backups (`neo-backups`) |
 | Mailpit | SMTP 1025, web 8025 | catches all email (invitations, password resets): http://localhost:8025 |
+| OpenBao (KMS) | 8200 | holds the master key; the platform initializes and unseals it (`var/kms/`, back it up) |
+| Image mirrors | 5051 (ghcr.io), 5052 (Docker Hub) | pull-through caches for the workspace builders |
 
 The justfile sets `DOCKER_CONFIG=./.docker` and `DOCKER_HOST` to the Colima socket, so recipes don't depend on (or change) `~/.docker`. To use the plain `docker` CLI outside `just`:
 

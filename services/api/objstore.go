@@ -1,9 +1,9 @@
 package main
 
 // The platform's own object storage (the S3 service from compose.yaml) holds source
-// archives, so deployments can be rebuilt and promoted, and database backups. Locally it
-// runs without credentials, so plain HTTP is enough; a production store would need
-// signed requests.
+// archives, so deployments can be rebuilt and promoted, database backups, and (in each
+// workspace's own bucket) point-in-time archives. Requests are signed (SigV4) with the
+// platform's credentials when S3_ACCESS_KEY is set (storage_accounts.go).
 
 import (
 	"bytes"
@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 )
 
 const (
@@ -20,7 +21,10 @@ const (
 	backupsBucket = "neo-backups"
 )
 
-type objectStore struct{ endpoint string }
+type objectStore struct {
+	endpoint string
+	creds    *s3Credentials // nil: unsigned requests (an anonymous store)
+}
 
 func (o objectStore) url(bucket, key string) string {
 	return strings.TrimRight(o.endpoint, "/") + "/" + bucket + "/" + key
@@ -33,6 +37,9 @@ func (o objectStore) do(ctx context.Context, method, url string, body io.Reader,
 	}
 	if size >= 0 {
 		req.ContentLength = size
+	}
+	if o.creds != nil {
+		signV4(req, *o.creds, time.Now())
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -48,14 +55,21 @@ func (o objectStore) do(ctx context.Context, method, url string, body io.Reader,
 
 // ensureBuckets creates the platform's buckets if they don't exist.
 func (o objectStore) ensureBuckets(ctx context.Context) error {
-	for _, b := range []string{sourcesBucket, backupsBucket, walBucket} {
-		resp, err := o.do(ctx, http.MethodPut, strings.TrimRight(o.endpoint, "/")+"/"+b, nil, 0)
-		if err != nil && !strings.Contains(err.Error(), "BucketAlreadyExists") && !strings.Contains(err.Error(), "BucketAlreadyOwnedByYou") {
+	for _, b := range []string{sourcesBucket, backupsBucket} {
+		if err := o.ensureBucket(ctx, b); err != nil {
 			return err
 		}
-		if resp != nil {
-			resp.Body.Close()
-		}
+	}
+	return nil
+}
+
+func (o objectStore) ensureBucket(ctx context.Context, bucket string) error {
+	resp, err := o.do(ctx, http.MethodPut, strings.TrimRight(o.endpoint, "/")+"/"+bucket, nil, 0)
+	if err != nil && !strings.Contains(err.Error(), "BucketAlreadyExists") && !strings.Contains(err.Error(), "BucketAlreadyOwnedByYou") {
+		return err
+	}
+	if resp != nil {
+		resp.Body.Close()
 	}
 	return nil
 }

@@ -151,6 +151,7 @@ func (s *server) runBuildCleanup() {
 			slog.Warn("capping build cache", "limit", limit, "err", err)
 		}
 		docker(ctx, io.Discard, "image", "prune", "-f") // dangling layers left by retagging
+		pruneBuilders(ctx)
 		cancel()
 		time.Sleep(time.Hour)
 	}

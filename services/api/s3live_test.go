@@ -1,0 +1,61 @@
+package main
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// Run against a real store: S3TEST_ENDPOINT=http://localhost:18333 S3TEST_ADMIN=key:secret S3TEST_WS=key:secret
+func TestSignedStoreLive(t *testing.T) {
+	ep := os.Getenv("S3TEST_ENDPOINT")
+	if ep == "" {
+		t.Skip("S3TEST_ENDPOINT not set")
+	}
+	pair := func(v string) *s3Credentials { a, b, _ := strings.Cut(v, ":"); return &s3Credentials{AccessKey: a, SecretKey: b} }
+	ctx := context.Background()
+	admin := objectStore{endpoint: ep, creds: pair(os.Getenv("S3TEST_ADMIN"))}
+	ws := objectStore{endpoint: ep, creds: pair(os.Getenv("S3TEST_WS"))}
+	anon := objectStore{endpoint: ep}
+	for _, b := range []string{"neo-backups", "neo-ws-a", "neo-ws-b"} {
+		if err := admin.ensureBucket(ctx, b); err != nil {
+			t.Fatalf("admin creating %s: %v", b, err)
+		}
+	}
+	f := filepath.Join(t.TempDir(), "x")
+	os.WriteFile(f, []byte("hello signed world"), 0o600)
+	try := func(o objectStore, bucket string) error {
+		if _, err := o.putFile(ctx, bucket, "dir/with space+plus.txt", f); err != nil {
+			return err
+		}
+		rc, err := o.get(ctx, bucket, "dir/with space+plus.txt")
+		if err != nil {
+			return err
+		}
+		defer rc.Close()
+		b, _ := io.ReadAll(rc)
+		if string(b) != "hello signed world" {
+			t.Errorf("read back %q", b)
+		}
+		return nil
+	}
+	if err := try(admin, "neo-backups"); err != nil {
+		t.Errorf("admin on the platform's bucket: %v", err)
+	}
+	if err := try(ws, "neo-ws-a"); err != nil {
+		t.Errorf("workspace account on its own bucket: %v", err)
+	}
+	for _, b := range []string{"neo-ws-b", "neo-backups"} {
+		if err := try(ws, b); err == nil || !strings.Contains(err.Error(), "403") {
+			t.Errorf("workspace account on %s: got %v, want 403", b, err)
+		}
+	}
+	if err := try(anon, "neo-backups"); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Errorf("anonymous: got %v, want 403", err)
+	}
+	_ = http.MethodGet
+}

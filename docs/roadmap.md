@@ -119,8 +119,21 @@ Needs Stripe (test-mode keys to start).
 - **Crypto-shredding**: deleting a workspace deletes its key, so its data left in database backups or object storage can't be decrypted.
 - **Point-in-time restore for Postgres** (`neo db pitr db on`), through an optional `PointInTime` engine interface: WAL-G (pinned, checksum-verified) in the database's image ships the write-ahead log to object storage continuously (at most a minute behind, `archive_timeout`), encrypted with a key derived from the workspace's; base backups are taken daily and a week is kept. `neo db restore db --to-time "2026-11-04 08:39:09" [--into name] [--to-env env]` (or the database page) makes a new database recovered to that moment, which archives on its own from then on; the original keeps running. Turning it off, or deleting the database, deletes the archive.
 
-Not covered yet: object storage itself has no per-workspace credentials locally (encryption keeps other workspaces from reading, not from deleting), cache mounts declared in users' own Dockerfiles are shared, and the master key lives on disk rather than in a KMS. These belong with the production runtime.
+## Phase 5b: Platform hardening ✓
 
-## Phase 5: Production runtime
+- **KMS**: with `NEO_KMS_ADDR`, workspace keys are wrapped by a transit key in OpenBao (compose's `kms`, Raft storage), which never leaves it; the platform holds a token that can only encrypt, decrypt and rewrap with that key, and each wrap is bound to its workspace (derived keys). Locally the platform initializes and unseals OpenBao (its unseal key and root token in `var/kms/`, owner-only); in production it would auto-unseal and the platform would get `NEO_KMS_TOKEN`. Keys wrapped by a local master key moved to the KMS on start; rotating the KMS key (`transit/keys/neo-master/rotate`) and restarting rewraps every workspace key inside the KMS.
+- **Storage accounts**: the platform signs its object storage requests (SigV4, checked against AWS's published example) with admin credentials (`S3_ACCESS_KEY`/`S3_SECRET_KEY`), and the store refuses anonymous requests. Each workspace gets a bucket and an account limited to it, which its databases' point-in-time archives use; from inside a database container those credentials can't reach the platform's backups or source archives, or another workspace's bucket.
+- **Builders**: each workspace builds in its own BuildKit container (`moby/buildkit:v0.34.0`), so build caches, including cache mounts in users' own Dockerfiles, are never shared; each builder's cache is capped (`BUILD_CACHE_MAX_PER_WORKSPACE`, default 5GB) and idle builders stop after an hour. Builders pull public images through pull-through mirrors of ghcr.io and Docker Hub (content-addressed, so safe to share), which cut a new workspace's first build from ~200s to ~60s; later builds reuse the workspace's cache (a code change rebuilds in ~6s).
+- **Network exposure**: the platform's services (Postgres, NATS, ClickHouse, Valkey, the KMS, the registry, Mailpit) are bound to the VM's loopback, so app and database containers can no longer reach them through the Docker gateway (they could reach the platform database before). Apps' and databases' published ports are loopback-only too, so other containers can't bypass the edge router or reach another workspace's database. Only object storage (authenticated) and the image mirrors are reachable from containers.
 
-From the [system design](../../neocloud-paas-system-design.md): Firecracker microVMs, a multi-host scheduler, anycast edge with real TLS, regional cells, a KMS for the master key, and per-workspace storage credentials and builders.
+## Phase 5c: Multiple hosts (next)
+
+Needs a second VM. A node table and agent per host, a scheduler that places deployments and databases by capacity and spreads replicas, private networking across hosts (overlay networks), and images shared through the registry.
+
+## Phase 5d: Firecracker
+
+Apps run as Firecracker microVMs instead of containers: OCI images converted to root filesystems, a small init, tap networking, and the node agent starting and stopping them.
+
+## Deferred
+
+Real domains with automatic certificates (ACME), and an anycast edge across regions: they need public DNS and reachable IPs, which a local setup doesn't have.

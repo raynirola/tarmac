@@ -81,7 +81,7 @@ func main() {
 		appsDomain:   env("APPS_DOMAIN", "localhost"),
 		chURL:        env("CLICKHOUSE_URL", "http://neo:neo@localhost:8123/?database=neo"),
 		caFile:       filepath.Join(env("EDGE_CA_DIR", "var/edge-ca"), "ca.crt"),
-		store:        objectStore{endpoint: env("S3_ENDPOINT", "http://localhost:8333")},
+		store:        objectStore{endpoint: env("S3_ENDPOINT", "http://localhost:8333"), creds: platformStorageCredentials()},
 		railpack:     env("RAILPACK_BIN", ".tools/bin/railpack"),
 		logins:       &loginLimiter{fails: map[string][]time.Time{}},
 		mail:         newMailer(),
@@ -89,6 +89,12 @@ func main() {
 	}
 	if s.keys, err = loadKeyring(db, s.dataDir); err != nil {
 		fatal("encryption keys", err)
+	}
+	if s.keys.kms, err = connectKMS(ctx, s.dataDir); err != nil {
+		fatal("KMS", err)
+	}
+	if s.keys.kms != nil {
+		s.keys.current = kmsMasterID
 	}
 	vault = s.keys
 	if err := s.keys.rewrap(ctx); err != nil {
@@ -103,10 +109,18 @@ func main() {
 	if s.sourceRetention, err = time.ParseDuration(env("SOURCE_RETENTION", "720h")); err != nil {
 		fatal("SOURCE_RETENTION", err)
 	}
+	dataDir = s.dataDir
 	for _, dir := range []string{"builds", "logs"} {
 		if err := os.MkdirAll(filepath.Join(s.dataDir, dir), 0o755); err != nil {
 			fatal("data dir", err)
 		}
+	}
+	if s.store.creds != nil {
+		if err := ensurePlatformAccount(ctx, s.store.creds); err != nil {
+			fatal("object storage account", err)
+		}
+	} else {
+		slog.Warn("S3_ACCESS_KEY isn't set: object storage is anonymous, so workspaces' storage isn't isolated")
 	}
 	if err := s.store.ensureBuckets(ctx); err != nil {
 		slog.Warn("object storage unavailable; source archives and backups are off", "err", err)
@@ -125,6 +139,7 @@ func main() {
 	go s.runReaper()
 	go s.runBuildCleanup()
 	go s.runPITRBackups()
+	go s.rebindPorts()
 
 	rt := &router{mux: http.NewServeMux(), s: s}
 	const (

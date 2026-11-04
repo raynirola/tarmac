@@ -6,8 +6,9 @@ package main
 // recovered to any moment in that window; the original keeps running untouched, and its
 // services can be linked to the restored one once it looks right.
 //
-// The archive lives in the neo-wal bucket under the service's ID, encrypted by the
-// archiver (libsodium) with a key derived from the workspace's data key. Database
+// The archive lives in the workspace's own bucket under the service's ID, reached with
+// credentials that can't reach any other bucket (storage_accounts.go), and encrypted by
+// the archiver (libsodium) with a key derived from the workspace's data key. Database
 // containers reach object storage through the host gateway (PITR_S3_ENDPOINT).
 
 import (
@@ -33,7 +34,6 @@ import (
 )
 
 const (
-	walBucket       = "neo-wal"
 	pitrKeep        = 8 // daily base backups kept: a week of restorable history
 	pitrBackupEvery = 24 * time.Hour
 	recoveryTimeout = 30 * time.Minute
@@ -71,10 +71,14 @@ func (s *server) archiveEnv(ctx context.Context, svc Service) (map[string]string
 	if _, err := io.ReadFull(hkdf.New(sha256.New, dek, nil, []byte("neo pitr archive "+svc.ID)), key); err != nil {
 		return nil, err
 	}
+	bucket, creds, err := s.workspaceStorage(ctx, svc.env.project.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
 	return map[string]string{
-		"WALG_S3_PREFIX": "s3://" + walBucket + "/" + svc.ID,
+		"WALG_S3_PREFIX": "s3://" + bucket + "/pitr/" + svc.ID,
 		"AWS_ENDPOINT":   env("PITR_S3_ENDPOINT", "http://host.docker.internal:8333"), "AWS_S3_FORCE_PATH_STYLE": "true",
-		"AWS_REGION": "us-east-1", "AWS_ACCESS_KEY_ID": "neo", "AWS_SECRET_ACCESS_KEY": "neo", // the local store takes any
+		"AWS_REGION": "us-east-1", "AWS_ACCESS_KEY_ID": creds.AccessKey, "AWS_SECRET_ACCESS_KEY": creds.SecretKey,
 		"WALG_LIBSODIUM_KEY": hex.EncodeToString(key), "WALG_LIBSODIUM_KEY_TRANSFORM": "hex",
 	}, nil
 }
