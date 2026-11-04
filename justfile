@@ -12,7 +12,21 @@ default:
 # Install host tools and create .env
 bootstrap:
     brew bundle
+    bash scripts/install-railpack.sh
     test -f .env || cp .env.example .env
+
+# Run the platform: control-plane API + dashboard (:8080) and edge router (:80)
+dev: cli
+    #!/usr/bin/env bash
+    set -euo pipefail
+    trap 'kill 0' EXIT
+    go build -o .tools/bin/neo-api ./services/api
+    go build -o .tools/bin/neo-edge ./services/edge
+    .tools/bin/neo-edge & .tools/bin/neo-api & wait
+
+# Build the neo CLI into .tools/bin (add it to PATH to run `neo` anywhere)
+cli:
+    go build -o .tools/bin/neo ./cli
 
 # Start the Linux dev VM (Colima, Apple Virtualization, nested KVM for Firecracker)
 vm-up:
@@ -44,11 +58,15 @@ ps:
 psql:
     psql "$DATABASE_URL"
 
-# Run the control-plane API on the Mac
+# Run only the control-plane API
 api:
     go run ./services/api
 
-# Build and run the neo CLI
+# Run only the edge router
+edge:
+    go run ./services/edge
+
+# Run the neo CLI, e.g. `just neo deploy examples/node-hello`
 neo *args:
     go run ./cli {{args}}
 

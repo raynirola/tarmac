@@ -6,3 +6,7 @@ target/
 *.log
 .DS_Store
 .docker/contexts/
+.tools/
+var/
+.docker/.token_seed*
+.docker/buildx/

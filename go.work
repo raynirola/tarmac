@@ -3,4 +3,5 @@ go 1.27.3
 use (
 	./cli
 	./services/api
+	./services/edge
 )
