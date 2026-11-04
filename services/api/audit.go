@@ -70,31 +70,38 @@ var auditActions = map[string]string{
 	"POST /v1/workspace/notifications":                                                       "notifications.add",
 	"DELETE /v1/workspace/notifications/{id}":                                                "notifications.remove",
 	"POST /v1/workspace/notifications/{id}/test":                                             "notifications.test",
+	"DELETE /v1/github/installations/{id}":                                                   "github.disconnect",
+	"PUT /v1/projects/{project}/environments/{env}/services/{service}/github":                "github.link",
+	"DELETE /v1/projects/{project}/environments/{env}/services/{service}/github":             "github.unlink",
 	"POST /v1/tokens":        "token.create",
 	"DELETE /v1/tokens/{id}": "token.revoke",
 	"POST /v1/auth/logout":   "account.logout",
 	// Dashboard actions
-	"POST /p/{project}/{env}/{service}/redeploy": "deployment.redeploy",
-	"POST /p/{project}/{env}/{service}/rebuild":  "deployment.rebuild",
-	"POST /p/{project}/{env}/{service}/run":      "job.run",
-	"POST /p/{project}/{env}/{service}/console":  "console.exec",
-	"POST /p/{project}/{env}/{service}/backup":   "backup.create",
-	"POST /deployments/{id}/cancel":              "deployment.cancel",
-	"POST /deployments/{id}/rollback":            "deployment.rollback",
-	"POST /deployments/{id}/approve":             "deployment.approve",
-	"POST /deployments/{id}/reject":              "deployment.reject",
-	"POST /deployments/{id}/promote":             "deployment.promote",
-	"POST /workspace/invite":                     "member.invite",
-	"POST /workspace/members/{member}/role":      "member.role",
-	"POST /workspace/members/{member}/remove":    "member.remove",
-	"POST /workspace/tokens":                     "token.create",
-	"POST /workspace/tokens/{id}/revoke":         "token.revoke",
-	"POST /invite/{token}":                       "member.join",
-	"POST /logout":                               "account.logout",
-	"POST /workspace/switch":                     "workspace.switch",
-	"POST /workspace/notifications":              "notifications.add",
-	"POST /workspace/notifications/{id}/test":    "notifications.test",
-	"POST /workspace/notifications/{id}/remove":  "notifications.remove",
+	"POST /p/{project}/{env}/{service}/redeploy":      "deployment.redeploy",
+	"POST /p/{project}/{env}/{service}/rebuild":       "deployment.rebuild",
+	"POST /p/{project}/{env}/{service}/run":           "job.run",
+	"POST /p/{project}/{env}/{service}/console":       "console.exec",
+	"POST /p/{project}/{env}/{service}/backup":        "backup.create",
+	"POST /deployments/{id}/cancel":                   "deployment.cancel",
+	"POST /deployments/{id}/rollback":                 "deployment.rollback",
+	"POST /deployments/{id}/approve":                  "deployment.approve",
+	"POST /deployments/{id}/reject":                   "deployment.reject",
+	"POST /deployments/{id}/promote":                  "deployment.promote",
+	"POST /workspace/invite":                          "member.invite",
+	"POST /workspace/members/{member}/role":           "member.role",
+	"POST /workspace/members/{member}/remove":         "member.remove",
+	"POST /workspace/tokens":                          "token.create",
+	"POST /workspace/tokens/{id}/revoke":              "token.revoke",
+	"POST /invite/{token}":                            "member.join",
+	"POST /logout":                                    "account.logout",
+	"POST /workspace/switch":                          "workspace.switch",
+	"POST /github/connect/{nonce}":                    "github.connect",
+	"POST /workspace/github/{id}/disconnect":          "github.disconnect",
+	"POST /p/{project}/{env}/{service}/github":        "github.link",
+	"POST /p/{project}/{env}/{service}/github/unlink": "github.unlink",
+	"POST /workspace/notifications":                   "notifications.add",
+	"POST /workspace/notifications/{id}/test":         "notifications.test",
+	"POST /workspace/notifications/{id}/remove":       "notifications.remove",
 }
 
 var wildcard = regexp.MustCompile(`\{([a-z]+)(\.\.\.)?\}`)
@@ -147,8 +154,8 @@ func auditAction(pattern string) string {
 func auditTarget(pattern string, r *http.Request) string {
 	var parts []string
 	for _, m := range wildcard.FindAllStringSubmatch(pattern, -1) {
-		if m[1] == "token" { // invitation links are secrets
-			parts = append(parts, "(invitation)")
+		if m[1] == "token" || m[1] == "nonce" { // invitation and connection links are secrets
+			parts = append(parts, "(link)")
 			continue
 		}
 		parts = append(parts, r.PathValue(m[1]))

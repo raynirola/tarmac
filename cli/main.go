@@ -36,6 +36,8 @@ account and workspace
   neo notify test <name> / neo notify rm <name>
 
   neo deploy [dir] [--worker]             build and deploy a folder (creates what's missing)
+  neo github link owner/repo [--branch b] [--dir d] [--previews]   deploy on every push (and preview PRs)
+  neo github [status | repos | unlink]    the workspace's GitHub connection and linked services
   neo link [-p project] [-e env] [-s service]   remember them for this folder
   neo unlink
   neo status                              what this folder deploys to, and how it's doing
@@ -137,7 +139,7 @@ func main() {
 		"preview": preview,
 		"signup":  signupCmd, "login": loginCmd, "logout": logoutCmd, "whoami": whoami, "workspace": workspaceCmd,
 		"workspaces": workspaceCmd, "members": membersCmd, "join": joinCmd, "tokens": tokensCmd, "audit": auditCmd, "usage": usageCmd,
-		"password": passwordCmd, "notify": notifyCmd, "notifications": notifyCmd,
+		"password": passwordCmd, "github": githubCmd, "notify": notifyCmd, "notifications": notifyCmd,
 		"deployments": deployments, "logs": logs, "redeploy": redeploy, "rollback": rollback, "cancel": cancelCmd,
 		"health": health,
 	}

@@ -386,6 +386,7 @@ func (s *server) notifyDeployment(ctx context.Context, d Deployment, name, text 
 	}
 	data["deployment"], data["trigger"] = d.ID, d.Trigger
 	s.emit(s.serviceEvent(svc, name, text, "/deployments/"+d.ID, data))
+	s.reportToGitHub(ctx, d, name)
 }
 
 // actor names who did something, for messages.

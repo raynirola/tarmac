@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,6 +34,13 @@ func (s *server) dashboardAuthRoutes(rt *router) {
 	rt.HandleFunc("POST /workspace/members/{member}/remove", s.actionRemoveMember)
 	rt.HandleFunc("POST /workspace/tokens", s.actionCreateToken)
 	rt.HandleFunc("POST /workspace/tokens/{id}/revoke", s.actionRevokeToken)
+	rt.HandleFunc("GET /login/github", s.pageGitHubLogin)
+	rt.HandleFunc("GET /github/callback", s.pageGitHubCallback)
+	rt.HandleFunc("GET /github/install", s.pageGitHubInstall)
+	rt.HandleFunc("GET /github/setup", s.pageGitHubSetup)
+	rt.HandleFunc("GET /github/connect/{nonce}", s.pageConfirmInstall)
+	rt.HandleFunc("POST /github/connect/{nonce}", s.actionConfirmInstall)
+	rt.HandleFunc("POST /workspace/github/{id}/disconnect", s.actionDisconnectInstallation)
 	rt.HandleFunc("POST /workspace/notifications", s.actionAddChannel)
 	rt.HandleFunc("POST /workspace/notifications/{id}/test", s.actionTestChannel)
 	rt.HandleFunc("POST /workspace/notifications/{id}/remove", s.actionRemoveChannel)
@@ -67,14 +75,14 @@ func (s *server) pageLogin(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/signup", http.StatusSeeOther)
 		return
 	}
-	render(w, loginPage, map[string]any{"Title": "Sign in", "Next": safeNext(r.URL.Query().Get("next"))})
+	render(w, loginPage, map[string]any{"Title": "Sign in", "Next": safeNext(r.URL.Query().Get("next")), "GitHub": s.github != nil})
 }
 
 func (s *server) actionLogin(w http.ResponseWriter, r *http.Request) {
 	email, next := r.FormValue("email"), safeNext(r.FormValue("next"))
 	fail := func(msg string) {
 		w.WriteHeader(http.StatusUnauthorized)
-		render(w, loginPage, map[string]any{"Title": "Sign in", "Next": next, "Email": email, "Err": msg})
+		render(w, loginPage, map[string]any{"Title": "Sign in", "Next": next, "Email": email, "Err": msg, "GitHub": s.github != nil})
 	}
 	key := s.logins.key(r, email)
 	if s.logins.blocked(key) {
@@ -99,7 +107,7 @@ func (s *server) actionLogin(w http.ResponseWriter, r *http.Request) {
 func (s *server) pageSignup(w http.ResponseWriter, r *http.Request) {
 	var users int
 	s.db.QueryRow(r.Context(), `SELECT count(*) FROM users`).Scan(&users)
-	render(w, signupPage, map[string]any{"Title": "Create your account", "First": users == 0,
+	render(w, signupPage, map[string]any{"Title": "Create your account", "First": users == 0, "GitHub": s.github != nil,
 		"Invite": r.URL.Query().Get("invite"), "Email": r.URL.Query().Get("email")})
 }
 
@@ -283,6 +291,16 @@ func (s *server) renderWorkspace(w http.ResponseWriter, r *http.Request, data ma
 		return
 	}
 	data["Events"] = notificationEvents
+	if s.github != nil {
+		data["GitHub"] = true
+		if data["Installations"], err = s.installations(ctx, p.Workspace.ID); err == nil {
+			data["RepoLinks"], err = s.workspaceLinks(ctx, p.Workspace.ID)
+		}
+		if err != nil {
+			pageErr(w, err)
+			return
+		}
+	}
 	if data["Projects"], err = s.listProjects(ctx); err != nil {
 		pageErr(w, err)
 		return
@@ -334,6 +352,15 @@ func (s *server) actionCreateToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.renderWorkspace(w, r, map[string]any{"NewToken": token, "NewTokenName": name})
+}
+
+func (s *server) actionDisconnectInstallation(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err := s.disconnectInstallation(r.Context(), id); err != nil {
+		pageErr(w, err)
+		return
+	}
+	http.Redirect(w, r, "/workspace#github", http.StatusSeeOther)
 }
 
 func (s *server) actionAddChannel(w http.ResponseWriter, r *http.Request) {
@@ -391,6 +418,7 @@ const loginHTML = `{{define "content"}}<div class="auth">
   <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
   <button class="primary">Sign in</button>
 </form>
+{{if .GitHub}}<form method="get" action="/login/github"><input type="hidden" name="next" value="{{.Next}}"><button style="width:100%">Sign in with GitHub</button></form>{{end}}
 <p class="muted"><a href="/forgot{{with .Email}}?email={{.}}{{end}}">Forgot your password?</a> New here? <a href="/signup">Create an account</a>.</p>
 </div>{{end}}`
 
@@ -427,6 +455,7 @@ const signupHTML = `{{define "content"}}<div class="auth">
   <label>Password (10+ characters)<input name="password" type="password" autocomplete="new-password" minlength="10" required></label>
   <button class="primary">Create account</button>
 </form>
+{{if and .GitHub (not .Invite)}}<form method="get" action="/login/github"><button style="width:100%">Sign up with GitHub</button></form>{{end}}
 <p class="muted">Have an account? <a href="/login">Sign in</a>.</p>
 </div>{{end}}`
 
@@ -469,6 +498,19 @@ const workspaceHTML = `{{define "crumbs"}}<a href="/">projects</a> / workspace{{
 {{range .Invites}}<tr><td>{{.Email}}</td><td>{{.Role}}</td><td class="muted">{{utc .ExpiresAt}}</td></tr>{{end}}</table></div>{{end}}
 {{end}}
 <p class="muted">Viewers read; developers deploy and change settings; admins also approve deployments, protect environments, delete environments and databases, restore backups and manage members; owners also manage admins and owners.</p>
+
+{{if .GitHub}}<h2 id="github">GitHub</h2>
+{{if .Installations}}<div class="card"><table><tr><th>Installed on</th><th>Connected</th>{{if .IsAdmin}}<th></th>{{end}}</tr>
+{{range .Installations}}<tr><td><strong>{{.Account}}</strong> <span class="type">{{.AccountType}}</span> <a class="muted" href="{{.SettingsURL}}" target="_blank">choose repositories ↗</a></td><td class="muted">{{ago .CreatedAt}}</td>
+{{if $.IsAdmin}}<td><form method="post" action="/workspace/github/{{.ID}}/disconnect" style="margin:0"><button class="link">Disconnect</button></form></td>{{end}}</tr>{{end}}
+</table></div>
+{{if .RepoLinks}}<div class="card"><table><tr><th>Service</th><th>Repository</th><th>Branch</th><th>Previews</th></tr>
+{{range .RepoLinks}}<tr><td><a href="/p/{{.Project}}/{{.Environment}}/{{.Service}}">{{.Project}} / {{.Environment}} / <strong>{{.Service}}</strong></a></td>
+<td><a href="https://github.com/{{.Repo}}" target="_blank">{{.Repo}}</a>{{with .RootDir}} <span class="muted">/{{.}}</span>{{end}}</td><td><code>{{.Branch}}</code></td><td>{{if .Previews}}per pull request{{else}}<span class="muted">off</span>{{end}}</td></tr>{{end}}
+</table></div>{{else}}<p class="muted">No services deploy from GitHub yet. Link one from its page, or <code>neo github link owner/repo -s web</code>.</p>{{end}}
+{{else}}<p class="muted">Connect GitHub to deploy services on every push and get a preview environment for each pull request.</p>{{end}}
+{{if .IsAdmin}}<form method="get" action="/github/install" style="margin-top:.8rem"><button{{if not .Installations}} class="primary"{{end}}>{{if .Installations}}Connect another GitHub account{{else}}Connect GitHub{{end}}</button></form>{{end}}
+{{end}}
 
 <h2 id="notifications">Notifications</h2>
 {{with .NewChannel}}<p class="flash">Channel "{{.Name}}" ({{.Kind}}) added.{{with .Secret}} Its signing secret, shown once; verify the <code>X-Neo-Signature</code> header with it:<br><code>{{.}}</code>{{end}}</p>{{end}}

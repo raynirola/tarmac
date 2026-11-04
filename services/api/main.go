@@ -38,6 +38,8 @@ type server struct {
 	store           objectStore
 	logins          *loginLimiter
 	mail            mailer
+	github          *githubApp // nil unless the GitHub App is configured
+	oauthStates     sync.Map   // nonce → oauthState, for GitHub sign-in and connection flows
 	dashboardURL    string        // where invitation links point
 	sourceRetention time.Duration // source archives older than this are deleted
 }
@@ -82,6 +84,9 @@ func main() {
 		logins:       &loginLimiter{fails: map[string][]time.Time{}},
 		mail:         newMailer(),
 		dashboardURL: env("DASHBOARD_URL", "http://localhost:8080"),
+	}
+	if s.github, err = loadGitHubApp(); err != nil {
+		fatal("GitHub App", err)
 	}
 	if s.sourceRetention, err = time.ParseDuration(env("SOURCE_RETENTION", "720h")); err != nil {
 		fatal("SOURCE_RETENTION", err)
@@ -194,6 +199,12 @@ func main() {
 	rt.HandleFunc("POST /v1/workspace/notifications", s.handleAddChannel)
 	rt.HandleFunc("DELETE /v1/workspace/notifications/{id}", s.handleRemoveChannel)
 	rt.HandleFunc("POST /v1/workspace/notifications/{id}/test", s.handleTestChannel)
+	rt.HandleFunc("GET /v1/github", s.handleGitHub)
+	rt.HandleFunc("GET /v1/github/repos", s.handleGitHubRepos)
+	rt.HandleFunc("DELETE /v1/github/installations/{id}", s.handleDisconnectInstallation)
+	rt.HandleFunc("PUT "+svcPath+"/github", s.handleLinkRepo)
+	rt.HandleFunc("DELETE "+svcPath+"/github", s.handleUnlinkRepo)
+	rt.HandleFunc("POST /webhooks/github", s.handleGitHubWebhook)
 	rt.HandleFunc("GET /v1/audit", s.handleAudit)
 	rt.HandleFunc("GET /v1/usage", s.handleUsage)
 

@@ -427,7 +427,7 @@ func (s *server) updateVariables(ctx context.Context, scope, id string, set map[
 // --- deployments
 
 const deploymentCols = `d.id, d.service_id, d.status, d.trigger, d.reason, d.rollback_of, d.image, d.config,
-	d.container, d.host_port, d.instances, d.source_key, d.promoted_from, d.approved_at, d.error, d.created_at, d.updated_at, s.slug, s.type, s.domain, e.slug, p.slug, p.workspace_id`
+	d.container, d.host_port, d.instances, d.source_key, d.promoted_from, d.approved_at, d.error, d.created_at, d.updated_at, s.slug, s.type, s.domain, e.slug, p.slug, p.workspace_id, d.git`
 
 const deploymentFrom = ` FROM deployments d JOIN services s ON s.id = d.service_id
 	JOIN environments e ON e.id = s.environment_id JOIN projects p ON p.id = e.project_id`
@@ -436,7 +436,7 @@ func (s *server) scanDeployment(row pgx.Row) (Deployment, error) {
 	var d Deployment
 	var domain *string
 	err := row.Scan(&d.ID, &d.ServiceID, &d.Status, &d.Trigger, &d.Reason, &d.RollbackOf, &d.Image, &d.Config,
-		&d.Container, &d.HostPort, &d.Instances, &d.SourceKey, &d.PromotedFrom, &d.ApprovedAt, &d.Error, &d.CreatedAt, &d.UpdatedAt, &d.Service, &d.ServiceType, &domain, &d.Environment, &d.Project, &d.WorkspaceID)
+		&d.Container, &d.HostPort, &d.Instances, &d.SourceKey, &d.PromotedFrom, &d.ApprovedAt, &d.Error, &d.CreatedAt, &d.UpdatedAt, &d.Service, &d.ServiceType, &domain, &d.Environment, &d.Project, &d.WorkspaceID, &d.Git)
 	if domain != nil {
 		d.URL = s.appURL(*domain)
 	}

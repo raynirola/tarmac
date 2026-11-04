@@ -62,6 +62,7 @@ Workspace ─► Project ─► Environment ─► Service ─► Deployment
 - **Engine settings**: `neo db settings cache` lists what an engine can do, and `neo db set cache maxmemory=256mb maxmemory-policy=allkeys-lru` changes it: cache eviction and persistence (Valkey), retries via delivery limits plus dead letters, TTLs and max lengths (RabbitMQ), and bucket lifecycle via `object_ttl` (S3).
 - **Read replicas**: `neo db replicas db 2` adds Postgres hot standbys at `db-replica`, and linked services get `DATABASE_READ_URL` and `DB_READ_HOST`.
 - **Accounts and workspaces**: `neo signup`, `neo login`, `neo workspace create|use`, `neo members invite <email> --role developer` (emails a one-time link, also printed; `neo join <link>`), `neo password forgot` / `neo password reset <link>`, `neo members role <email> admin`, and `neo tokens` for CI. The dashboard has the same: sign-in, a workspace switcher, and a workspace page with members, invitations, tokens, activity and usage.
+- **GitHub**: connect the GitHub App on the workspace page, then `neo github link owner/repo -s web --previews` deploys the branch now and on every push, with commit statuses, and gives each pull request a `pr-<n>` preview environment, listed in a comment on the PR. `--dir apps/web` builds a monorepo's subdirectory. The sign-in page has "Sign in with GitHub".
 - **Notifications**: `neo notify add https://hooks.slack.com/services/... --events deploy.failed,alert.firing -p shop` sends a workspace's events to Slack, or to any URL as signed JSON: deploys, approvals, alerts, failed job runs and backups. `neo notify` shows recent deliveries; `neo notify test <name>` sends one now.
 - **Audit log**: `neo audit` shows every change, and every refused one, by whom, via the CLI, dashboard or API, with the result.
 - **Usage**: `neo usage` reports CPU core-hours, memory GB-hours, egress, requests and backup storage per service, the basis for billing (phase 4d).
@@ -129,7 +130,7 @@ neo vars -e production                          # every variable web gets there,
 
 ## Not built yet
 
-See [docs/roadmap.md](docs/roadmap.md). Next up: GitHub push-to-deploy, per-PR previews and Sign in with GitHub (phase 4c), then billing through Stripe (phase 4d). Point-in-time restore for Postgres is deferred to phase 5, with Firecracker and multi-host.
+See [docs/roadmap.md](docs/roadmap.md). Next up: billing through Stripe (phase 4d). Point-in-time restore for Postgres is deferred to phase 5, with Firecracker and multi-host.
 
 ## Run it
 

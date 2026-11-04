@@ -34,6 +34,8 @@ func (s *server) dashboardRoutes(mux *router) {
 	mux.HandleFunc("POST /deployments/{id}/promote", s.actionPromote)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/rebuild", s.actionRebuild)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/backup", s.actionBackup)
+	mux.HandleFunc("POST /p/{project}/{env}/{service}/github", s.actionLinkRepo)
+	mux.HandleFunc("POST /p/{project}/{env}/{service}/github/unlink", s.actionUnlinkRepo)
 }
 
 func (s *server) pageHome(w http.ResponseWriter, r *http.Request) {
@@ -195,6 +197,18 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 	if rules, err := s.alertRules(r.Context(), svc.ID); err == nil {
 		data["Alerts"] = rules
 	}
+	if s.github != nil && runsCode(svc.Type) {
+		data["GitHub"] = true
+		if ins, err := s.installations(r.Context(), svc.env.project.WorkspaceID); err == nil && len(ins) > 0 {
+			data["CanLink"] = true
+			if svc.Repo == nil { // suggestions only: don't hold the page up if GitHub is slow
+				ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+				data["Repos"], _ = s.workspaceRepos(ctx, svc.env.project.WorkspaceID)
+				cancel()
+			}
+		}
+	}
+	data["Flash"] = r.URL.Query().Get("flash")
 	if token := r.URL.Query().Get("console"); token != "" {
 		if out, ok := s.consoleOut.LoadAndDelete(token); ok {
 			data["Console"] = out
@@ -442,6 +456,45 @@ func (s *server) actionBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, fmt.Sprintf("/p/%s/%s/%s#backups", svc.env.project.Name, svc.env.Name, svc.Name), http.StatusSeeOther)
+}
+
+func (s *server) actionLinkRepo(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.pathService(r)
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	link, d, err := s.linkRepo(context.WithoutCancel(r.Context()), svc,
+		linkRequest{Repo: r.FormValue("repo"), Branch: r.FormValue("branch"), Dir: r.FormValue("dir"), Previews: r.FormValue("previews") != ""})
+	if link != nil {
+		auditNote(r.Context(), "repo", link.Repo)
+		auditNote(r.Context(), "branch", link.Branch)
+	}
+	if err != nil && link == nil {
+		pageErr(w, err)
+		return
+	}
+	if d != nil {
+		http.Redirect(w, r, "/deployments/"+d.ID, http.StatusSeeOther)
+		return
+	}
+	flash := "Linked to " + link.Repo + "."
+	if err != nil {
+		flash += " Deploying its latest commit failed: " + err.Error()
+	}
+	http.Redirect(w, r, fmt.Sprintf("/p/%s/%s/%s?flash=%s", svc.env.project.Name, svc.env.Name, svc.Name, url.QueryEscape(flash)), http.StatusSeeOther)
+}
+
+func (s *server) actionUnlinkRepo(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.pathService(r)
+	if err == nil {
+		err = s.unlinkRepo(r.Context(), svc)
+	}
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	http.Redirect(w, r, fmt.Sprintf("/p/%s/%s/%s", svc.env.project.Name, svc.env.Name, svc.Name), http.StatusSeeOther)
 }
 
 func (s *server) actionCancel(w http.ResponseWriter, r *http.Request) {
@@ -693,6 +746,7 @@ neo env delete {{.Env.Name}} -p {{.Project.Name}}</pre>
 
 const serviceHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{{.Svc.Project}}/{{.Svc.Environment}}">{{.Svc.Project}}</a> / {{.Svc.Environment}}{{end}}
 {{define "content"}}
+{{if .Flash}}<div class="flash">{{.Flash}}</div>{{end}}
 <h1>{{.Svc.Name}} <span class="type">{{.Svc.Type}}{{if .Svc.Engine}} · {{.Svc.Engine}} {{.Svc.Version}}{{end}}</span> <span class="badge {{.Svc.Status}}">{{.Svc.Status}}</span></h1>
 {{if .Svc.Error}}<p class="err">{{.Svc.Error}}</p>{{end}}
 {{if not .Svc.Engine}}<div class="actions">
@@ -715,6 +769,20 @@ const serviceHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{
   {{if .Svc.Links}}<dt>Linked to</dt><dd>{{range $i, $l := .Svc.Links}}{{if $i}}, {{end}}<a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$l.Target}}">{{$l.Target}}</a>{{if $l.Prefix}} <span class="muted">({{$l.Prefix}}_*)</span>{{end}}{{end}}</dd>{{end}}
   {{if .Svc.Engine}}<dt>Used by</dt><dd>{{range $i, $u := .Svc.LinkedBy}}{{if $i}}, {{end}}<a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$u}}">{{$u}}</a>{{else}}<span class="muted">nothing linked yet</span>{{end}}</dd>{{end}}
 </dl></div>
+{{if .GitHub}}<h2>GitHub</h2>
+{{with .Svc.Repo}}<div class="card"><dl>
+  <dt>Repository</dt><dd><a href="https://github.com/{{.Repo}}" target="_blank">{{.Repo}}</a>{{with .RootDir}} <span class="muted">/{{.}}</span>{{end}}</dd>
+  <dt>Deploys</dt><dd>every push to <code>{{.Branch}}</code></dd>
+  <dt>Previews</dt><dd>{{if .Previews}}a preview environment for each pull request into <code>{{.Branch}}</code>{{else}}<span class="muted">off</span>{{end}}</dd>
+</dl><form method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}/github/unlink" style="margin:.4rem 0 0"><button class="link">Unlink</button></form></div>
+{{else}}{{if .CanLink}}<form class="card" method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/github" style="padding:.8rem">
+  <div class="actions console" style="margin:0 0 .6rem"><input name="repo" list="repos" placeholder="owner/repo" required>
+  <datalist id="repos">{{range .Repos}}<option value="{{.FullName}}">{{end}}</datalist>
+  <input name="branch" placeholder="branch (default branch)" style="max-width:12rem"><input name="dir" placeholder="subdirectory (optional)" style="max-width:12rem"></div>
+  <label class="muted" style="display:inline-flex;gap:.4rem;align-items:center;margin:0 1rem .6rem 0"><input type="checkbox" name="previews" value="1"> a preview environment for each pull request</label>
+  <button class="primary">Link and deploy</button></form>
+{{else}}<p class="muted">Connect GitHub on the <a href="/workspace#github">workspace page</a> to deploy this service on every push.</p>{{end}}{{end}}
+{{end}}
 {{if .Runs}}
 <h2>Runs</h2>
 <div class="card"><table>
@@ -823,6 +891,7 @@ const deploymentHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/
 <div class="card"><dl>
   <dt>Service</dt><dd>{{.D.Service}} <span class="type">{{.D.ServiceType}}</span></dd>
   {{if and .D.URL (eq .D.Status "live")}}<dt>URL</dt><dd><a href="{{.D.URL}}" target="_blank">{{.D.URL}}</a></dd>{{end}}
+  {{with .D.Git}}<dt>Commit</dt><dd><a href="{{.URL}}" target="_blank"><code>{{.Short}}</code></a> {{.Message}} <span class="muted">· {{.Repo}}{{if .PR}} #{{.PR}}{{else}} {{.Branch}}{{end}}{{with .Author}} · {{.}}{{end}}</span></dd>{{end}}
   <dt>Trigger</dt><dd>{{.D.Trigger}}{{if .D.RollbackOf}} of <a href="/deployments/{{.D.RollbackOf}}">{{.D.RollbackOf}}</a>{{end}}{{if .D.PromotedFrom}} from <a href="/deployments/{{.D.PromotedFrom}}">{{.D.PromotedFrom}}</a>{{end}}{{with .D.ApprovedAt}} · approved {{ago .}}{{end}}{{if .D.Reason}} <span class="muted">· {{.D.Reason}}</span>{{end}}</dd>
   <dt>Started</dt><dd>{{ago .D.CreatedAt}}</dd>
   {{if .D.Image}}<dt>Image</dt><dd><code>{{.D.Image}}</code></dd>{{end}}

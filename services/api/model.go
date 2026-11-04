@@ -103,6 +103,7 @@ type Service struct {
 	NextRun     *time.Time        `json:"next_run,omitempty"`     // scheduled jobs
 	Settings    map[string]string `json:"settings,omitempty"`     // engine settings in effect
 	SettingDefs []engines.Setting `json:"setting_defs,omitempty"` // what each engine setting is
+	Repo        *RepoLink         `json:"github,omitempty"`       // deploys on pushes to this repository
 
 	env Environment
 }
@@ -144,6 +145,7 @@ type Deployment struct {
 	PromotedFrom string       `json:"promoted_from,omitempty"`
 	ApprovedAt   *time.Time   `json:"approved_at,omitempty"`
 	WorkspaceID  string       `json:"-"`
+	Git          *GitCommit   `json:"git,omitempty"` // deployments from GitHub
 	Error        string       `json:"error,omitempty"`
 	CreatedAt    time.Time    `json:"created_at"`
 	UpdatedAt    time.Time    `json:"updated_at"`

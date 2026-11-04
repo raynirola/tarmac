@@ -168,14 +168,21 @@ func checkCredentials(email, password string) (string, error) {
 
 // --- store
 
+// createUser makes an account. An empty password makes one without a password (signed
+// up through GitHub); it can get one through a password reset.
 func (s *server) createUser(ctx context.Context, email, name, password string) (User, error) {
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), 12)
-	if err != nil {
-		return User{}, err
+	var hash *string
+	if password != "" {
+		b, err := bcrypt.GenerateFromPassword([]byte(password), 12)
+		if err != nil {
+			return User{}, err
+		}
+		h := string(b)
+		hash = &h
 	}
 	u := User{ID: "usr_" + newID(), Email: email, Name: name}
 	tag, err := s.db.Exec(ctx, `INSERT INTO users (id, email, name, password_hash) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
-		u.ID, email, name, string(hash))
+		u.ID, email, name, hash)
 	if err == nil && tag.RowsAffected() == 0 {
 		err = errExists
 	}
@@ -186,8 +193,12 @@ func (s *server) createUser(ctx context.Context, email, name, password string) (
 func (s *server) authenticateUser(ctx context.Context, email, password string) (User, error) {
 	var u User
 	var hash string
-	err := s.db.QueryRow(ctx, `SELECT id, email, name, created_at, password_hash FROM users WHERE email = $1`,
+	err := s.db.QueryRow(ctx, `SELECT id, email, name, created_at, COALESCE(password_hash, '') FROM users WHERE email = $1`,
 		strings.ToLower(strings.TrimSpace(email))).Scan(&u.ID, &u.Email, &u.Name, &u.CreatedAt, &hash)
+	if errors.Is(err, pgx.ErrNoRows) || hash == "" { // no account, or one without a password
+		bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
+		return User{}, errBadLogin
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
 		return u, errBadLogin
@@ -263,6 +274,7 @@ var publicRoutes = map[string]bool{
 	"POST /v1/auth/password/forgot": true, "POST /v1/auth/password/reset": true,
 	"GET /login": true, "POST /login": true, "GET /signup": true, "POST /signup": true, "GET /invite/{token}": true,
 	"GET /forgot": true, "POST /forgot": true, "GET /reset/{token}": true, "POST /reset/{token}": true,
+	"POST /webhooks/github": true, "GET /login/github": true, "GET /github/callback": true,
 }
 
 // Routes for a signed-in user that don't act in a workspace.
@@ -397,15 +409,22 @@ func (s *server) signup(ctx context.Context, email, name, password, invite strin
 	if err != nil {
 		return u, err
 	}
+	return u, s.placeNewUser(ctx, u, users == 0, invite)
+}
+
+// placeNewUser gives a new account its first workspace: the built-in one for the very
+// first account, the inviting one, or a new one of its own.
+func (s *server) placeNewUser(ctx context.Context, u User, first bool, invite string) error {
+	var err error
 	switch {
-	case users == 0:
+	case first:
 		_, err = s.db.Exec(ctx, `INSERT INTO memberships (workspace_id, user_id, role) VALUES ('ws_default', $1, 'owner')`, u.ID)
 	case invite != "":
 		_, err = s.acceptInvitation(ctx, u, invite)
 	default:
-		_, err = s.createWorkspace(ctx, u, name+"'s workspace")
+		_, err = s.createWorkspace(ctx, u, u.Name+"'s workspace")
 	}
-	return u, err
+	return err
 }
 
 func (s *server) handleSignup(w http.ResponseWriter, r *http.Request) {

@@ -40,6 +40,7 @@ type deployPlan struct {
 	Config       *DeployConfig `json:"config,omitempty"`     // exact config to run (rollback); nil resolves the current one
 	Reason       string        `json:"reason,omitempty"`     // shown at the top of the log
 	PromotedFrom string        `json:"promoted_from,omitempty"`
+	Git          *GitCommit    `json:"git,omitempty"` // the commit, for deployments from GitHub
 }
 
 type inFlightDeploy struct {
@@ -77,11 +78,12 @@ func (s *server) startDeployment(ctx context.Context, svc Service, trigger, roll
 	if err != nil {
 		return nil, err
 	}
-	if plan.SourceKey != "" || plan.PromotedFrom != "" {
-		if _, err := s.db.Exec(ctx, `UPDATE deployments SET source_key = $2, promoted_from = $3 WHERE id = $1`,
-			d.ID, plan.SourceKey, plan.PromotedFrom); err != nil {
+	if plan.SourceKey != "" || plan.PromotedFrom != "" || plan.Git != nil {
+		if _, err := s.db.Exec(ctx, `UPDATE deployments SET source_key = $2, promoted_from = $3, git = $4 WHERE id = $1`,
+			d.ID, plan.SourceKey, plan.PromotedFrom, plan.Git); err != nil {
 			return nil, err
 		}
+		d.Git = plan.Git
 	}
 	if svc.env.Protected {
 		if err := s.awaitApproval(ctx, d, svc, plan); err != nil {
@@ -91,6 +93,9 @@ func (s *server) startDeployment(ctx context.Context, svc Service, trigger, roll
 		return &d, err
 	}
 	s.launch(d, svc.ID, plan)
+	if d.Git != nil {
+		s.reportToGitHub(ctx, d, "deploy.started")
+	}
 	return &d, nil
 }
 

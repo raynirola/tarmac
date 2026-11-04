@@ -156,6 +156,9 @@ func (s *server) describe(ctx context.Context, svc Service, single bool) (Servic
 	if svc.Domains, err = s.customDomains(ctx, svc.ID); err != nil {
 		return svc, err
 	}
+	if svc.Repo, err = s.repoLink(ctx, svc.ID); err != nil {
+		return svc, err
+	}
 	svc.Links, err = s.links(ctx, svc)
 	return svc, err
 }

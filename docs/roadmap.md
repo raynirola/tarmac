@@ -88,15 +88,17 @@ Deferred: **point-in-time restore** for Postgres. It needs continuous WAL archiv
 - **Password reset**: `neo password forgot` or the dashboard's "Forgot your password?" emails a link that works once, for an hour (at most 3 requests an hour per account). The response is the same whether or not the email has an account. Resetting ends the account's dashboard sessions; API tokens keep working.
 - **Notification channels** per workspace: Slack incoming webhooks (readable messages with a link) or generic webhooks (JSON signed with HMAC-SHA256 in `X-Neo-Signature`). Each can be limited to some events and one project. Events: `deploy.succeeded`, `deploy.failed`, `deploy.awaiting_approval`, `deploy.approved`, `deploy.rejected`, `alert.firing`, `alert.resolved`, `job.failed`, `backup.failed`. Deliveries are retried three times and recorded; the CLI and dashboard show recent ones and can send a test. Webhooks can't reach private or loopback addresses unless `WEBHOOK_ALLOW_PRIVATE=true` (development).
 
-## Phase 4c: GitHub (next)
+## Phase 4c: GitHub ✓
 
-Needs a GitHub App registered for the platform (its ID, private key and webhook secret), and a public URL or tunnel for GitHub's webhooks.
+Through a GitHub App registered for the platform (`GITHUB_*` in `.env`). Its webhooks reach a local API through a relay (smee.io) or a tunnel.
 
-- **Push-to-deploy**: connect a repository and branch to a service; pushes build and deploy it, using the same build path as `neo deploy`.
-- **Pull request previews**: each PR gets a preview environment (built on 3a's previews), with its URL commented on the PR, deleted when the PR closes.
-- **Sign in with GitHub**, alongside email and password.
+- **Connecting**: an admin installs the app from the workspace page. GitHub returns to `/github/setup`, and the platform has them authorize with GitHub and checks they can see that installation before connecting it, since anyone can type an installation ID into that URL. If the app asks for authorization during installation, GitHub returns to the callback instead; the platform makes the same check, then asks an admin to confirm with a click, so a link can't connect someone else's installation. An installation belongs to one workspace.
+- **Push-to-deploy**: `neo github link owner/repo [--branch main] [--dir apps/web]` (or the service page) links a service to a branch and deploys its latest commit. Every push to the branch then builds and deploys it through the same path as `neo deploy`: the commit's tarball becomes the deployment's source archive, so it can be rebuilt and promoted. Each deploy reports a commit status (pending, live, failed, waiting for approval) linking to the deployment or the live URL, and the deployment shows its commit.
+- **Pull request previews**: links with `--previews` give each pull request into the branch a `pr-<number>` environment cloned from the linked one, deployed on every push to the PR, and deleted when it closes (or 7 days after its last push). One comment on the PR lists the preview URLs. PRs from forks get no preview, since a preview inherits the project's variables.
+- **Sign in with GitHub**: a linked GitHub account signs in; otherwise one with a verified primary email matching an account is linked to it; otherwise a new account without a password is made (it can set one with a password reset), joining the workspaces that invited that email. `NEO_SIGNUP=invite` applies.
+- Webhooks are verified against the webhook secret, and each delivery is acted on once.
 
-## Phase 4d: Billing
+## Phase 4d: Billing (next)
 
 Needs Stripe (test-mode keys to start).
 
