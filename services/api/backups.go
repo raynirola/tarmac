@@ -121,6 +121,9 @@ func (s *server) runBackup(id string, svc Service) {
 	}
 	if status == backupCompleted {
 		s.pruneBackups(context.Background(), svc)
+	} else {
+		s.emit(s.serviceEvent(svc, "backup.failed", fmt.Sprintf("backup %s failed: %s", id, msg),
+			fmt.Sprintf("/p/%s/%s/%s", svc.env.project.Name, svc.env.Name, svc.Name), map[string]any{"backup": id, "error": msg}))
 	}
 }
 

@@ -30,6 +30,8 @@ func (s *server) awaitApproval(ctx context.Context, d Deployment, svc Service, p
 		d.ID, statusAwaiting, plan); err != nil {
 		return err
 	}
+	s.notifyDeployment(ctx, d, "deploy.awaiting_approval",
+		fmt.Sprintf("deployment %s (%s, by %s) is waiting for approval", d.ID, d.Trigger, actor(ctx)), map[string]any{"requested_by": actor(ctx)})
 	return s.appendLog(d.ID, fmt.Sprintf("==> %s is protected: waiting for approval (neo approve %s, or the dashboard)\n", svc.env.Name, d.ID))
 }
 
@@ -68,6 +70,7 @@ func (s *server) approve(ctx context.Context, id string) (Deployment, error) {
 		return d, err
 	}
 	s.appendLog(id, "==> approved\n")
+	s.notifyDeployment(ctx, d, "deploy.approved", fmt.Sprintf("%s approved deployment %s", actor(ctx), id), map[string]any{"by": actor(ctx)})
 	s.launch(d, d.ServiceID, plan)
 	return d, nil
 }
@@ -90,6 +93,9 @@ func (s *server) reject(ctx context.Context, id string) error {
 	var plan deployPlan
 	if json.Unmarshal(raw, &plan) == nil && plan.Src != "" {
 		os.RemoveAll(plan.Src)
+	}
+	if d, err := s.getDeployment(ctx, id); err == nil {
+		s.notifyDeployment(ctx, d, "deploy.rejected", fmt.Sprintf("%s rejected deployment %s", actor(ctx), id), map[string]any{"by": actor(ctx)})
 	}
 	return s.appendLog(id, "==> rejected\n")
 }
@@ -176,12 +182,15 @@ func cutSuffixInt(s, suffix string) (int, bool) {
 	return n, err == nil && n > 0
 }
 
-// runReaper deletes expired preview environments and old source archives every minute.
-// Protected environments are kept.
+// runReaper deletes expired preview environments, old source archives, used or expired
+// password reset links, and month-old notification deliveries every minute. Protected
+// environments are kept.
 func (s *server) runReaper() {
 	for range time.Tick(time.Minute) {
 		ctx := context.Background()
 		s.expireSources(ctx)
+		s.db.Exec(ctx, `DELETE FROM password_resets WHERE expires_at < now() - interval '1 day'`)
+		s.db.Exec(ctx, `DELETE FROM notification_deliveries WHERE at < now() - interval '30 days'`)
 		rows, err := s.db.Query(ctx,
 			`SELECT p.workspace_id, p.slug, e.slug FROM environments e JOIN projects p ON p.id = e.project_id
 			 WHERE e.expires_at < now() AND NOT e.protected AND NOT e.is_default`)

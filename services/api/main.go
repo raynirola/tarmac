@@ -37,6 +37,7 @@ type server struct {
 	consoleOut      sync.Map           // token → consoleResult, shown once on the dashboard
 	store           objectStore
 	logins          *loginLimiter
+	mail            mailer
 	dashboardURL    string        // where invitation links point
 	sourceRetention time.Duration // source archives older than this are deleted
 }
@@ -79,6 +80,7 @@ func main() {
 		store:        objectStore{endpoint: env("S3_ENDPOINT", "http://localhost:8333")},
 		railpack:     env("RAILPACK_BIN", ".tools/bin/railpack"),
 		logins:       &loginLimiter{fails: map[string][]time.Time{}},
+		mail:         newMailer(),
 		dashboardURL: env("DASHBOARD_URL", "http://localhost:8080"),
 	}
 	if s.sourceRetention, err = time.ParseDuration(env("SOURCE_RETENTION", "720h")); err != nil {
@@ -173,6 +175,8 @@ func main() {
 	rt.HandleFunc("POST /v1/auth/signup", s.handleSignup)
 	rt.HandleFunc("POST /v1/auth/login", s.handleLogin)
 	rt.HandleFunc("POST /v1/auth/logout", s.handleLogout)
+	rt.HandleFunc("POST /v1/auth/password/forgot", s.handleForgotPassword)
+	rt.HandleFunc("POST /v1/auth/password/reset", s.handleResetPassword)
 	rt.HandleFunc("GET /v1/me", s.handleMe)
 	rt.HandleFunc("GET /v1/tokens", s.handleListTokens)
 	rt.HandleFunc("POST /v1/tokens", s.handleCreateToken)
@@ -186,6 +190,10 @@ func main() {
 	rt.HandleFunc("PATCH /v1/workspace/members/{member}", s.handleSetRole)
 	rt.HandleFunc("DELETE /v1/workspace/members/{member}", s.handleSetRole)
 	rt.HandleFunc("POST /v1/invitations/accept", s.handleAcceptInvite)
+	rt.HandleFunc("GET /v1/workspace/notifications", s.handleListChannels)
+	rt.HandleFunc("POST /v1/workspace/notifications", s.handleAddChannel)
+	rt.HandleFunc("DELETE /v1/workspace/notifications/{id}", s.handleRemoveChannel)
+	rt.HandleFunc("POST /v1/workspace/notifications/{id}/test", s.handleTestChannel)
 	rt.HandleFunc("GET /v1/audit", s.handleAudit)
 	rt.HandleFunc("GET /v1/usage", s.handleUsage)
 

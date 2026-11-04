@@ -147,6 +147,7 @@ func (s *server) runDeployment(ctx context.Context, d Deployment, serviceID stri
 		err = s.deploy(ctx, d, serviceID, plan, log)
 	}
 	if err == nil {
+		s.notifyDeployment(bg, d, "deploy.succeeded", fmt.Sprintf("deployed %s (%s)", d.ID, d.Trigger), nil)
 		return
 	}
 	status := statusFailed
@@ -156,6 +157,9 @@ func (s *server) runDeployment(ctx context.Context, d Deployment, serviceID stri
 	log.step("deploy %s: %v", status, err)
 	if err := s.setStatus(bg, d.ID, status, err.Error()); err != nil {
 		slog.Error("recording deployment result", "id", d.ID, "err", err)
+	}
+	if status == statusFailed {
+		s.notifyDeployment(bg, d, "deploy.failed", fmt.Sprintf("deploy %s failed: %v", d.ID, err), map[string]any{"error": err.Error()})
 	}
 }
 

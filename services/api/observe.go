@@ -276,6 +276,14 @@ func (s *server) evaluateAlert(ctx context.Context, rule AlertRule) error {
 	if rule.WebhookURL != "" {
 		s.notify(rule, svc, state, value)
 	}
+	name, verb := "alert.firing", "is above"
+	if state == "ok" {
+		name, verb = "alert.resolved", "is back under"
+	}
+	s.emit(s.serviceEvent(svc, name,
+		fmt.Sprintf("%s %s %.4g%s: %.4g%s over %dm", rule.Metric, verb, rule.Threshold, alertMetrics[rule.Metric].unit, value, alertMetrics[rule.Metric].unit, rule.WindowMinutes),
+		fmt.Sprintf("/p/%s/%s/%s", svc.env.project.Name, svc.env.Name, svc.Name),
+		map[string]any{"rule": rule.ID, "metric": rule.Metric, "value": value, "threshold": rule.Threshold, "window_minutes": rule.WindowMinutes}))
 	return nil
 }
 
@@ -294,7 +302,7 @@ func (s *server) notify(rule AlertRule, svc Service, state string, value float64
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := webhookClient.Do(req)
 	if err != nil {
 		slog.Warn("alert webhook", "rule", rule.ID, "err", err)
 		return

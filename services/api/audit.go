@@ -67,9 +67,12 @@ var auditActions = map[string]string{
 	"PATCH /v1/workspace/members/{member}":                                                   "member.role",
 	"DELETE /v1/workspace/members/{member}":                                                  "member.remove",
 	"POST /v1/invitations/accept":                                                            "member.join",
-	"POST /v1/tokens":                                                                        "token.create",
-	"DELETE /v1/tokens/{id}":                                                                 "token.revoke",
-	"POST /v1/auth/logout":                                                                   "account.logout",
+	"POST /v1/workspace/notifications":                                                       "notifications.add",
+	"DELETE /v1/workspace/notifications/{id}":                                                "notifications.remove",
+	"POST /v1/workspace/notifications/{id}/test":                                             "notifications.test",
+	"POST /v1/tokens":        "token.create",
+	"DELETE /v1/tokens/{id}": "token.revoke",
+	"POST /v1/auth/logout":   "account.logout",
 	// Dashboard actions
 	"POST /p/{project}/{env}/{service}/redeploy": "deployment.redeploy",
 	"POST /p/{project}/{env}/{service}/rebuild":  "deployment.rebuild",
@@ -89,6 +92,9 @@ var auditActions = map[string]string{
 	"POST /invite/{token}":                       "member.join",
 	"POST /logout":                               "account.logout",
 	"POST /workspace/switch":                     "workspace.switch",
+	"POST /workspace/notifications":              "notifications.add",
+	"POST /workspace/notifications/{id}/test":    "notifications.test",
+	"POST /workspace/notifications/{id}/remove":  "notifications.remove",
 }
 
 var wildcard = regexp.MustCompile(`\{([a-z]+)(\.\.\.)?\}`)

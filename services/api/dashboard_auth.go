@@ -18,6 +18,10 @@ func (s *server) dashboardAuthRoutes(rt *router) {
 	rt.HandleFunc("GET /signup", s.pageSignup)
 	rt.HandleFunc("POST /signup", s.actionSignup)
 	rt.HandleFunc("POST /logout", s.actionLogout)
+	rt.HandleFunc("GET /forgot", s.pageForgot)
+	rt.HandleFunc("POST /forgot", s.actionForgot)
+	rt.HandleFunc("GET /reset/{token}", s.pageReset)
+	rt.HandleFunc("POST /reset/{token}", s.actionReset)
 	rt.HandleFunc("GET /invite/{token}", s.pageInvite)
 	rt.HandleFunc("POST /invite/{token}", s.actionAcceptInvite)
 	rt.HandleFunc("POST /workspace/switch", s.actionSwitchWorkspace)
@@ -29,6 +33,9 @@ func (s *server) dashboardAuthRoutes(rt *router) {
 	rt.HandleFunc("POST /workspace/members/{member}/remove", s.actionRemoveMember)
 	rt.HandleFunc("POST /workspace/tokens", s.actionCreateToken)
 	rt.HandleFunc("POST /workspace/tokens/{id}/revoke", s.actionRevokeToken)
+	rt.HandleFunc("POST /workspace/notifications", s.actionAddChannel)
+	rt.HandleFunc("POST /workspace/notifications/{id}/test", s.actionTestChannel)
+	rt.HandleFunc("POST /workspace/notifications/{id}/remove", s.actionRemoveChannel)
 }
 
 // safeNext keeps post-login redirects on this site.
@@ -124,6 +131,50 @@ func (s *server) actionLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1})
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+func (s *server) pageForgot(w http.ResponseWriter, r *http.Request) {
+	render(w, forgotPage, map[string]any{"Title": "Reset your password", "Email": r.URL.Query().Get("email")})
+}
+
+func (s *server) actionForgot(w http.ResponseWriter, r *http.Request) {
+	email := strings.ToLower(strings.TrimSpace(r.FormValue("email")))
+	if err := s.requestReset(r.Context(), email); err != nil {
+		pageErr(w, err)
+		return
+	}
+	s.auditAs(r, User{Email: email}, "", "account.password_reset_request", "", http.StatusAccepted, nil)
+	render(w, forgotPage, map[string]any{"Title": "Reset your password", "Sent": email})
+}
+
+func (s *server) pageReset(w http.ResponseWriter, r *http.Request) {
+	u, err := s.resetUser(r.Context(), r.PathValue("token"))
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	render(w, resetPage, map[string]any{"Title": "Choose a new password", "Token": r.PathValue("token"), "Email": u.Email})
+}
+
+func (s *server) actionReset(w http.ResponseWriter, r *http.Request) {
+	token := r.PathValue("token")
+	u, err := s.resetPassword(r.Context(), token, r.FormValue("password"))
+	var ae *apiError
+	if errors.As(err, &ae) && ae.status == http.StatusBadRequest {
+		w.WriteHeader(ae.status)
+		render(w, resetPage, map[string]any{"Title": "Choose a new password", "Token": token, "Err": ae.msg})
+		return
+	}
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	s.auditAs(r, u, "", "account.password_reset", u.Email, http.StatusOK, nil)
+	if err := s.startSession(w, r, u); err != nil {
+		pageErr(w, err)
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 // pageInvite shows an invitation. Signed-in users accept it; others sign up or sign in first.
@@ -227,6 +278,15 @@ func (s *server) renderWorkspace(w http.ResponseWriter, r *http.Request, data ma
 	if usage, err := s.usage(ctx, p.Workspace.ID, 30); err == nil {
 		data["Usage"] = usage
 	}
+	if data["Channels"], err = s.channels(ctx, p.Workspace.ID); err != nil {
+		pageErr(w, err)
+		return
+	}
+	data["Events"] = notificationEvents
+	if data["Projects"], err = s.listProjects(ctx); err != nil {
+		pageErr(w, err)
+		return
+	}
 	s.render(w, r, workspacePage, data)
 }
 
@@ -276,6 +336,36 @@ func (s *server) actionCreateToken(w http.ResponseWriter, r *http.Request) {
 	s.renderWorkspace(w, r, map[string]any{"NewToken": token, "NewTokenName": name})
 }
 
+func (s *server) actionAddChannel(w http.ResponseWriter, r *http.Request) {
+	r.ParseForm()
+	c, err := s.addChannel(r.Context(), channelRequest{Name: r.FormValue("name"), URL: r.FormValue("url"),
+		Events: r.Form["events"], Project: r.FormValue("project")})
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	auditNote(r.Context(), "name", c.Name)
+	auditNote(r.Context(), "kind", c.Kind)
+	s.renderWorkspace(w, r, map[string]any{"NewChannel": c})
+}
+
+func (s *server) actionTestChannel(w http.ResponseWriter, r *http.Request) {
+	d, err := s.testChannel(r.Context(), r.PathValue("id"))
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	s.renderWorkspace(w, r, map[string]any{"TestResult": d})
+}
+
+func (s *server) actionRemoveChannel(w http.ResponseWriter, r *http.Request) {
+	if err := s.removeChannel(r.Context(), r.PathValue("id")); err != nil {
+		pageErr(w, err)
+		return
+	}
+	http.Redirect(w, r, "/workspace", http.StatusSeeOther)
+}
+
 func (s *server) actionRevokeToken(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	s.db.Exec(r.Context(), `DELETE FROM api_tokens WHERE id = $1 AND user_id = $2`, r.PathValue("id"), p.User.ID)
@@ -286,6 +376,8 @@ var (
 	loginPage        = page(loginHTML)
 	signupPage       = page(signupHTML)
 	invitePage       = page(inviteHTML)
+	forgotPage       = page(forgotHTML)
+	resetPage        = page(resetHTML)
 	newWorkspacePage = page(newWorkspaceHTML)
 	workspacePage    = page(workspaceHTML)
 )
@@ -299,7 +391,28 @@ const loginHTML = `{{define "content"}}<div class="auth">
   <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
   <button class="primary">Sign in</button>
 </form>
-<p class="muted">New here? <a href="/signup">Create an account</a>. Forgot your password? Ask a workspace owner (password resets need email, which comes later).</p>
+<p class="muted"><a href="/forgot{{with .Email}}?email={{.}}{{end}}">Forgot your password?</a> New here? <a href="/signup">Create an account</a>.</p>
+</div>{{end}}`
+
+const forgotHTML = `{{define "content"}}<div class="auth">
+<h1>Reset your password</h1>
+{{if .Sent}}<p class="flash">If {{.Sent}} has an account, a reset link is on its way. It works for an hour.</p>
+<p class="muted"><a href="/login">Back to sign in</a></p>
+{{else}}<form method="post" action="/forgot">
+  <label>Email<input name="email" type="email" autocomplete="username" value="{{.Email}}" required autofocus></label>
+  <button class="primary">Email me a reset link</button>
+</form>
+<p class="muted">Remembered it? <a href="/login">Sign in</a>.</p>{{end}}
+</div>{{end}}`
+
+const resetHTML = `{{define "content"}}<div class="auth">
+<h1>Choose a new password</h1>
+{{with .Email}}<p class="muted">For {{.}}. You'll be signed out of the dashboard everywhere else.</p>{{end}}
+{{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+<form method="post" action="/reset/{{.Token}}">
+  <label>New password (10+ characters)<input name="password" type="password" autocomplete="new-password" minlength="10" required autofocus></label>
+  <button class="primary">Set password and sign in</button>
+</form>
 </div>{{end}}`
 
 const signupHTML = `{{define "content"}}<div class="auth">
@@ -335,7 +448,7 @@ const newWorkspaceHTML = `{{define "content"}}<div class="auth">
 const workspaceHTML = `{{define "crumbs"}}<a href="/">projects</a> / workspace{{end}}
 {{define "content"}}
 <h1>{{.Me.Workspace.Name}} <span class="type">{{.Me.Workspace.Slug}}</span></h1>
-{{with .NewInvite}}<p class="flash">Invitation for {{.Email}} ({{.Role}}). Send them this link; it's shown once and works for 7 days:<br><code>{{.URL}}</code></p>{{end}}
+{{with .NewInvite}}<p class="flash">Invitation for {{.Email}} ({{.Role}}). {{if .Emailed}}It's been emailed to them; the link is also here, shown once, in case it doesn't arrive{{else}}Send them this link; it's shown once{{end}}. It works for 7 days:<br><code>{{.URL}}</code></p>{{end}}
 {{with .NewToken}}<p class="flash">New API token "{{$.NewTokenName}}". Copy it now; it isn't shown again:<br><code>{{.}}</code><br>Use it as <code>NEO_TOKEN</code> in CI.</p>{{end}}
 
 <h2>Members</h2>
@@ -356,6 +469,23 @@ const workspaceHTML = `{{define "crumbs"}}<a href="/">projects</a> / workspace{{
 {{range .Invites}}<tr><td>{{.Email}}</td><td>{{.Role}}</td><td class="muted">{{utc .ExpiresAt}}</td></tr>{{end}}</table></div>{{end}}
 {{end}}
 <p class="muted">Viewers read; developers deploy and change settings; admins also approve deployments, protect environments, delete environments and databases, restore backups and manage members; owners also manage admins and owners.</p>
+
+<h2 id="notifications">Notifications</h2>
+{{with .NewChannel}}<p class="flash">Channel "{{.Name}}" ({{.Kind}}) added.{{with .Secret}} Its signing secret, shown once; verify the <code>X-Neo-Signature</code> header with it:<br><code>{{.}}</code>{{end}}</p>{{end}}
+{{with .TestResult}}<p class="{{if .OK}}flash{{else}}err{{end}}">Test notification: {{if .OK}}delivered ({{.Status}}){{else}}not delivered: {{if .Status}}HTTP {{.Status}} {{end}}{{.Error}}{{end}}</p>{{end}}
+{{if .Channels}}<div class="card"><table><tr><th>Channel</th><th>Events</th><th>Project</th><th>Recent deliveries</th>{{if .IsAdmin}}<th></th>{{end}}</tr>
+{{range .Channels}}<tr><td><strong>{{.Name}}</strong> <span class="type">{{.Kind}}</span><br><span class="muted">{{.URL}}</span></td>
+<td class="wrap">{{if .Events}}{{range .Events}}<code>{{.}}</code> {{end}}{{else}}<span class="muted">all</span>{{end}}</td>
+<td>{{or .Project "all"}}</td>
+<td class="wrap">{{range .Deliveries}}<span class="badge {{if .OK}}live{{else}}failed{{end}}" title="{{.Summary}}{{with .Error}} · {{.}}{{end}}">{{.Event}}{{if not .OK}} ✕{{end}}</span> {{else}}<span class="muted">none yet</span>{{end}}</td>
+{{if $.IsAdmin}}<td style="white-space:nowrap"><form method="post" action="/workspace/notifications/{{.ID}}/test" style="display:inline;margin:0"><button class="link">Test</button></form>
+<form method="post" action="/workspace/notifications/{{.ID}}/remove" style="display:inline;margin:0"><button class="link">Remove</button></form></td>{{end}}</tr>{{end}}
+</table></div>{{else}}<p class="muted">No channels yet. Add a Slack incoming webhook or any URL that takes JSON to hear about deploys, approvals, alerts and failures.</p>{{end}}
+{{if .IsAdmin}}<form class="card" method="post" action="/workspace/notifications" style="margin-top:.8rem;padding:.8rem">
+  <div class="actions console" style="margin:0 0 .6rem"><input name="name" placeholder="name, e.g. ops" style="max-width:10rem"><input name="url" type="url" placeholder="https://hooks.slack.com/services/... or https://example.com/hook" required>
+  <select name="project" style="font:inherit;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg)"><option value="">all projects</option>{{range .Projects}}<option>{{.Name}}</option>{{end}}</select></div>
+  <div class="muted" style="display:flex;flex-wrap:wrap;gap:.3rem .9rem;margin-bottom:.6rem">{{range .Events}}<label style="display:inline-flex;gap:.3rem;align-items:center;margin:0"><input type="checkbox" name="events" value="{{.}}"> <code>{{.}}</code></label>{{end}}<span>(none ticked: all)</span></div>
+  <button>Add channel</button></form>{{end}}
 
 <h2>Usage <span class="muted" style="font-weight:400">· last 30 days</span></h2>
 {{with .Usage}}<div class="card"><table><tr><th>Service</th><th>CPU (core-hours)</th><th>Memory (GB-hours)</th><th>Egress (GB)</th><th>Requests</th><th>Backups (GB)</th></tr>

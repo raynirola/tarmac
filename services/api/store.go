@@ -34,7 +34,7 @@ func uniqueViolation(err error, constraint string) bool {
 
 // createProject creates a project whose first, default environment is named envName.
 func (s *server) createProject(ctx context.Context, name, envName string) (Project, error) {
-	p := Project{ID: "prj_" + newID(), Name: name}
+	p := Project{ID: "prj_" + newID(), WorkspaceID: wsFrom(ctx), Name: name}
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `INSERT INTO projects (id, workspace_id, slug) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
 			p.ID, wsFrom(ctx), name)
@@ -56,8 +56,8 @@ func (s *server) createProject(ctx context.Context, name, envName string) (Proje
 
 func (s *server) getProject(ctx context.Context, name string) (Project, error) {
 	var p Project
-	err := s.db.QueryRow(ctx, `SELECT id, slug, created_at FROM projects WHERE workspace_id = $1 AND slug = $2`,
-		wsFrom(ctx), name).Scan(&p.ID, &p.Name, &p.CreatedAt)
+	err := s.db.QueryRow(ctx, `SELECT id, slug, created_at, workspace_id FROM projects WHERE workspace_id = $1 AND slug = $2`,
+		wsFrom(ctx), name).Scan(&p.ID, &p.Name, &p.CreatedAt, &p.WorkspaceID)
 	if err != nil {
 		return p, notFound(err)
 	}

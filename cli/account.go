@@ -248,11 +248,18 @@ func membersCmd(args []string) error {
 		}
 		return tw.Flush()
 	case pos[0] == "invite" && len(pos) == 2:
-		var inv struct{ Email, Role, URL string }
+		var inv struct {
+			Email, Role, URL string
+			Emailed          bool
+		}
 		if err := sendJSON(http.MethodPost, "/v1/workspace/invitations", map[string]string{"email": pos[1], "role": *roleFlag}, &inv); err != nil {
 			return err
 		}
-		fmt.Printf("Invited %s as %s. Send them this link (it works once, for 7 days):\n\n  %s\n\nOr: neo join %s\n", inv.Email, inv.Role, inv.URL, inv.URL)
+		if inv.Emailed {
+			fmt.Printf("Invited %s as %s, and emailed them the link. If it doesn't arrive, send it yourself (it works once, for 7 days):\n\n  %s\n", inv.Email, inv.Role, inv.URL)
+		} else {
+			fmt.Printf("Invited %s as %s. Send them this link (it works once, for 7 days):\n\n  %s\n\nOr: neo join %s\n", inv.Email, inv.Role, inv.URL, inv.URL)
+		}
 		return nil
 	case pos[0] == "role" && len(pos) == 3:
 		if err := sendJSON(http.MethodPatch, "/v1/workspace/members/"+url.PathEscape(pos[1]), map[string]string{"role": pos[2]}, nil); err != nil {

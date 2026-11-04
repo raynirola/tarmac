@@ -61,9 +61,10 @@ Workspace ─► Project ─► Environment ─► Service ─► Deployment
 - **Database backups**: `neo db backup db`, `neo db backups db`, `neo db restore <backup>` (or `-e qa --into db` to restore production data into another environment), and `neo db backup-schedule db "0 3 * * *" --keep 7`. Postgres and MySQL; stored in the platform's object storage.
 - **Engine settings**: `neo db settings cache` lists what an engine can do, and `neo db set cache maxmemory=256mb maxmemory-policy=allkeys-lru` changes it: cache eviction and persistence (Valkey), retries via delivery limits plus dead letters, TTLs and max lengths (RabbitMQ), and bucket lifecycle via `object_ttl` (S3).
 - **Read replicas**: `neo db replicas db 2` adds Postgres hot standbys at `db-replica`, and linked services get `DATABASE_READ_URL` and `DB_READ_HOST`.
-- **Accounts and workspaces**: `neo signup`, `neo login`, `neo workspace create|use`, `neo members invite <email> --role developer` (prints a one-time link; `neo join <link>`), `neo members role <email> admin`, and `neo tokens` for CI. The dashboard has the same: sign-in, a workspace switcher, and a workspace page with members, invitations, tokens, activity and usage.
+- **Accounts and workspaces**: `neo signup`, `neo login`, `neo workspace create|use`, `neo members invite <email> --role developer` (emails a one-time link, also printed; `neo join <link>`), `neo password forgot` / `neo password reset <link>`, `neo members role <email> admin`, and `neo tokens` for CI. The dashboard has the same: sign-in, a workspace switcher, and a workspace page with members, invitations, tokens, activity and usage.
+- **Notifications**: `neo notify add https://hooks.slack.com/services/... --events deploy.failed,alert.firing -p shop` sends a workspace's events to Slack, or to any URL as signed JSON: deploys, approvals, alerts, failed job runs and backups. `neo notify` shows recent deliveries; `neo notify test <name>` sends one now.
 - **Audit log**: `neo audit` shows every change, and every refused one, by whom, via the CLI, dashboard or API, with the result.
-- **Usage**: `neo usage` reports CPU core-hours, memory GB-hours, egress, requests and backup storage per service, the basis for billing (phase 4b).
+- **Usage**: `neo usage` reports CPU core-hours, memory GB-hours, egress, requests and backup storage per service, the basis for billing (phase 4d).
 - **Console**: `neo shell` opens an interactive shell in the live container (`--replica n`, or `-- <command>` for one command, also into databases), and the dashboard has a run-a-command console.
 - **Workers**: same codebase, different start command, e.g. `php artisan queue:work`.
 - **Environment management**: create (`neo env create qa`), clone (`neo env clone production qa` copies services, variables and links, with fresh, empty databases), rename (`neo env rename qa test`, which moves the URLs live without restarting anything), change the default (`neo env default test`), and delete. A project always keeps at least one environment; deleting the default promotes the oldest remaining one.
@@ -128,7 +129,7 @@ neo vars -e production                          # every variable web gets there,
 
 ## Not built yet
 
-See [docs/roadmap.md](docs/roadmap.md). Next up (phase 4b): GitHub push-to-deploy and per-PR previews, Slack notifications, billing through Stripe, and password reset by email. Point-in-time restore for Postgres is deferred to phase 5. Later: preview environments, protection and approvals, database backups, restore and replicas (phase 3); auth, members and roles, audit log, GitHub integration, billing (phase 4); Firecracker and multi-host (phase 5).
+See [docs/roadmap.md](docs/roadmap.md). Next up: GitHub push-to-deploy, per-PR previews and Sign in with GitHub (phase 4c), then billing through Stripe (phase 4d). Point-in-time restore for Postgres is deferred to phase 5, with Firecracker and multi-host.
 
 ## Run it
 
@@ -200,6 +201,7 @@ Write one file in [services/api/engines](services/api/engines) that implements `
 | Valkey | 6379 | |
 | OCI registry | 5050 | 5000 is taken by macOS AirPlay |
 | SeaweedFS S3 | 8333, 9333 | no auth locally; holds source archives (`neo-sources`) and backups (`neo-backups`) |
+| Mailpit | SMTP 1025, web 8025 | catches all email (invitations, password resets): http://localhost:8025 |
 
 The justfile sets `DOCKER_CONFIG=./.docker` and `DOCKER_HOST` to the Colima socket, so recipes don't depend on (or change) `~/.docker`. To use the plain `docker` CLI outside `just`:
 

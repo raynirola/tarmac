@@ -30,6 +30,7 @@ type Invitation struct {
 	ExpiresAt time.Time `json:"expires_at"`
 	Token     string    `json:"token,omitempty"` // only when it's created
 	URL       string    `json:"url,omitempty"`
+	Emailed   bool      `json:"emailed,omitempty"` // a copy of the link went to Email
 }
 
 // createWorkspace makes a workspace owned by u, with a slug derived from its name.
@@ -139,13 +140,14 @@ func (s *server) invitations(ctx context.Context, wsID string) ([]Invitation, er
 	})
 }
 
-// invite creates an invitation link; there's no email sending, so it's shown to the inviter.
+// invite creates an invitation link and emails it to the invitee. The link is also
+// returned to the inviter, to pass on another way if the email doesn't arrive.
 func (s *server) invite(ctx context.Context, email, roleName string) (Invitation, error) {
 	p, _ := principalFrom(ctx)
 	email = strings.ToLower(strings.TrimSpace(email))
 	r, ok := roleNames[roleName]
 	switch {
-	case !strings.Contains(email, "@"):
+	case !validEmail(email):
 		return Invitation{}, badRequestf("%q isn't an email address", email)
 	case !ok:
 		return Invitation{}, badRequestf("roles: viewer, developer, admin, owner")
@@ -160,6 +162,15 @@ func (s *server) invite(ctx context.Context, email, roleName string) (Invitation
 		`INSERT INTO invitations (id, workspace_id, email, role, token_hash, invited_by, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
 		inv.ID, p.Workspace.ID, email, roleName, hash, p.User.ID, inv.ExpiresAt)
 	inv.CreatedAt = time.Now().UTC()
+	if err == nil && s.mail.enabled() {
+		inviter := p.User.Name
+		if inviter == "" {
+			inviter = p.User.Email
+		}
+		subject, body := inviteEmail(inviter, p.Workspace.Name, roleName, inv.URL)
+		s.mail.sendAsync(email, subject, body)
+		inv.Emailed = true
+	}
 	return inv, err
 }
 

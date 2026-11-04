@@ -62,6 +62,11 @@ services:
     ports: ["8333:8333", "9333:9333"]
     volumes: [s3:/data]
 
+  # Catches all outgoing email (invitations, password resets); read it at http://localhost:8025.
+  mailpit:
+    image: axllent/mailpit:v1.27
+    ports: ["1025:1025", "8025:8025"]
+
 volumes:
   postgres:
   nats:

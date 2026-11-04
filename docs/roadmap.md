@@ -81,12 +81,26 @@ Deferred: **point-in-time restore** for Postgres. It needs continuous WAL archiv
 - **Audit log**: every change, and every denied one, with actor, channel (cli, dashboard, api, system), action, target, result and IP. Details carry names, never secrets.
 - **Usage metering** per service: CPU core-hours, memory GB-hours, egress, requests and backup storage, from the ClickHouse metrics.
 
-## Phase 4b: Integrations and billing (next)
+## Phase 4b: Email and notifications ✓
 
-- **GitHub**: a GitHub App for push-to-deploy, a preview environment per pull request (built on 3a's previews), and "Sign in with GitHub".
-- **Slack and webhooks**: deploy, approval and alert notifications (generalizing 2b's alert webhooks).
-- **Billing**: plans, prices and spend limits on top of 4a's usage, invoiced through Stripe.
-- Password reset and email invitations (needs an email provider).
+- **Email** over SMTP (`SMTP_ADDR`, `MAIL_FROM`, optional `SMTP_USERNAME`/`SMTP_PASSWORD`). In development it goes to Mailpit, which catches everything at http://localhost:8025.
+- **Emailed invitations**: inviting someone emails them the link. The inviter still sees it once, in case the email doesn't arrive.
+- **Password reset**: `neo password forgot` or the dashboard's "Forgot your password?" emails a link that works once, for an hour (at most 3 requests an hour per account). The response is the same whether or not the email has an account. Resetting ends the account's dashboard sessions; API tokens keep working.
+- **Notification channels** per workspace: Slack incoming webhooks (readable messages with a link) or generic webhooks (JSON signed with HMAC-SHA256 in `X-Neo-Signature`). Each can be limited to some events and one project. Events: `deploy.succeeded`, `deploy.failed`, `deploy.awaiting_approval`, `deploy.approved`, `deploy.rejected`, `alert.firing`, `alert.resolved`, `job.failed`, `backup.failed`. Deliveries are retried three times and recorded; the CLI and dashboard show recent ones and can send a test. Webhooks can't reach private or loopback addresses unless `WEBHOOK_ALLOW_PRIVATE=true` (development).
+
+## Phase 4c: GitHub (next)
+
+Needs a GitHub App registered for the platform (its ID, private key and webhook secret), and a public URL or tunnel for GitHub's webhooks.
+
+- **Push-to-deploy**: connect a repository and branch to a service; pushes build and deploy it, using the same build path as `neo deploy`.
+- **Pull request previews**: each PR gets a preview environment (built on 3a's previews), with its URL commented on the PR, deleted when the PR closes.
+- **Sign in with GitHub**, alongside email and password.
+
+## Phase 4d: Billing
+
+Needs Stripe (test-mode keys to start).
+
+- **Plans, prices and spend limits** on top of 4a's usage, invoiced through Stripe, with usage alerts through 4b's channels.
 
 ## Phase 5: Production runtime
 

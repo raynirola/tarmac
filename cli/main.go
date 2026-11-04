@@ -23,12 +23,17 @@ the project's default environment, and the folder's name.
 account and workspace
   neo signup / neo login [--email e]      sign in (password from a prompt, or stdin); NEO_TOKEN for CI
   neo logout / neo whoami
+  neo password forgot [--email e]         email a reset link
+  neo password reset <link>               choose a new password
   neo workspace [list | create <name> | use <slug>]
   neo members [invite <email> --role developer | role <email> <role> | remove <email>]
   neo join <invitation link>
   neo tokens [list | create <name> | revoke <id>]   API tokens, e.g. for CI
   neo audit [-n 30] [-p project]          who changed what
   neo usage [--days 30]                   CPU, memory, egress and storage per service
+  neo notify [list]                       where the workspace's events go
+  neo notify add <url> [--events a,b] [-p project] [--name n]   a Slack incoming webhook or a JSON webhook
+  neo notify test <name> / neo notify rm <name>
 
   neo deploy [dir] [--worker]             build and deploy a folder (creates what's missing)
   neo link [-p project] [-e env] [-s service]   remember them for this folder
@@ -132,6 +137,7 @@ func main() {
 		"preview": preview,
 		"signup":  signupCmd, "login": loginCmd, "logout": logoutCmd, "whoami": whoami, "workspace": workspaceCmd,
 		"workspaces": workspaceCmd, "members": membersCmd, "join": joinCmd, "tokens": tokensCmd, "audit": auditCmd, "usage": usageCmd,
+		"password": passwordCmd, "notify": notifyCmd, "notifications": notifyCmd,
 		"deployments": deployments, "logs": logs, "redeploy": redeploy, "rollback": rollback, "cancel": cancelCmd,
 		"health": health,
 	}

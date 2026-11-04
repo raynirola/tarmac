@@ -149,9 +149,15 @@ func hashSecret(s string) string {
 // dummyHash keeps login timing the same for unknown emails.
 var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("not a real password"), 12)
 
+// validEmail accepts a bare address (no display name), so it's safe in mail headers.
+func validEmail(email string) bool {
+	a, err := mail.ParseAddress(email)
+	return err == nil && a.Address == email
+}
+
 func checkCredentials(email, password string) (string, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
-	if a, err := mail.ParseAddress(email); err != nil || a.Address != email {
+	if !validEmail(email) {
 		return "", badRequestf("%q isn't an email address", email)
 	}
 	if len(password) < minPasswordLen {
@@ -254,7 +260,9 @@ func (s *server) workspacesFor(ctx context.Context, userID string) ([]Workspace,
 // Routes anyone may call.
 var publicRoutes = map[string]bool{
 	"GET /healthz": true, "POST /v1/auth/signup": true, "POST /v1/auth/login": true,
+	"POST /v1/auth/password/forgot": true, "POST /v1/auth/password/reset": true,
 	"GET /login": true, "POST /login": true, "GET /signup": true, "POST /signup": true, "GET /invite/{token}": true,
+	"GET /forgot": true, "POST /forgot": true, "GET /reset/{token}": true, "POST /reset/{token}": true,
 }
 
 // Routes for a signed-in user that don't act in a workspace.

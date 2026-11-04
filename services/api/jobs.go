@@ -208,6 +208,10 @@ func (s *server) executeRun(run Run, svc Service, d Deployment) {
 	if err := s.finishRun(bg, run.ID, status, exitCode, errMsg); err != nil {
 		slog.Error("recording run result", "run", run.ID, "err", err)
 	}
+	if status == runFailed {
+		s.emit(s.serviceEvent(svc, "job.failed", fmt.Sprintf("run %s (%s) failed: %s", run.ID, run.Trigger, errMsg), "/runs/"+run.ID,
+			map[string]any{"run": run.ID, "trigger": run.Trigger, "exit_code": exitCode, "error": errMsg}))
+	}
 }
 
 func orNone(s string) string {

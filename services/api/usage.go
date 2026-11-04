@@ -1,7 +1,7 @@
 package main
 
 // Usage metering: what each service in a workspace consumed, the input billing needs
-// (roadmap phase 4b). CPU and memory come from the 15-second container samples in
+// (roadmap phase 4d). CPU and memory come from the 15-second container samples in
 // ClickHouse, egress and requests from the edge's access logs, storage from backups.
 
 import (
