@@ -24,7 +24,7 @@ func TestSignedStoreLive(t *testing.T) {
 	admin := objectStore{endpoint: ep, creds: pair(os.Getenv("S3TEST_ADMIN"))}
 	ws := objectStore{endpoint: ep, creds: pair(os.Getenv("S3TEST_WS"))}
 	anon := objectStore{endpoint: ep}
-	for _, b := range []string{"neo-backups", "neo-ws-a", "neo-ws-b"} {
+	for _, b := range []string{"tarmac-backups", "tarmac-ws-a", "tarmac-ws-b"} {
 		if err := admin.ensureBucket(ctx, b); err != nil {
 			t.Fatalf("admin creating %s: %v", b, err)
 		}
@@ -46,18 +46,18 @@ func TestSignedStoreLive(t *testing.T) {
 		}
 		return nil
 	}
-	if err := try(admin, "neo-backups"); err != nil {
+	if err := try(admin, "tarmac-backups"); err != nil {
 		t.Errorf("admin on the platform's bucket: %v", err)
 	}
-	if err := try(ws, "neo-ws-a"); err != nil {
+	if err := try(ws, "tarmac-ws-a"); err != nil {
 		t.Errorf("workspace account on its own bucket: %v", err)
 	}
-	for _, b := range []string{"neo-ws-b", "neo-backups"} {
+	for _, b := range []string{"tarmac-ws-b", "tarmac-backups"} {
 		if err := try(ws, b); err == nil || !strings.Contains(err.Error(), "403") {
 			t.Errorf("workspace account on %s: got %v, want 403", b, err)
 		}
 	}
-	if err := try(anon, "neo-backups"); err == nil || !strings.Contains(err.Error(), "403") {
+	if err := try(anon, "tarmac-backups"); err == nil || !strings.Contains(err.Error(), "403") {
 		t.Errorf("anonymous: got %v, want 403", err)
 	}
 	_ = http.MethodGet

@@ -59,7 +59,7 @@ func githubCmd(args []string) error {
 			fmt.Printf("Connected: the %s app on %s (%s). Choose its repositories at %s\n", st.App, in.Account, strings.ToLower(in.AccountType), in.SettingsURL)
 		}
 		if len(st.Links) == 0 {
-			fmt.Println("\nNo services deploy from GitHub yet: neo github link owner/repo [-s service] [--previews]")
+			fmt.Println("\nNo services deploy from GitHub yet: tarmac github link owner/repo [-s service] [--previews]")
 			return nil
 		}
 		fmt.Println()
@@ -153,7 +153,7 @@ func githubCmd(args []string) error {
 		fmt.Println("Disconnected. The app is still installed on GitHub; uninstall it there too if you're done with it.")
 		return nil
 	}
-	return errors.New("usage: neo github [status | repos | link owner/repo [--branch b] [--dir d] [--previews] [--wait-for-ci] | deploy [ref] | unlink | disconnect <installation>]")
+	return errors.New("usage: tarmac github [status | repos | link owner/repo [--branch b] [--dir d] [--previews] [--wait-for-ci] | deploy [ref] | unlink | disconnect <installation>]")
 }
 
 func onOff(b bool) string {
@@ -164,7 +164,7 @@ func onOff(b bool) string {
 }
 
 // githubLogin signs in with GitHub's device flow: the platform holds the device code and
-// hands back a neocloud token once the code is entered at GitHub.
+// hands back a tarmac token once the code is entered at GitHub.
 func githubLogin() error {
 	var start struct {
 		Handle          string `json:"handle"`
@@ -181,7 +181,7 @@ func githubLogin() error {
 	deadline := time.Now().Add(time.Duration(start.ExpiresIn) * time.Second)
 	for time.Now().Before(deadline) {
 		time.Sleep(time.Duration(max(start.Interval, 5)) * time.Second)
-		req, _ := json.Marshal(map[string]string{"handle": start.Handle, "token_name": "neo CLI on " + host})
+		req, _ := json.Marshal(map[string]string{"handle": start.Handle, "token_name": "tarmac CLI on " + host})
 		resp, err := http.Post(apiURL+"/v1/auth/github/device/poll", "application/json", bytes.NewReader(req))
 		if err != nil {
 			return unreachable(err)
@@ -199,5 +199,5 @@ func githubLogin() error {
 		return saveLogin(auth)
 	}
 	fmt.Println()
-	return errors.New("the code expired; run neo login --github again")
+	return errors.New("the code expired; run tarmac login --github again")
 }

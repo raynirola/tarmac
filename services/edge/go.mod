@@ -1,4 +1,4 @@
-module neocloud/edge
+module tarmac/edge
 
 go 1.27.3
 

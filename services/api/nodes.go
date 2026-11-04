@@ -5,7 +5,7 @@ package main
 // (bridge networks); a Swarm cluster (several hosts) uses attachable overlay networks, so
 // services find each other by name across nodes. Each environment lives in one cluster.
 //
-// Remote nodes are described in var/nodes.json (NEO_NODES_FILE; see
+// Remote nodes are described in var/nodes.json (TARMAC_NODES_FILE; see
 // deploy/nodes.example.json) and reached over one supervised SSH connection (tunnel.go):
 // each node's Docker socket is forwarded to var/nodes/<node>.sock, a SOCKS proxy reaches
 // the nodes' published app ports, and a relay lets them reach object storage here.
@@ -92,7 +92,7 @@ func init() { fleet.nodes[localNode].up.Store(true) }
 
 // loadNodes reads the remote nodes' configuration, if there is one.
 func loadNodes(dataDir string) error {
-	path := env("NEO_NODES_FILE", filepath.Join(dataDir, "nodes.json"))
+	path := env("TARMAC_NODES_FILE", filepath.Join(dataDir, "nodes.json"))
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -280,7 +280,7 @@ func (f *nodeFleet) load(n *node) int {
 	defer f.mu.RUnlock()
 	count := 0
 	for name, id := range f.where {
-		if id == n.ID && strings.HasPrefix(name, "neo-svc_") && !strings.HasSuffix(name, "-data") {
+		if id == n.ID && strings.HasPrefix(name, "tarmac-svc_") && !strings.HasSuffix(name, "-data") {
 			count++
 		}
 	}
@@ -363,7 +363,7 @@ func ensureEnvNetwork(ctx context.Context, env Environment) error {
 	if _, err := dockerOutput(mctx, "network", "inspect", name); err == nil {
 		return nil
 	}
-	_, err := dockerOutput(mctx, "network", "create", "-d", "overlay", "--attachable", "--label", "neo.network=environment", name)
+	_, err := dockerOutput(mctx, "network", "create", "-d", "overlay", "--attachable", "--label", "tarmac.network=environment", name)
 	if err != nil && strings.Contains(err.Error(), "already exists") {
 		return nil
 	}

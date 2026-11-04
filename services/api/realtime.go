@@ -13,7 +13,7 @@ package main
 // environment:<id>, run:<id>, run-logs:<id>. Each is authorized when subscribed, with the
 // same workspace visibility as reads.
 //
-// State changes come from Postgres (a trigger notifies neo_changes on every status or
+// State changes come from Postgres (a trigger notifies tarmac_changes on every status or
 // error change, whatever code made it); log lines come from NATS, published by whichever
 // process writes them, each with its byte offset, so a late subscriber reads the log file
 // up to where the live lines take over, without gaps or duplicates.
@@ -78,9 +78,9 @@ func (l *liveLog) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func deployLogSubject(id string) string  { return "neo.logs.deploy." + id }
-func runLogSubject(id string) string     { return "neo.logs.run." + id }
-func serviceLogSubject(id string) string { return "neo.logs.svc." + id }
+func deployLogSubject(id string) string  { return "tarmac.logs.deploy." + id }
+func runLogSubject(id string) string     { return "tarmac.logs.run." + id }
+func serviceLogSubject(id string) string { return "tarmac.logs.svc." + id }
 
 // --- the hub: who's subscribed to what
 
@@ -148,7 +148,7 @@ func (h *streamHub) publish(topic string, m streamMsg) {
 
 // --- state changes from Postgres
 
-// listenChanges streams the neo_changes notifications into the hub, reconnecting if the
+// listenChanges streams the tarmac_changes notifications into the hub, reconnecting if the
 // connection drops.
 func (s *server) listenChanges() {
 	for {
@@ -159,7 +159,7 @@ func (s *server) listenChanges() {
 				return err
 			}
 			defer conn.Release()
-			if _, err := conn.Exec(ctx, "LISTEN neo_changes"); err != nil {
+			if _, err := conn.Exec(ctx, "LISTEN tarmac_changes"); err != nil {
 				return err
 			}
 			for {

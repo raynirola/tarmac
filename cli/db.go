@@ -13,7 +13,7 @@ import (
 
 func dbCmd(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: neo db <types|create|info|link|unlink> (see neo help)")
+		return errors.New("usage: tarmac db <types|create|info|link|unlink> (see tarmac help)")
 	}
 	sub, args := args[0], args[1:]
 	flags := flag.NewFlagSet("db "+sub, flag.ExitOnError)
@@ -64,7 +64,7 @@ func dbCmd(args []string) error {
 
 	case "create":
 		if len(pos) < 1 || len(pos) > 2 {
-			return errors.New("usage: neo db create <engine> [name] [--link service] [--prefix P] [--version v] (see neo db types)")
+			return errors.New("usage: tarmac db create <engine> [name] [--link service] [--prefix P] [--version v] (see tarmac db types)")
 		}
 		req := map[string]string{"engine": pos[0], "version": *version, "link": *linkTo, "prefix": *prefix}
 		if len(pos) == 2 {
@@ -89,7 +89,7 @@ func dbCmd(args []string) error {
 		}
 		fmt.Printf("✓ %s is ready; services in %s reach it at %s\n", svc.Name, t.Environment, svc.PrivateHost)
 		if *linkTo == "" {
-			fmt.Printf("Link it to a service with: neo db link %s --to <service>\n", svc.Name)
+			fmt.Printf("Link it to a service with: tarmac db link %s --to <service>\n", svc.Name)
 			return nil
 		}
 		fmt.Printf("Linked to %s.\n", *linkTo)
@@ -97,13 +97,13 @@ func dbCmd(args []string) error {
 
 	case "connect":
 		if len(pos) != 1 {
-			return errors.New("usage: neo db connect <name> [--tunnel] [--port N]")
+			return errors.New("usage: tarmac db connect <name> [--tunnel] [--port N]")
 		}
 		return dbConnect(target{t.Project, t.Environment, pos[0]}, *tunnelOnly, *localPort)
 
 	case "info":
 		if len(pos) != 1 {
-			return errors.New("usage: neo db info <name>")
+			return errors.New("usage: tarmac db info <name>")
 		}
 		var svc service
 		if err := getJSON(target{t.Project, t.Environment, pos[0]}.servicePath(), &svc); err != nil {
@@ -125,7 +125,7 @@ func dbCmd(args []string) error {
 			fmt.Fprintf(tw, "Read replicas:\t%d, at %s-replica\n", svc.ReadReplicas, svc.Name)
 		}
 		if svc.Engine == "postgres" {
-			fmt.Fprintf(tw, "Point-in-time restore:\t%s\n", map[bool]string{true: "on (neo db pitr " + svc.Name + ")", false: "off"}[svc.PITR])
+			fmt.Fprintf(tw, "Point-in-time restore:\t%s\n", map[bool]string{true: "on (tarmac db pitr " + svc.Name + ")", false: "off"}[svc.PITR])
 		}
 		for _, d := range svc.SettingDefs {
 			fmt.Fprintf(tw, "%s:\t%s\n", d.Key, orQuote(svc.Settings[d.Key]))
@@ -134,7 +134,7 @@ func dbCmd(args []string) error {
 
 	case "link", "unlink":
 		if len(pos) != 1 {
-			return fmt.Errorf("usage: neo db %s <name> [--%s service]", sub, map[string]string{"link": "to", "unlink": "from"}[sub])
+			return fmt.Errorf("usage: tarmac db %s <name> [--%s service]", sub, map[string]string{"link": "to", "unlink": "from"}[sub])
 		}
 		user := t
 		if *to != "" {
@@ -161,7 +161,7 @@ func dbCmd(args []string) error {
 
 	case "backup":
 		if len(pos) != 1 {
-			return errors.New("usage: neo db backup <name>")
+			return errors.New("usage: tarmac db backup <name>")
 		}
 		db := target{t.Project, t.Environment, pos[0]}
 		var b backup
@@ -180,19 +180,19 @@ func dbCmd(args []string) error {
 		if b.Status != "completed" {
 			return fmt.Errorf("backup failed: %s", b.Error)
 		}
-		fmt.Printf("✓ %s: %d bytes. Restore with: neo db restore %s\n", b.ID, b.SizeBytes, b.ID)
+		fmt.Printf("✓ %s: %d bytes. Restore with: tarmac db restore %s\n", b.ID, b.SizeBytes, b.ID)
 		return nil
 
 	case "backups":
 		if len(pos) != 1 {
-			return errors.New("usage: neo db backups <name>")
+			return errors.New("usage: tarmac db backups <name>")
 		}
 		var bs []backup
 		if err := getJSON(target{t.Project, t.Environment, pos[0]}.servicePath()+"/backups", &bs); err != nil {
 			return err
 		}
 		if len(bs) == 0 {
-			fmt.Printf("%s has no backups. Make one: neo db backup %s\n", pos[0], pos[0])
+			fmt.Printf("%s has no backups. Make one: tarmac db backup %s\n", pos[0], pos[0])
 			return nil
 		}
 		tw := table()
@@ -205,12 +205,12 @@ func dbCmd(args []string) error {
 	case "restore":
 		if *toTime != "" {
 			if len(pos) != 1 {
-				return errors.New(`usage: neo db restore <database> --to-time "2026-11-04 08:39:09" [--into new-name] [--to-env env]`)
+				return errors.New(`usage: tarmac db restore <database> --to-time "2026-11-04 08:39:09" [--into new-name] [--to-env env]`)
 			}
 			return restorePointInTime(target{t.Project, t.Environment, pos[0]}, *toTime, *into, *toEnv)
 		}
 		if len(pos) != 1 {
-			return errors.New("usage: neo db restore <backup> [-e env --into database] [--yes], or neo db restore <database> --to-time <time>")
+			return errors.New("usage: tarmac db restore <backup> [-e env --into database] [--yes], or tarmac db restore <database> --to-time <time>")
 		}
 		req := map[string]string{"service": *into}
 		where := "the database it came from"
@@ -230,7 +230,7 @@ func dbCmd(args []string) error {
 
 	case "settings", "set":
 		if len(pos) < 1 || (sub == "set" && len(pos) < 2) {
-			return errors.New("usage: neo db settings <name> | neo db set <name> key=value ...")
+			return errors.New("usage: tarmac db settings <name> | tarmac db set <name> key=value ...")
 		}
 		db := target{t.Project, t.Environment, pos[0]}
 		var svc service
@@ -267,7 +267,7 @@ func dbCmd(args []string) error {
 
 	case "replicas":
 		if len(pos) != 2 {
-			return errors.New("usage: neo db replicas <name> <count>   (0 removes them)")
+			return errors.New("usage: tarmac db replicas <name> <count>   (0 removes them)")
 		}
 		n, err := strconv.Atoi(pos[1])
 		if err != nil {
@@ -287,7 +287,7 @@ func dbCmd(args []string) error {
 
 	case "restart":
 		if len(pos) != 1 {
-			return errors.New("usage: neo db restart <name>")
+			return errors.New("usage: tarmac db restart <name>")
 		}
 		return restartService(target{t.Project, t.Environment, pos[0]})
 
@@ -302,20 +302,20 @@ func dbCmd(args []string) error {
 				return err
 			}
 			if pos[1] == "on" {
-				fmt.Printf("Turning on point-in-time restore for %s: it restarts (a few seconds) to archive its log continuously,\nthen takes its first base backup. Check with: neo db pitr %s\n", pos[0], pos[0])
+				fmt.Printf("Turning on point-in-time restore for %s: it restarts (a few seconds) to archive its log continuously,\nthen takes its first base backup. Check with: tarmac db pitr %s\n", pos[0], pos[0])
 			} else {
 				fmt.Printf("Point-in-time restore is off for %s, and its archive is being deleted.\n", pos[0])
 			}
 			return nil
 		}
 		if len(pos) != 1 {
-			return errors.New("usage: neo db pitr <name> [on | off]")
+			return errors.New("usage: tarmac db pitr <name> [on | off]")
 		}
 		return pitrStatus(target{t.Project, t.Environment, pos[0]})
 
 	case "backup-schedule":
 		if len(pos) != 2 {
-			return errors.New(`usage: neo db backup-schedule <name> "<cron, UTC>" [--keep 7]   ("" turns it off)`)
+			return errors.New(`usage: tarmac db backup-schedule <name> "<cron, UTC>" [--keep 7]   ("" turns it off)`)
 		}
 		set := map[string]any{"backup_schedule": pos[1]}
 		if *keep > 0 {
@@ -332,7 +332,7 @@ func dbCmd(args []string) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("unknown command: neo db %s (see neo help)", sub)
+	return fmt.Errorf("unknown command: tarmac db %s (see tarmac help)", sub)
 }
 
 func orQuote(s string) string {
@@ -388,7 +388,7 @@ func pitrStatus(t target) error {
 		return err
 	}
 	if !st.Enabled {
-		fmt.Printf("Point-in-time restore is off for %s. Turn it on: neo db pitr %s on\n", t.Service, t.Service)
+		fmt.Printf("Point-in-time restore is off for %s. Turn it on: tarmac db pitr %s on\n", t.Service, t.Service)
 		return nil
 	}
 	tw := table()
@@ -409,7 +409,7 @@ func pitrStatus(t target) error {
 	if err := tw.Flush(); err != nil {
 		return err
 	}
-	fmt.Printf("\nRestore into a new database: neo db restore %s --to-time \"%s\"\n", t.Service, time.Now().UTC().Add(-10*time.Minute).Format("2006-01-02 15:04:05"))
+	fmt.Printf("\nRestore into a new database: tarmac db restore %s --to-time \"%s\"\n", t.Service, time.Now().UTC().Add(-10*time.Minute).Format("2006-01-02 15:04:05"))
 	return nil
 }
 
@@ -438,7 +438,7 @@ func restorePointInTime(t target, when, name, toEnv string) error {
 			return fmt.Errorf("restoring failed: %s", errMsg)
 		}
 		fmt.Printf("\n✓ %s is ready, with %s's data as of %s. %s keeps running unchanged.\n", svc.Name, t.Service, when, t.Service)
-		fmt.Printf("  Point a service at it: neo db unlink %s --from <service> && neo db link %s --to <service>\n", t.Service, svc.Name)
+		fmt.Printf("  Point a service at it: tarmac db unlink %s --from <service> && tarmac db link %s --to <service>\n", t.Service, svc.Name)
 		return nil
 	}
 	for { // the stream isn't available: poll
@@ -449,7 +449,7 @@ func restorePointInTime(t target, when, name, toEnv string) error {
 		switch svc.Status {
 		case "ready":
 			fmt.Printf("\n✓ %s is ready, with %s's data as of %s. %s keeps running unchanged.\n", svc.Name, t.Service, when, t.Service)
-			fmt.Printf("  Point a service at it: neo db unlink %s --from <service> && neo db link %s --to <service>\n", t.Service, svc.Name)
+			fmt.Printf("  Point a service at it: tarmac db unlink %s --from <service> && tarmac db link %s --to <service>\n", t.Service, svc.Name)
 			return nil
 		case "failed":
 			fmt.Println()

@@ -54,7 +54,7 @@ func varsCmd(args []string) error {
 
 	case "set":
 		if len(pos) == 0 {
-			return errors.New("usage: neo vars set [--shared | --env-wide] KEY=value ...")
+			return errors.New("usage: tarmac vars set [--shared | --env-wide] KEY=value ...")
 		}
 		set := map[string]string{}
 		for _, kv := range pos {
@@ -68,7 +68,7 @@ func varsCmd(args []string) error {
 
 	default:
 		if len(pos) == 0 {
-			return errors.New("usage: neo vars unset [--shared | --env-wide] KEY ...")
+			return errors.New("usage: tarmac vars unset [--shared | --env-wide] KEY ...")
 		}
 		return updateVars(path, map[string]any{"unset": pos}, "Removed", scope)
 	}

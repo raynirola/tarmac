@@ -87,10 +87,10 @@ func defaultEnv(projectName string) string {
 	return "production"
 }
 
-// Links map folders to targets, in ~/.config/neo/links.json, so repos stay clean.
+// Links map folders to targets, in ~/.config/tarmac/links.json, so repos stay clean.
 func linksFile() string {
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".config", "neo", "links.json")
+	return filepath.Join(home, ".config", "tarmac", "links.json")
 }
 
 func loadLinks() map[string]target {
@@ -164,7 +164,7 @@ func unlinkCmd([]string) error {
 	}
 	links := loadLinks()
 	if _, ok := links[wd]; !ok {
-		return errors.New("this folder isn't linked (links apply to the exact folder you ran `neo link` in)")
+		return errors.New("this folder isn't linked (links apply to the exact folder you ran `tarmac link` in)")
 	}
 	delete(links, wd)
 	if err := saveLinks(links); err != nil {

@@ -85,7 +85,7 @@ func testApp(t *testing.T, api string) *githubApp {
 	}
 	path := filepath.Join(t.TempDir(), "key.pem")
 	os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}), 0o600)
-	for k, v := range map[string]string{"GITHUB_APP_ID": "1", "GITHUB_APP_SLUG": "neo-test", "GITHUB_CLIENT_ID": "c", "GITHUB_CLIENT_SECRET": "s",
+	for k, v := range map[string]string{"GITHUB_APP_ID": "1", "GITHUB_APP_SLUG": "tarmac-test", "GITHUB_CLIENT_ID": "c", "GITHUB_CLIENT_SECRET": "s",
 		"GITHUB_WEBHOOK_SECRET": "w", "GITHUB_APP_PRIVATE_KEY_PATH": path, "GITHUB_API_URL": api} {
 		t.Setenv(k, v)
 	}

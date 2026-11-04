@@ -1,7 +1,7 @@
 package main
 
 // Database backups. Engines that implement engines.Backuper can be backed up on demand
-// or on a schedule (UTC cron), to the neo-backups bucket in the platform's object
+// or on a schedule (UTC cron), to the tarmac-backups bucket in the platform's object
 // storage, and restored into the same database or another of the same engine, e.g. a
 // production backup into a preview environment. Scheduled backups beyond the service's
 // retention are deleted, oldest first.
@@ -21,7 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"neocloud/api/engines"
+	"tarmac/api/engines"
 )
 
 const (

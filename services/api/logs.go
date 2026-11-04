@@ -4,7 +4,7 @@ package main
 // collected into ClickHouse and kept 7 days, so it can be searched across deployments,
 // replicas and services, including containers that are long gone.
 //
-// A collector follows each running container labelled neo.service with docker logs,
+// A collector follows each running container labelled tarmac.service with docker logs,
 // resuming where it left off (by timestamp) after an API restart or a container restart.
 // Like the other telemetry, it's best effort: if ClickHouse is down, lines are dropped.
 
@@ -69,8 +69,8 @@ func (c *logCollector) scan() {
 }
 
 func (c *logCollector) scanNode(ctx context.Context) {
-	out, err := dockerOutput(ctx, "ps", "--filter", "label=neo.service",
-		"--format", `{{.Names}}	{{.Label "neo.service"}}	{{.Label "neo.deployment"}}	{{.Label "neo.run"}}`)
+	out, err := dockerOutput(ctx, "ps", "--filter", "label=tarmac.service",
+		"--format", `{{.Names}}	{{.Label "tarmac.service"}}	{{.Label "tarmac.deployment"}}	{{.Label "tarmac.run"}}`)
 	if err != nil || out == "" {
 		return
 	}

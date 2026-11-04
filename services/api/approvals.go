@@ -35,7 +35,7 @@ func (s *server) awaitApproval(ctx context.Context, d Deployment, svc Service, p
 	}
 	s.notifyDeployment(ctx, d, "deploy.awaiting_approval",
 		fmt.Sprintf("deployment %s (%s, by %s) is waiting for approval", d.ID, d.Trigger, actor(ctx)), map[string]any{"requested_by": actor(ctx)})
-	return s.appendLog(d.ID, fmt.Sprintf("==> %s is protected: waiting for approval (neo approve %s, or the dashboard)\n", svc.env.Name, d.ID))
+	return s.appendLog(d.ID, fmt.Sprintf("==> %s is protected: waiting for approval (tarmac approve %s, or the dashboard)\n", svc.env.Name, d.ID))
 }
 
 func (s *server) appendLog(id, line string) error {
@@ -152,7 +152,7 @@ func (s *server) handleListApprovals(w http.ResponseWriter, r *http.Request) {
 // refuseIfProtected stops destructive changes in protected environments.
 func refuseIfProtected(e Environment, what string) error {
 	if e.Protected {
-		return conflictf("%s is protected; unprotect it first to %s (neo env unprotect %s)", e.Name, what, e.Name)
+		return conflictf("%s is protected; unprotect it first to %s (tarmac env unprotect %s)", e.Name, what, e.Name)
 	}
 	return nil
 }

@@ -5,7 +5,7 @@ package main
 // database credentials, deployment config snapshots and saved plans, notification and
 // alert webhook URLs) in Postgres, and its backups and source archives in object storage.
 //
-// - Master keys come from NEO_MASTER_KEYS ("id:base64key,..." with the current one
+// - Master keys come from TARMAC_MASTER_KEYS ("id:base64key,..." with the current one
 //   first), else var/keys/master.key (created on first start, one "id base64key" per
 //   line). In production they'd come from a KMS or secret manager. Lose them and every
 //   secret is lost, so back the key file up.
@@ -17,7 +17,7 @@ package main
 //
 // Values are AES-256-GCM with a random nonce, bound (as additional data) to their
 // workspace and kind, so a value can't be moved to another workspace or field. Stored
-// form: "neo1:" + base64(nonce || ciphertext). Values without the prefix are legacy
+// form: "tm1:" + base64(nonce || ciphertext). Values without the prefix are legacy
 // plaintext, which reads still accept and the start-up migration encrypts.
 
 import (
@@ -45,7 +45,7 @@ import (
 	"golang.org/x/crypto/hkdf"
 )
 
-const sealedPrefix = "neo1:"
+const sealedPrefix = "tm1:"
 
 // What a sealed value is, part of its additional data.
 const (
@@ -70,7 +70,7 @@ type keyring struct {
 // loadKeyring reads the master keys, creating a key file if there are none.
 func loadKeyring(db *pgxpool.Pool, dataDir string) (*keyring, error) {
 	k := &keyring{db: db, masters: map[string][]byte{}, deks: map[string][]byte{}}
-	spec := os.Getenv("NEO_MASTER_KEYS")
+	spec := os.Getenv("TARMAC_MASTER_KEYS")
 	if spec == "" {
 		path := filepath.Join(dataDir, "keys", "master.key")
 		b, err := os.ReadFile(path)
@@ -198,7 +198,7 @@ func (k *keyring) wrap(ctx context.Context, wsID string, key []byte) ([]byte, er
 func (k *keyring) unwrap(ctx context.Context, wsID, masterID string, wrapped []byte) ([]byte, error) {
 	if masterID == kmsMasterID {
 		if k.kms == nil {
-			return nil, fmt.Errorf("encryption: workspace %s's key is in the KMS; set NEO_KMS_ADDR", wsID)
+			return nil, fmt.Errorf("encryption: workspace %s's key is in the KMS; set TARMAC_KMS_ADDR", wsID)
 		}
 		key, err := k.kms.unwrap(ctx, wrapped, workspaceKeyContext(wsID))
 		if err != nil {
@@ -381,13 +381,13 @@ func (k *keyring) rewrap(ctx context.Context) error {
 // nonce is its index and whether it's the last, so chunks can't be reordered, dropped
 // or truncated without failing.
 const (
-	streamMagic = "NEOENC1\n"
+	streamMagic = "TMENC1\n"
 	chunkSize   = 64 << 10
 )
 
 func streamKey(dek, salt []byte, name string) ([]byte, error) {
 	key := make([]byte, 32)
-	_, err := io.ReadFull(hkdf.New(sha256.New, dek, salt, []byte("neo object "+name)), key)
+	_, err := io.ReadFull(hkdf.New(sha256.New, dek, salt, []byte("tarmac object "+name)), key)
 	return key, err
 }
 
@@ -542,7 +542,7 @@ func (s *server) getOpened(ctx context.Context, wsID, bucket, key string) (io.Re
 func (s *server) encryptLegacy(ctx context.Context) error {
 	n := 0
 	// Variables, identified by their scope and key.
-	rows, err := s.db.Query(ctx, `SELECT project_id, environment_id, service_id, key, value FROM variables WHERE value NOT LIKE 'neo1:%'`)
+	rows, err := s.db.Query(ctx, `SELECT project_id, environment_id, service_id, key, value FROM variables WHERE value NOT LIKE 'tm1:%'`)
 	if err != nil {
 		return err
 	}
@@ -583,13 +583,13 @@ func (s *server) encryptLegacy(ctx context.Context) error {
 	for _, j := range []struct{ table, column, kind, owner string }{
 		{"services", "credentials", kindCredentials, `SELECT x.id, p.workspace_id, x.credentials FROM services x
 			JOIN environments e ON e.id = x.environment_id JOIN projects p ON p.id = e.project_id
-			WHERE x.credentials::text NOT LIKE '"neo1:%' AND x.credentials <> '{}'::jsonb`},
+			WHERE x.credentials::text NOT LIKE '"tm1:%' AND x.credentials <> '{}'::jsonb`},
 		{"deployments", "config", kindConfig, `SELECT x.id, p.workspace_id, x.config FROM deployments x JOIN services s ON s.id = x.service_id
 			JOIN environments e ON e.id = s.environment_id JOIN projects p ON p.id = e.project_id
-			WHERE x.config IS NOT NULL AND x.config::text NOT LIKE '"neo1:%'`},
+			WHERE x.config IS NOT NULL AND x.config::text NOT LIKE '"tm1:%'`},
 		{"deployments", "plan", kindPlan, `SELECT x.id, p.workspace_id, x.plan FROM deployments x JOIN services s ON s.id = x.service_id
 			JOIN environments e ON e.id = s.environment_id JOIN projects p ON p.id = e.project_id
-			WHERE x.plan IS NOT NULL AND x.plan::text NOT LIKE '"neo1:%'`},
+			WHERE x.plan IS NOT NULL AND x.plan::text NOT LIKE '"tm1:%'`},
 	} {
 		rows, err := s.db.Query(ctx, j.owner)
 		if err != nil {
@@ -621,13 +621,13 @@ func (s *server) encryptLegacy(ctx context.Context) error {
 
 	// Webhook URLs and signing secrets.
 	for _, t := range []struct{ query, update, kind string }{
-		{`SELECT c.id, c.workspace_id, c.url FROM notification_channels c WHERE c.url NOT LIKE 'neo1:%'`,
+		{`SELECT c.id, c.workspace_id, c.url FROM notification_channels c WHERE c.url NOT LIKE 'tm1:%'`,
 			`UPDATE notification_channels SET url = $2 WHERE id = $1`, kindChannel},
-		{`SELECT c.id, c.workspace_id, c.secret FROM notification_channels c WHERE c.secret <> '' AND c.secret NOT LIKE 'neo1:%'`,
+		{`SELECT c.id, c.workspace_id, c.secret FROM notification_channels c WHERE c.secret <> '' AND c.secret NOT LIKE 'tm1:%'`,
 			`UPDATE notification_channels SET secret = $2 WHERE id = $1`, kindChannel},
 		{`SELECT a.id, p.workspace_id, a.webhook_url FROM alert_rules a JOIN services s ON s.id = a.service_id
 			JOIN environments e ON e.id = s.environment_id JOIN projects p ON p.id = e.project_id
-			WHERE a.webhook_url <> '' AND a.webhook_url NOT LIKE 'neo1:%'`,
+			WHERE a.webhook_url <> '' AND a.webhook_url NOT LIKE 'tm1:%'`,
 			`UPDATE alert_rules SET webhook_url = $2 WHERE id = $1`, kindAlert},
 	} {
 		rows, err := s.db.Query(ctx, t.query)
@@ -663,9 +663,9 @@ func (s *server) encryptLegacy(ctx context.Context) error {
 // encryption, encrypted. It runs in the background at start-up; reads work either way.
 func (s *server) encryptLegacyObjects() {
 	ctx := context.Background()
-	rows, err := s.db.Query(ctx, `SELECT DISTINCT 'neo-backups', b.object_key, p.workspace_id FROM backups b JOIN services x ON x.id = b.service_id
+	rows, err := s.db.Query(ctx, `SELECT DISTINCT 'tarmac-backups', b.object_key, p.workspace_id FROM backups b JOIN services x ON x.id = b.service_id
 			JOIN environments e ON e.id = x.environment_id JOIN projects p ON p.id = e.project_id WHERE b.object_key <> ''
-		UNION SELECT DISTINCT 'neo-sources', d.source_key, p.workspace_id FROM deployments d JOIN services x ON x.id = d.service_id
+		UNION SELECT DISTINCT 'tarmac-sources', d.source_key, p.workspace_id FROM deployments d JOIN services x ON x.id = d.service_id
 			JOIN environments e ON e.id = x.environment_id JOIN projects p ON p.id = e.project_id WHERE d.source_key <> ''`)
 	if err != nil {
 		slog.Warn("listing objects to encrypt", "err", err)

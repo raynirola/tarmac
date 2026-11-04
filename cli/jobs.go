@@ -102,14 +102,14 @@ func volumeCmd(args []string) error {
 			return nil
 		}
 		for _, v := range vols {
-			fmt.Printf("%s\t(docker volume neo-%s)\n", v.Path, v.ID)
+			fmt.Printf("%s\t(docker volume tarmac-%s)\n", v.Path, v.ID)
 		}
 		return nil
 	case pos[0] == "add" && len(pos) == 2:
 		if err := sendJSON(http.MethodPost, path, map[string]string{"path": pos[1]}, nil); err != nil {
 			return err
 		}
-		fmt.Printf("Added volume %s to %s; it's mounted from the next deploy (`neo redeploy`).\n", pos[1], t)
+		fmt.Printf("Added volume %s to %s; it's mounted from the next deploy (`tarmac redeploy`).\n", pos[1], t)
 		fmt.Println("Services with volumes stop the old deployment before starting a new one, so deploys have a short outage.")
 		return nil
 	case pos[0] == "rm" && len(pos) == 2:
@@ -123,5 +123,5 @@ func volumeCmd(args []string) error {
 		}
 		return nil
 	}
-	return errors.New("usage: neo volume [list | add <path> | rm <path>]")
+	return errors.New("usage: tarmac volume [list | add <path> | rm <path>]")
 }

@@ -51,8 +51,8 @@ func TestWebhookBody(t *testing.T) {
 }
 
 func TestResetToken(t *testing.T) {
-	for _, in := range []string{"neor_abc", "http://localhost:8080/reset/neor_abc", " neor_abc\n"} {
-		if got := resetToken(in); got != "neor_abc" {
+	for _, in := range []string{"tmr_abc", "http://localhost:8080/reset/tmr_abc", " tmr_abc\n"} {
+		if got := resetToken(in); got != "tmr_abc" {
 			t.Errorf("resetToken(%q) = %q", in, got)
 		}
 	}

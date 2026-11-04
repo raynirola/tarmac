@@ -3,7 +3,7 @@
 # auto-unseal through a cloud KMS and the platform would only get a scoped token.
 storage "raft" {
   path    = "/openbao/file"
-  node_id = "neo-kms"
+  node_id = "tarmac-kms"
 }
 
 listener "tcp" {

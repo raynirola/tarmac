@@ -224,7 +224,7 @@ func (s *server) writeAudit(r *http.Request, u User, wsID, via, action, target s
 // auditAs logs an event outside the router's wrapping, e.g. sign-ins.
 func (s *server) auditAs(r *http.Request, u User, wsID, action, target string, status int, details map[string]any) {
 	via := "api"
-	if strings.HasPrefix(r.UserAgent(), "neo-cli") {
+	if strings.HasPrefix(r.UserAgent(), "tarmac-cli") {
 		via = "cli"
 	} else if !strings.HasPrefix(r.URL.Path, "/v1/") {
 		via = "dashboard"

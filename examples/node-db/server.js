@@ -23,7 +23,7 @@ async function main() {
           lines.push(`Postgres ${v[0].server_version}: ${rows[0].n} visits stored`);
         }
         if (redis) lines.push(`Redis: counter is ${await redis.incr("hits")}`);
-        if (!lines.length) lines.push("No database attached. Try: neo db create postgres --attach node-db");
+        if (!lines.length) lines.push("No database attached. Try: tarmac db create postgres --attach node-db");
         res.writeHead(200, { "Content-Type": "text/html" });
         res.end(`<h1>node-db</h1><ul>${lines.map((l) => `<li>${l}</li>`).join("")}</ul>`);
       } catch (err) {

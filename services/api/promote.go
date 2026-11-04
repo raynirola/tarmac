@@ -60,7 +60,7 @@ func (s *server) promote(ctx context.Context, id, envName string) (*Deployment, 
 		return nil, err
 	}
 	if envName == from.env.Name {
-		return nil, badRequestf("%s is already in %s; use neo rebuild or neo redeploy", id, envName)
+		return nil, badRequestf("%s is already in %s; use tarmac rebuild or tarmac redeploy", id, envName)
 	}
 	to, err := s.getEnvironment(ctx, from.env.project, envName)
 	if errors.Is(err, errNotFound) {

@@ -1,20 +1,20 @@
-# Local backing services for the neocloud control plane.
+# Local backing services for the tarmac control plane.
 # Runs inside the Colima VM (see `just vm-up`); ports are forwarded to the Mac. They're
 # bound to the VM's loopback, so app and database containers can't reach them through
 # the Docker gateway; only object storage (authenticated) and the image mirrors are not.
-name: neocloud
+name: tarmac
 
 services:
   postgres:
     image: postgres:18
     environment:
-      POSTGRES_USER: neo
-      POSTGRES_PASSWORD: neo
-      POSTGRES_DB: neo
+      POSTGRES_USER: tarmac
+      POSTGRES_PASSWORD: tarmac
+      POSTGRES_DB: tarmac
     ports: ["127.0.0.1:5432:5432"]
     volumes: [postgres:/var/lib/postgresql]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U neo -d neo"]
+      test: ["CMD-SHELL", "pg_isready -U tarmac -d tarmac"]
       interval: 2s
       retries: 30
 
@@ -31,9 +31,9 @@ services:
   clickhouse:
     image: clickhouse/clickhouse-server:25.8
     environment:
-      CLICKHOUSE_USER: neo
-      CLICKHOUSE_PASSWORD: neo
-      CLICKHOUSE_DB: neo
+      CLICKHOUSE_USER: tarmac
+      CLICKHOUSE_PASSWORD: tarmac
+      CLICKHOUSE_DB: tarmac
     ports: ["127.0.0.1:8123:8123", "127.0.0.1:9000:9000"]
     volumes: [clickhouse:/var/lib/clickhouse]
     ulimits:
@@ -69,11 +69,11 @@ services:
   # The KMS: holds the master key that wraps each workspace's data key (crypto.go).
   kms:
     image: openbao/openbao:2.7.1
-    command: ["server", "-config=/etc/openbao/neo.hcl"]
+    command: ["server", "-config=/etc/openbao/tarmac.hcl"]
     ports: ["127.0.0.1:8200:8200"]
     volumes:
       - kms:/openbao/file
-      - ./deploy/openbao.hcl:/etc/openbao/neo.hcl:ro
+      - ./deploy/openbao.hcl:/etc/openbao/tarmac.hcl:ro
 
   # Pull-through caches of public registries for the per-workspace builders: base images
   # are content-addressed, so sharing them across workspaces is safe (builders.go).

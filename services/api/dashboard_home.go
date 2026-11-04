@@ -207,10 +207,10 @@ const homeHTML = `{{define "content"}}
   const set = (view) => {
     grid.classList.toggle("list", view === "list");
     for (const b of buttons) b.setAttribute("aria-pressed", b.dataset.view === view);
-    try { localStorage.setItem("neo:projects-view", view); } catch {}
+    try { localStorage.setItem("tarmac:projects-view", view); } catch {}
   };
   let saved = "grid";
-  try { saved = localStorage.getItem("neo:projects-view") || "grid"; } catch {}
+  try { saved = localStorage.getItem("tarmac:projects-view") || "grid"; } catch {}
   set(saved);
   for (const b of buttons) b.addEventListener("click", () => set(b.dataset.view));
 }</script>
@@ -224,7 +224,7 @@ const homeHTML = `{{define "content"}}
 {{else}}
 <div class="card empty">
   <p><strong>No projects yet.</strong> Create one with New project, then add an app and deploy it from a folder, a Git repository or GitHub.</p>
-  <p class="muted">Or, from any app folder: <code>neo deploy</code></p>
+  <p class="muted">Or, from any app folder: <code>tarmac deploy</code></p>
 </div>
 {{end}}
 {{if .CanEdit}}<dialog class="modal" id="new-project" aria-labelledby="new-project-title"><form class="form" method="post" action="/projects">

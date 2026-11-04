@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"neocloud/api/engines"
+	"tarmac/api/engines"
 )
 
 var (
@@ -62,14 +62,14 @@ func (s *server) resolveEnv(ctx context.Context, svc Service, depth int) ([]EnvV
 	add(own, "service")
 
 	platform := map[string]string{
-		"PORT":             strconv.Itoa(appPort),
-		"NEO_PROJECT":      svc.env.project.Name,
-		"NEO_ENVIRONMENT":  svc.env.Name,
-		"NEO_SERVICE":      svc.Name,
-		"NEO_PRIVATE_HOST": svc.Name,
+		"PORT":                strconv.Itoa(appPort),
+		"TARMAC_PROJECT":      svc.env.project.Name,
+		"TARMAC_ENVIRONMENT":  svc.env.Name,
+		"TARMAC_SERVICE":      svc.Name,
+		"TARMAC_PRIVATE_HOST": svc.Name,
 	}
 	if svc.Domain != "" {
-		platform["NEO_PUBLIC_URL"] = s.appURL(svc.Domain)
+		platform["TARMAC_PUBLIC_URL"] = s.appURL(svc.Domain)
 	}
 	add(platform, "platform")
 
@@ -308,7 +308,7 @@ func checkVariableKey(k string) error {
 	if !envKeyPattern.MatchString(k) {
 		return badRequestf("%q isn't a valid variable name (letters, digits and _, not starting with a digit)", k)
 	}
-	if k == "PORT" || strings.HasPrefix(k, "NEO_") {
+	if k == "PORT" || strings.HasPrefix(k, "TARMAC_") {
 		return badRequestf("%s is set by the platform", k)
 	}
 	return nil
@@ -325,7 +325,7 @@ func prefixAll(prefix string, ss []string) []string {
 // writeEnvFile writes env to a private temp file for `docker run --env-file`, so
 // values don't show up in process listings.
 func writeEnvFile(env map[string]string) (path string, cleanup func(), err error) {
-	f, err := os.CreateTemp("", "neo-env-*")
+	f, err := os.CreateTemp("", "tarmac-env-*")
 	if err != nil {
 		return "", nil, err
 	}

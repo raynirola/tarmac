@@ -30,7 +30,7 @@ func passwordCmd(args []string) error {
 		if err := sendJSON(http.MethodPost, "/v1/auth/password/forgot", map[string]string{"email": *email}, nil); err != nil {
 			return err
 		}
-		fmt.Printf("If %s has an account, a reset link is on its way (it works for an hour).\nThen: neo password reset <link>\n", *email)
+		fmt.Printf("If %s has an account, a reset link is on its way (it works for an hour).\nThen: tarmac password reset <link>\n", *email)
 		return nil
 	case len(pos) == 2 && pos[0] == "reset":
 		password, err := readPassword("New password: ")
@@ -49,10 +49,10 @@ func passwordCmd(args []string) error {
 		if err := sendJSON(http.MethodPost, "/v1/auth/password/reset", map[string]string{"token": pos[1], "password": password}, nil); err != nil {
 			return err
 		}
-		fmt.Println("Password changed. Dashboard sessions were signed out; sign in again with neo login or at the dashboard.")
+		fmt.Println("Password changed. Dashboard sessions were signed out; sign in again with tarmac login or at the dashboard.")
 		return nil
 	}
-	return errors.New("usage: neo password forgot [--email e] | neo password reset <link>")
+	return errors.New("usage: tarmac password forgot [--email e] | tarmac password reset <link>")
 }
 
 type channel struct {
@@ -95,7 +95,7 @@ func notifyCmd(args []string) error {
 			return err
 		}
 		if len(resp.Channels) == 0 {
-			fmt.Printf("No notification channels. Add one:\n  neo notify add <slack-or-webhook-url> [--events deploy.failed,alert.firing] [-p project]\nEvents: %s\n",
+			fmt.Printf("No notification channels. Add one:\n  tarmac notify add <slack-or-webhook-url> [--events deploy.failed,alert.firing] [-p project]\nEvents: %s\n",
 				strings.Join(resp.Events, ", "))
 			return nil
 		}
@@ -122,9 +122,9 @@ func notifyCmd(args []string) error {
 		}
 		fmt.Printf("Added %s channel %q for %s events from %s projects.\n", c.Kind, c.Name, orAll(strings.Join(c.Events, ", ")), orAll(c.Project))
 		if c.Secret != "" {
-			fmt.Printf("\nIts signing secret, shown once. Each request has X-Neo-Signature: sha256=<HMAC-SHA256 of the body with it>:\n\n  %s\n", c.Secret)
+			fmt.Printf("\nIts signing secret, shown once. Each request has X-Tarmac-Signature: sha256=<HMAC-SHA256 of the body with it>:\n\n  %s\n", c.Secret)
 		}
-		fmt.Printf("\nTry it: neo notify test %s\n", c.Name)
+		fmt.Printf("\nTry it: tarmac notify test %s\n", c.Name)
 		return nil
 	case pos[0] == "test" && len(pos) == 2:
 		var d delivery
@@ -143,7 +143,7 @@ func notifyCmd(args []string) error {
 		fmt.Println("Removed", pos[1])
 		return nil
 	}
-	return errors.New("usage: neo notify [list | add <url> [--name n] [--events a,b] [-p project] | test <name> | rm <name>]")
+	return errors.New("usage: tarmac notify [list | add <url> [--name n] [--events a,b] [-p project] | test <name> | rm <name>]")
 }
 
 func orAll(s string) string {

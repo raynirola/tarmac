@@ -1,4 +1,4 @@
-module neocloud/cli
+module tarmac/cli
 
 go 1.27.3
 

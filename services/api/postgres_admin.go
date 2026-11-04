@@ -2,7 +2,7 @@ package main
 
 // Looking into and managing a Postgres database: its stats (connections, sizes, tables,
 // vacuum health, unused indexes, slow queries), extensions, vacuuming, rotating its
-// password, and a TCP tunnel to it for `neo db connect`. Everything runs as SQL through
+// password, and a TCP tunnel to it for `tarmac db connect`. Everything runs as SQL through
 // psql inside the database's container, over its local socket.
 
 import (
@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"neocloud/api/engines"
+	"tarmac/api/engines"
 )
 
 func needPostgres(svc Service) error {
@@ -428,7 +428,7 @@ func (s *server) handleRotatePassword(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleConnection gives the database's URL for a host and port the caller forwards,
-// like neo db connect's tunnel: GET .../connection?host=127.0.0.1&port=5433.
+// like tarmac db connect's tunnel: GET .../connection?host=127.0.0.1&port=5433.
 func (s *server) handleConnection(w http.ResponseWriter, r *http.Request) {
 	if err := need(r.Context(), roleDeveloper); err != nil {
 		writeErr(w, err)
@@ -452,17 +452,17 @@ func (s *server) handleConnection(w http.ResponseWriter, r *http.Request) {
 		"user": svc.Credentials["user"], "database": svc.Credentials["database"]})
 }
 
-const tunnelUpgradeID = "neo-tunnel"
+const tunnelUpgradeID = "tarmac-tunnel"
 
 // handleTunnel turns the request into a raw TCP connection to the database's port,
-// wherever it runs: neo db connect listens locally and opens one per client connection.
+// wherever it runs: tarmac db connect listens locally and opens one per client connection.
 func (s *server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 	if err := need(r.Context(), roleDeveloper); err != nil {
 		writeErr(w, err)
 		return
 	}
 	if !strings.EqualFold(r.Header.Get("Upgrade"), tunnelUpgradeID) {
-		writeErr(w, badRequestf("this endpoint needs `Upgrade: %s`; use `neo db connect`", tunnelUpgradeID))
+		writeErr(w, badRequestf("this endpoint needs `Upgrade: %s`; use `tarmac db connect`", tunnelUpgradeID))
 		return
 	}
 	svc, err := s.pathService(r)

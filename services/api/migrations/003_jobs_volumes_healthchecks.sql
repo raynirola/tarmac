@@ -17,7 +17,7 @@ CREATE TABLE job_runs (
 );
 CREATE INDEX job_runs_service_started_idx ON job_runs (service_id, started_at DESC);
 
--- Persistent directories for apps, workers and jobs; each is a Docker volume named neo-<id>.
+-- Persistent directories for apps, workers and jobs; each is a Docker volume named tarmac-<id>.
 CREATE TABLE volumes (
 	id         text PRIMARY KEY,
 	service_id text NOT NULL REFERENCES services (id) ON DELETE CASCADE,

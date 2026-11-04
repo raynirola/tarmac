@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ARCH="$(uname -m)"
-DIR=/var/lib/neocloud/firecracker
+DIR=/var/lib/tarmac/firecracker
 RELEASES=https://github.com/firecracker-microvm/firecracker/releases
 CI_BUCKET=https://s3.amazonaws.com/spec.ccfc.min
 

@@ -111,7 +111,7 @@ func report(d deployment) error {
 		case d.URL != "" && d.ServiceType == "app":
 			fmt.Printf("\n✓ %s is live at %s\n", d.Service, d.URL)
 		case d.ServiceType == "cron":
-			fmt.Printf("\n✓ %s is deployed and runs on its schedule (`neo run -s %s` to run it now)\n", d.Service, d.Service)
+			fmt.Printf("\n✓ %s is deployed and runs on its schedule (`tarmac run -s %s` to run it now)\n", d.Service, d.Service)
 		default:
 			fmt.Printf("\n✓ %s is running\n", d.Service)
 		}
@@ -126,7 +126,7 @@ func report(d deployment) error {
 	case "rejected":
 		return fmt.Errorf("deployment %s was rejected", d.ID)
 	case "awaiting_approval":
-		fmt.Printf("\n⏸ %s/%s is protected; %s waits for approval: neo approve %s (or the dashboard)\n", d.Project, d.Environment, d.ID, d.ID)
+		fmt.Printf("\n⏸ %s/%s is protected; %s waits for approval: tarmac approve %s (or the dashboard)\n", d.Project, d.Environment, d.ID, d.ID)
 		return nil
 	}
 	return fmt.Errorf("deployment %s is %s", d.ID, d.Status)

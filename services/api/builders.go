@@ -33,7 +33,7 @@ var (
 )
 
 func builderName(wsID string) string {
-	return "neo-" + strings.ToLower(strings.ReplaceAll(wsID, "_", "-"))
+	return "tarmac-" + strings.ToLower(strings.ReplaceAll(wsID, "_", "-"))
 }
 
 // ensureBuilder returns the workspace's builder, creating it on first use.
@@ -100,7 +100,7 @@ func pruneBuilders(ctx context.Context) {
 	}
 	limit := env("BUILD_CACHE_MAX_PER_WORKSPACE", "5gb")
 	for _, name := range strings.Fields(out) {
-		if !strings.HasPrefix(name, "neo-ws-") {
+		if !strings.HasPrefix(name, "tarmac-ws-") {
 			continue
 		}
 		docker(ctx, io.Discard, "buildx", "prune", "--builder", name, "-f", "--filter", "until=168h")

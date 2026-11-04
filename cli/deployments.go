@@ -88,7 +88,7 @@ func redeploy(args []string) error {
 
 func rollback(args []string) error {
 	if len(args) != 1 {
-		return errors.New("usage: neo rollback <deployment> (see neo deployments)")
+		return errors.New("usage: tarmac rollback <deployment> (see tarmac deployments)")
 	}
 	var d deployment
 	if err := sendJSON(http.MethodPost, "/v1/deployments/"+url.PathEscape(args[0])+"/rollback", nil, &d); err != nil {
@@ -99,7 +99,7 @@ func rollback(args []string) error {
 
 func cancelCmd(args []string) error {
 	if len(args) != 1 {
-		return errors.New("usage: neo cancel <deployment>")
+		return errors.New("usage: tarmac cancel <deployment>")
 	}
 	if err := sendJSON(http.MethodPost, "/v1/deployments/"+url.PathEscape(args[0])+"/cancel", nil, nil); err != nil {
 		return err
@@ -110,7 +110,7 @@ func cancelCmd(args []string) error {
 
 func approve(args []string) error {
 	if len(args) != 1 {
-		return errors.New("usage: neo approve <deployment> (see neo approvals)")
+		return errors.New("usage: tarmac approve <deployment> (see tarmac approvals)")
 	}
 	var d deployment
 	if err := sendJSON(http.MethodPost, "/v1/deployments/"+url.PathEscape(args[0])+"/approve", nil, &d); err != nil {
@@ -122,7 +122,7 @@ func approve(args []string) error {
 
 func reject(args []string) error {
 	if len(args) != 1 {
-		return errors.New("usage: neo reject <deployment>")
+		return errors.New("usage: tarmac reject <deployment>")
 	}
 	if err := sendJSON(http.MethodPost, "/v1/deployments/"+url.PathEscape(args[0])+"/reject", nil, nil); err != nil {
 		return err
@@ -158,7 +158,7 @@ func promoteCmd(args []string) error {
 	to := flags.String("to", "", "environment to promote to")
 	pos := parseFlags(flags, args)
 	if len(pos) != 1 || *to == "" {
-		return errors.New("usage: neo promote <deployment> --to <environment>")
+		return errors.New("usage: tarmac promote <deployment> --to <environment>")
 	}
 	var d deployment
 	if err := sendJSON(http.MethodPost, "/v1/deployments/"+url.PathEscape(pos[0])+"/promote", map[string]string{"environment": *to}, &d); err != nil {
@@ -186,7 +186,7 @@ func preview(args []string) error {
 	ttl := flags.String("ttl", "48h", "how long it lives")
 	pos := parseFlags(flags, args)
 	if len(pos) != 1 {
-		return errors.New("usage: neo preview <name> [--from env] [--ttl 48h]")
+		return errors.New("usage: tarmac preview <name> [--from env] [--ttl 48h]")
 	}
 	t := tf.resolve(".")
 	src := *from

@@ -90,7 +90,7 @@ func status(args []string) error {
 	fmt.Printf("Target:   %s\n", t)
 	var svc service
 	if err := getJSON(t.servicePath(), &svc); err != nil {
-		fmt.Printf("Status:   %v\n(`neo deploy` creates it)\n", err)
+		fmt.Printf("Status:   %v\n(`tarmac deploy` creates it)\n", err)
 		return nil
 	}
 	fmt.Printf("Type:     %s%s\n", svc.Type, strings.TrimSpace(" "+svc.Engine+" "+svc.Version))
@@ -128,7 +128,7 @@ func projects([]string) error {
 		return err
 	}
 	if len(ps) == 0 {
-		fmt.Println("No projects yet. Run `neo deploy` in an app folder.")
+		fmt.Println("No projects yet. Run `tarmac deploy` in an app folder.")
 		return nil
 	}
 	tw := table()
@@ -149,7 +149,7 @@ func projectCmd(args []string) error {
 	env := flags.String("env", "production", "name of the project's first environment")
 	pos := parseFlags(flags, args)
 	if len(pos) != 2 || (pos[0] != "create" && pos[0] != "delete") {
-		return errors.New("usage: neo project create <name> [--env first-env] | neo project delete <name> [--yes]")
+		return errors.New("usage: tarmac project create <name> [--env first-env] | tarmac project delete <name> [--yes]")
 	}
 	name := pos[1]
 	if pos[0] == "create" {
@@ -171,21 +171,21 @@ func projectCmd(args []string) error {
 }
 
 const envUsage = `usage:
-  neo env                                  list the project's environments
-  neo env create <name> [--from env] [--default]
-  neo env clone <from> <name> [--default]  copy services, variables and links; fresh databases
-  neo env rename <name> <new-name>         its apps' URLs follow
-  neo env default <name>                   make it the default (short URLs, used when -e is omitted)
-  neo env delete <name> [--yes]
-  neo env protect|unprotect <name>         protected: deployments wait for approval, deletes refused
-  neo env ttl <name> <48h|7d|"">           make it a preview that's deleted later ("" = permanent)`
+  tarmac env                                  list the project's environments
+  tarmac env create <name> [--from env] [--default]
+  tarmac env clone <from> <name> [--default]  copy services, variables and links; fresh databases
+  tarmac env rename <name> <new-name>         its apps' URLs follow
+  tarmac env default <name>                   make it the default (short URLs, used when -e is omitted)
+  tarmac env delete <name> [--yes]
+  tarmac env protect|unprotect <name>         protected: deployments wait for approval, deletes refused
+  tarmac env ttl <name> <48h|7d|"">           make it a preview that's deleted later ("" = permanent)`
 
 func envCmd(args []string) error {
 	flags := flag.NewFlagSet("env", flag.ExitOnError)
 	tf := addTargetFlags(flags)
 	from := flags.String("from", "", "environment to clone services, variables and links from")
 	makeDefault := flags.Bool("default", false, "make the new environment the project's default")
-	clusterFlag := flags.String("cluster", "", "the nodes it runs on (default: the platform's default cluster; see neo nodes)")
+	clusterFlag := flags.String("cluster", "", "the nodes it runs on (default: the platform's default cluster; see tarmac nodes)")
 	ttl := flags.String("ttl", "", "make it a preview environment, deleted after this long (e.g. 48h, 7d)")
 	yes := flags.Bool("yes", false, "don't ask for confirmation")
 	pos := parseFlags(flags, args)
@@ -236,7 +236,7 @@ func envCmd(args []string) error {
 		fmt.Printf("Created environment %s in %s%s.\n", e.Name, t.Project, note)
 		if src != "" {
 			fmt.Printf("Copied %s's services, variables and links; its databases are provisioning fresh and empty.\n", src)
-			fmt.Printf("Deploy apps into it with: neo deploy -e %s\n", e.Name)
+			fmt.Printf("Deploy apps into it with: tarmac deploy -e %s\n", e.Name)
 		}
 		return nil
 
@@ -264,7 +264,7 @@ func envCmd(args []string) error {
 			return err
 		}
 		if verb == "protect" {
-			fmt.Printf("%s/%s is protected: deployments wait for approval (neo approve), and deletes are refused.\n", t.Project, pos[1])
+			fmt.Printf("%s/%s is protected: deployments wait for approval (tarmac approve), and deletes are refused.\n", t.Project, pos[1])
 		} else {
 			fmt.Printf("%s/%s is no longer protected.\n", t.Project, pos[1])
 		}
@@ -342,8 +342,8 @@ func serviceCmd(args []string) error {
 	yes := flags.Bool("yes", false, "don't ask for confirmation")
 	pos := parseFlags(flags, args)
 	if len(pos) != 2 || (pos[0] != "create" && pos[0] != "delete") {
-		return errors.New(`usage: neo service create <name> [--worker | --cron "<schedule>"] [--start "cmd"] [--healthcheck /path]
-       neo service delete <name> [--yes]`)
+		return errors.New(`usage: tarmac service create <name> [--worker | --cron "<schedule>"] [--start "cmd"] [--healthcheck /path]
+       tarmac service delete <name> [--yes]`)
 	}
 	t := tf.resolve(".")
 	t.Service = pos[1]
@@ -371,7 +371,7 @@ func serviceCmd(args []string) error {
 		"start_command": *start, "schedule": *schedule, "healthcheck_path": *healthcheck}, &svc); err != nil {
 		return err
 	}
-	fmt.Printf("Created %s %s. Deploy it with: neo deploy -s %s\n", svc.Type, t, svc.Name)
+	fmt.Printf("Created %s %s. Deploy it with: tarmac deploy -s %s\n", svc.Type, t, svc.Name)
 	return nil
 }
 
@@ -386,7 +386,7 @@ func configCmd(args []string) error {
 			return err
 		}
 	} else {
-		usage := errors.New(`usage: neo config set start|pre-deploy|schedule|healthcheck "<value>" (empty to clear)`)
+		usage := errors.New(`usage: tarmac config set start|pre-deploy|schedule|healthcheck "<value>" (empty to clear)`)
 		if len(pos) < 2 || pos[0] != "set" {
 			return usage
 		}
@@ -402,7 +402,7 @@ func configCmd(args []string) error {
 		if field == "schedule" {
 			fmt.Println("Saved; it applies from the next minute.")
 		} else {
-			fmt.Println("Saved; it applies from the next deploy (`neo redeploy` to apply it now).")
+			fmt.Println("Saved; it applies from the next deploy (`tarmac redeploy` to apply it now).")
 		}
 	}
 	orNone := func(s string) string {

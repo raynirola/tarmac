@@ -1,4 +1,4 @@
-// Command edge is the neocloud edge router. It serves apps over HTTP and HTTPS by
+// Command edge is the tarmac edge router. It serves apps over HTTP and HTTPS by
 // hostname, following the routes the API publishes to the NATS "routes" bucket, and
 // load-balances across each deployment's replicas. It publishes an access log line per
 // request to the NATS subject "edge.access". It keeps serving its last-known routes if
@@ -139,7 +139,7 @@ func newProxy(target string) *httputil.ReverseProxy {
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			slog.Warn("upstream error", "host", r.Host, "target", target, "err", err)
-			http.Error(w, "neocloud edge: the app isn't responding", http.StatusBadGateway)
+			http.Error(w, "tarmac edge: the app isn't responding", http.StatusBadGateway)
 		},
 	}
 }
@@ -218,7 +218,7 @@ func main() {
 		}
 		rt := t.get(host)
 		if rt == nil {
-			http.Error(w, fmt.Sprintf("neocloud edge: no live app at %s (apps are served at <app>.%s and their custom domains; the dashboard is at http://localhost:8080)", host, domain), http.StatusNotFound)
+			http.Error(w, fmt.Sprintf("tarmac edge: no live app at %s (apps are served at <app>.%s and their custom domains; the dashboard is at http://localhost:8080)", host, domain), http.StatusNotFound)
 			return
 		}
 		proxy, target := rt.pick()

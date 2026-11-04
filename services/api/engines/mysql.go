@@ -17,7 +17,7 @@ func (mysql) Versions() []string { return []string{"8.4", "9"} }
 
 func (mysql) NewCredentials(dbName string) Credentials {
 	return Credentials{
-		"user":          "neo",
+		"user":          "tarmac",
 		"password":      Password(),
 		"root_password": Password(),
 		"database":      strings.ReplaceAll(dbName, "-", "_"),

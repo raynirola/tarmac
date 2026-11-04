@@ -3,7 +3,7 @@ package main
 import (
 	"time"
 
-	"neocloud/api/engines"
+	"tarmac/api/engines"
 )
 
 // Service types that run user code. Engine-backed services use their engine's category
@@ -25,7 +25,7 @@ const (
 	statusFailed     = "failed"
 	statusCancelled  = "cancelled"
 	statusSuperseded = "superseded"
-	statusAwaiting   = "awaiting_approval" // protected environments: waits for neo approve
+	statusAwaiting   = "awaiting_approval" // protected environments: waits for tarmac approve
 	statusRejected   = "rejected"
 )
 
@@ -191,7 +191,7 @@ type Volume struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-func volumeName(v Volume) string { return "neo-" + v.ID }
+func volumeName(v Volume) string { return "tarmac-" + v.ID }
 
 // Job run statuses.
 const (

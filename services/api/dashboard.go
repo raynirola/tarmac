@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"neocloud/api/engines"
+	"tarmac/api/engines"
 )
 
 func (s *server) dashboardRoutes(mux *router) {
@@ -878,7 +878,7 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {{if .Refresh}}<noscript><meta http-equiv="refresh" content="2"></noscript>{{end}}
-<title>{{.Title}} · neocloud</title>
+<title>{{.Title}} · tarmac</title>
 <style>
   :root { --bg: #fafafa; --fg: #18181b; --muted: #71717a; --line: #e4e4e7; --card: #fff;
           --ok: #15803d; --ok-bg: #dcfce7; --bad: #b91c1c; --bad-bg: #fee2e2;
@@ -1133,7 +1133,7 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
 </head>
 <body{{if .Topics}} data-topics="{{.Topics}}"{{end}}{{if .Refresh}} data-live="1"{{end}}>
 <header><div>
-<nav class="crumbs" aria-label="Breadcrumb"><a class="brand" href="/"><span class="logo"></span><span class="wide">neocloud</span></a>
+<nav class="crumbs" aria-label="Breadcrumb"><a class="brand" href="/"><span class="logo"></span><span class="wide">tarmac</span></a>
 {{with .Me}}<span class="sep">/</span><form method="post" action="/workspace/switch"><select name="slug" onchange="this.form.submit()" aria-label="Workspace">
     {{range .Workspaces}}<option value="{{.Slug}}"{{if eq .ID $.Me.Workspace.ID}} selected{{end}}>{{.Name}}</option>{{end}}
     <option value="+new">+ New workspace</option></select></form>{{end}}{{template "crumbs" .}}</nav>
@@ -1331,7 +1331,7 @@ const projectHTML = `{{define "crumbs"}}<span class="sep">/</span><span>{{.Proje
 <h2>Settings</h2>
 <div class="card rows">
 <form class="row" method="post" action="/p/{{$p}}/settings">
-  <div class="what"><strong>Name</strong><span>Its apps' URLs follow it; <code>NEO_PROJECT</code> changes on each service's next deploy.</span></div>
+  <div class="what"><strong>Name</strong><span>Its apps' URLs follow it; <code>TARMAC_PROJECT</code> changes on each service's next deploy.</span></div>
   <div class="how"><input name="name" value="{{$p}}" required aria-label="Project name" pattern="[a-z0-9]([a-z0-9\-]{0,38}[a-z0-9])?" title="lowercase letters, digits and dashes"><button>Rename</button></div></form>
 {{if gt (len .Envs) 1}}<form class="row" method="post" onsubmit="this.action = '/p/' + {{$p}} + '/' + this.elements.env.value + '/settings'">
   <input type="hidden" name="default" value="1"><input type="hidden" name="back" value="/p/{{$p}}#config">
@@ -1446,10 +1446,10 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
   {{with .RefKey}}<div class="copyline"><code>${{"{{"}}{{$.Svc.Name}}.{{.}}}}</code><button type="button" class="link" data-copy="${{"{{"}}{{$.Svc.Name}}.{{.}}}}">Copy</button></div>{{end}}
   <p class="hint">Inside {{.Svc.Environment}} it's at <code>{{.Svc.PrivateHost}}</code>, on its private network only.</p></div></div>
 <div class="form"><div class="full"><strong>From your machine</strong>
-  <p class="hint">An encrypted tunnel through neocloud, with no public port. This opens {{if eq .Svc.Engine "postgres"}}psql{{else}}a local port{{end}}:</p>
-  <div class="copyline"><code>neo db connect {{.Svc.Name}} -p {{.Svc.Project}} -e {{.Svc.Environment}}</code><button type="button" class="link" data-copy="neo db connect {{.Svc.Name}} -p {{.Svc.Project}} -e {{.Svc.Environment}}">Copy</button></div>
+  <p class="hint">An encrypted tunnel through tarmac, with no public port. This opens {{if eq .Svc.Engine "postgres"}}psql{{else}}a local port{{end}}:</p>
+  <div class="copyline"><code>tarmac db connect {{.Svc.Name}} -p {{.Svc.Project}} -e {{.Svc.Environment}}</code><button type="button" class="link" data-copy="tarmac db connect {{.Svc.Name}} -p {{.Svc.Project}} -e {{.Svc.Environment}}">Copy</button></div>
   <p class="hint">For a GUI client like TablePlus, DBeaver or pgAdmin, keep a tunnel open on a local port and connect to the URL it prints:</p>
-  <div class="copyline"><code>neo db connect {{.Svc.Name}} -p {{.Svc.Project}} -e {{.Svc.Environment}} --tunnel</code><button type="button" class="link" data-copy="neo db connect {{.Svc.Name}} -p {{.Svc.Project}} -e {{.Svc.Environment}} --tunnel">Copy</button></div>
+  <div class="copyline"><code>tarmac db connect {{.Svc.Name}} -p {{.Svc.Project}} -e {{.Svc.Environment}} --tunnel</code><button type="button" class="link" data-copy="tarmac db connect {{.Svc.Name}} -p {{.Svc.Project}} -e {{.Svc.Environment}} --tunnel">Copy</button></div>
   {{with .MaskedURL}}<p class="hint">Or directly, on this computer: <code>{{.}}</code></p>{{end}}</div></div>
 <div class="modal-actions"><button type="button" data-close>Close</button></div></dialog>{{end}}
 {{if and (not .Svc.Engine) .CanEdit}}<dialog class="modal wide" id="deploy" aria-labelledby="deploy-title"><h2 id="deploy-title">Deploy {{.Svc.Name}}</h2>
@@ -1467,7 +1467,7 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
   <label>Branch or tag<input name="git_ref" placeholder="default branch"></label>
   <button>Clone and deploy</button>
 </form>
-<p class="hint">From a terminal: <code>neo deploy -p {{.Svc.Project}} -e {{.Svc.Environment}} -s {{.Svc.Name}}</code></p>
+<p class="hint">From a terminal: <code>tarmac deploy -p {{.Svc.Project}} -e {{.Svc.Environment}} -s {{.Svc.Name}}</code></p>
 <div class="modal-actions"><button type="button" data-close>Close</button></div></dialog>{{end}}
 <section class="tab" data-tab="overview">
 <div class="card"><dl>
@@ -1821,7 +1821,7 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
 {{if or .Svc.Live .Svc.Engine}}<div class="section-head"><h2 id="console">Terminal</h2>{{if .CanEdit}}<div class="head-actions">
   <button type="button" data-term-full hidden>Full screen</button><button type="button" class="primary" data-term-open>Open a shell</button></div>{{end}}</div>
 {{if .CanEdit}}<div class="terminal" data-terminal="/v1/projects/{{.Svc.Project}}/environments/{{.Svc.Environment}}/services/{{.Svc.Name}}/terminal" hidden></div>{{end}}
-<p class="muted">A shell inside {{.Svc.Name}}{{if not .Svc.Engine}}'s first replica{{end}}{{if .CanEdit}}{{else}} (needs developer access){{end}}. From your terminal: <code>neo shell -p {{.Svc.Project}} -e {{.Svc.Environment}} -s {{.Svc.Name}}</code></p>{{end}}
+<p class="muted">A shell inside {{.Svc.Name}}{{if not .Svc.Engine}}'s first replica{{end}}{{if .CanEdit}}{{else}} (needs developer access){{end}}. From your terminal: <code>tarmac shell -p {{.Svc.Project}} -e {{.Svc.Environment}} -s {{.Svc.Name}}</code></p>{{end}}
 </section>
 {{end}}`
 

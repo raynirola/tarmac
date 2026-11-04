@@ -20,7 +20,7 @@ import (
 	"strconv"
 	"strings"
 
-	"neocloud/api/engines"
+	"tarmac/api/engines"
 )
 
 // updateMinor pulls the newest image of a database's version and, if it's newer than what
@@ -120,7 +120,7 @@ func (s *server) upgradeMajor(ctx context.Context, svc Service, to string) error
 	n := fleet.node(svc.NodeID)
 	ctx = withNode(ctx, n)
 	old, user := svc.Container, svc.Credentials["user"]
-	volume := fmt.Sprintf("neo-%s-data-pg%s", svc.ID, to)
+	volume := fmt.Sprintf("tarmac-%s-data-pg%s", svc.ID, to)
 	if volume == engineVolume(svc) {
 		volume += "-" + newID()[:4]
 	}
@@ -152,10 +152,10 @@ func (s *server) upgradeMajor(ctx context.Context, svc Service, to string) error
 		return undo(err)
 	}
 	defer cleanup()
-	if _, err := dockerOutput(ctx, "volume", "create", "--label", "neo.service="+svc.ID, volume); err != nil {
+	if _, err := dockerOutput(ctx, "volume", "create", "--label", "tarmac.service="+svc.ID, volume); err != nil {
 		return undo(err)
 	}
-	if _, err := dockerOutput(ctx, "run", "-d", "--name", temp, "--label", "neo.upgrade-of="+svc.ID, "--env-file", envFile,
+	if _, err := dockerOutput(ctx, "run", "-d", "--name", temp, "--label", "tarmac.upgrade-of="+svc.ID, "--env-file", envFile,
 		"-v", volume+":"+spec.DataDir, spec.Image); err != nil {
 		return undo(err)
 	}
@@ -217,7 +217,7 @@ func (s *server) upgradeMajor(ctx context.Context, svc Service, to string) error
 		return err
 	}
 	if err := s.startEngine(ctx, svc); err != nil {
-		s.setServiceState(ctx, svc.ID, svcFailed, fmt.Sprintf("upgraded to PostgreSQL %s but it didn't start: %v; the %s data is in volume neo-%s-data", to, err, from, svc.ID))
+		s.setServiceState(ctx, svc.ID, svcFailed, fmt.Sprintf("upgraded to PostgreSQL %s but it didn't start: %v; the %s data is in volume tarmac-%s-data", to, err, from, svc.ID))
 		return err
 	}
 	if svc, err = s.serviceByID(ctx, svc.ID); err != nil { // with its new container
@@ -247,15 +247,15 @@ func oldVolumesByNode(ctx context.Context, svc Service) map[string]*node {
 			continue
 		}
 		nctx := withNode(ctx, n)
-		if out, err := dockerOutput(nctx, "volume", "ls", "-q", "--filter", "label=neo.service="+svc.ID); err == nil {
+		if out, err := dockerOutput(nctx, "volume", "ls", "-q", "--filter", "label=tarmac.service="+svc.ID); err == nil {
 			for _, v := range strings.Fields(out) {
-				if !keep[v] && (strings.HasPrefix(v, "neo-"+svc.ID+"-data") || strings.HasPrefix(v, "neo-"+svc.ID+"-r")) && !inUse(nctx, v) {
+				if !keep[v] && (strings.HasPrefix(v, "tarmac-"+svc.ID+"-data") || strings.HasPrefix(v, "tarmac-"+svc.ID+"-r")) && !inUse(nctx, v) {
 					old[v] = n
 				}
 			}
 		}
 		// The original volume has no label: it's previous data once the data moved.
-		if v := "neo-" + svc.ID + "-data"; !keep[v] && docker(nctx, io.Discard, "volume", "inspect", v) == nil && !inUse(nctx, v) {
+		if v := "tarmac-" + svc.ID + "-data"; !keep[v] && docker(nctx, io.Discard, "volume", "inspect", v) == nil && !inUse(nctx, v) {
 			old[v] = n
 		}
 	}

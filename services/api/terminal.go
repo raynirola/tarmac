@@ -2,7 +2,7 @@ package main
 
 // The dashboard's terminal: an interactive shell inside a service, over a WebSocket.
 // Binary messages carry keystrokes in and terminal output out; a text message
-// {"cols": n, "rows": n} resizes the pseudo-terminal. (neo shell is the CLI's.)
+// {"cols": n, "rows": n} resizes the pseudo-terminal. (tarmac shell is the CLI's.)
 
 import (
 	"context"

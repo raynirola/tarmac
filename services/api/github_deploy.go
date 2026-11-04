@@ -243,7 +243,7 @@ func (s *server) failedCommit(ctx context.Context, svc Service, c GitCommit, err
 }
 
 func statusContext(svc Service) string {
-	return fmt.Sprintf("neocloud/%s/%s/%s", svc.env.project.Name, svc.env.Name, svc.Name)
+	return fmt.Sprintf("tarmac/%s/%s/%s", svc.env.project.Name, svc.env.Name, svc.Name)
 }
 
 // reportToGitHub mirrors a deployment's progress onto its commit, if it came from GitHub.
@@ -494,7 +494,7 @@ func (s *server) onPullRequest(ctx context.Context, body []byte) error {
 		if pr.Head.Repo == nil || pr.Head.Repo.ID != repo.ID {
 			if ev.Action == "opened" {
 				s.prComment(ctx, inst, repo, ev.Number,
-					"**neocloud**: previews aren't built for pull requests from forks, since a preview gets the project's variables.")
+					"**tarmac**: previews aren't built for pull requests from forks, since a preview gets the project's variables.")
 			}
 			return nil
 		}
@@ -609,7 +609,7 @@ func (s *server) deletePreview(ctx context.Context, base Environment, repoID int
 // updatePRComment rewrites the pull request's comment to list its previews.
 func (s *server) updatePRComment(ctx context.Context, inst int64, repo ghRepo, pr int, closed bool) error {
 	var b strings.Builder
-	b.WriteString("**neocloud previews**\n\n")
+	b.WriteString("**tarmac previews**\n\n")
 	if closed {
 		b.WriteString("The pull request is closed, so its previews were deleted.\n")
 		return s.prComment(ctx, inst, repo, pr, b.String())

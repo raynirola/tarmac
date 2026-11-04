@@ -5,9 +5,9 @@ package main
 // readable message, or a generic webhook, which gets JSON signed with the channel's
 // secret:
 //
-//	X-Neo-Event: deploy.failed
-//	X-Neo-Delivery: 42
-//	X-Neo-Signature: sha256=<hex HMAC-SHA256 of the body>
+//	X-Tarmac-Event: deploy.failed
+//	X-Tarmac-Delivery: 42
+//	X-Tarmac-Signature: sha256=<hex HMAC-SHA256 of the body>
 //
 // Channels can be limited to some events and to one project. Delivery is best effort:
 // three attempts, then it's recorded as failed. Webhooks can't reach private or loopback
@@ -220,7 +220,7 @@ func (s *server) addChannel(ctx context.Context, req channelRequest) (Channel, e
 	c := Channel{ID: "nch_" + newID(), Name: req.Name, Kind: req.Kind, URL: maskURL(req.URL), Events: events, Project: req.Project,
 		CreatedAt: time.Now().UTC()}
 	if c.Kind == "webhook" {
-		c.Secret, _ = newSecret("neows_")
+		c.Secret, _ = newSecret("tmws_")
 	}
 	sealedURL, err := s.keys.sealString(ctx, wsFrom(ctx), kindChannel, req.URL)
 	if err != nil {
@@ -332,13 +332,13 @@ func (s *server) post(ctx context.Context, kind, target, secret, name string, de
 		return 0, err.Error()
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "neocloud-webhooks/1")
+	req.Header.Set("User-Agent", "tarmac-webhooks/1")
 	if kind == "webhook" {
 		mac := hmac.New(sha256.New, []byte(secret))
 		mac.Write(body)
-		req.Header.Set("X-Neo-Event", name)
-		req.Header.Set("X-Neo-Delivery", strconv.FormatInt(deliveryID, 10))
-		req.Header.Set("X-Neo-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+		req.Header.Set("X-Tarmac-Event", name)
+		req.Header.Set("X-Tarmac-Delivery", strconv.FormatInt(deliveryID, 10))
+		req.Header.Set("X-Tarmac-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	}
 	resp, err := webhookClient.Do(req)
 	if err != nil {

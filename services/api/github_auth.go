@@ -8,7 +8,7 @@ package main
 // installation ID into that URL, so the platform has them authorize with GitHub and
 // checks the installation is one they can see before connecting it.
 //
-// Signing in: a GitHub account linked to a neocloud account signs into it. Otherwise one
+// Signing in: a GitHub account linked to a tarmac account signs into it. Otherwise one
 // whose verified primary email matches an account is linked to it, and otherwise a new
 // account (without a password) is made, joining any workspaces that invited that email.
 
@@ -26,7 +26,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const oauthStateCookie = "neo_github_state"
+const oauthStateCookie = "tarmac_github_state"
 
 // oauthState is an OAuth flow in progress, kept server-side so it can't be tampered with.
 type oauthState struct {
@@ -317,7 +317,7 @@ func (s *server) githubSignIn(ctx context.Context, gu ghUser, current *User) (Us
 	switch {
 	case err == nil:
 		if current != nil && current.ID != u.ID {
-			return u, conflictf("GitHub account %s is linked to another neocloud account", gu.Login)
+			return u, conflictf("GitHub account %s is linked to another tarmac account", gu.Login)
 		}
 		return u, nil
 	case !errors.Is(err, pgx.ErrNoRows):
@@ -325,13 +325,13 @@ func (s *server) githubSignIn(ctx context.Context, gu ghUser, current *User) (Us
 	case current != nil:
 		if err := s.linkIdentity(ctx, current.ID, gu); err != nil {
 			if uniqueViolation(err, "user_identities_provider_user_id_key") {
-				return u, conflictf("your neocloud account is already linked to another GitHub account")
+				return u, conflictf("your tarmac account is already linked to another GitHub account")
 			}
 			return u, err
 		}
 		return *current, nil
 	case gu.Email == "" || !validEmail(gu.Email):
-		return u, badRequestf("your GitHub account has no verified primary email, which neocloud needs")
+		return u, badRequestf("your GitHub account has no verified primary email, which tarmac needs")
 	}
 
 	// An account with that email: link it.
@@ -349,7 +349,7 @@ func (s *server) githubSignIn(ctx context.Context, gu ghUser, current *User) (Us
 		(SELECT count(*) FROM invitations WHERE email = $1 AND accepted_at IS NULL AND expires_at > now())`, gu.Email).Scan(&users, &invites); err != nil {
 		return u, err
 	}
-	if users > 0 && invites == 0 && os.Getenv("NEO_SIGNUP") == "invite" {
+	if users > 0 && invites == 0 && os.Getenv("TARMAC_SIGNUP") == "invite" {
 		return u, &apiError{http.StatusForbidden, "signups are by invitation only, and " + gu.Email + " has no invitation"}
 	}
 	name := gu.Name
@@ -524,7 +524,7 @@ func (s *server) deployRef(ctx context.Context, svc Service, ref string) (*Deplo
 		return nil, err
 	}
 	if link == nil {
-		return nil, conflictf("%s isn't linked to a repository; neo github link owner/repo first", svc.Name)
+		return nil, conflictf("%s isn't linked to a repository; tarmac github link owner/repo first", svc.Name)
 	}
 	if ref = strings.TrimSpace(ref); ref == "" {
 		ref = link.Branch
@@ -739,7 +739,7 @@ func (s *server) handleStartDevice(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	handle, _ := newSecret("neod_")
+	handle, _ := newSecret("tmd_")
 	interval := time.Duration(max(dc.Interval, 5)) * time.Second
 	s.oauthStates.Store(handle, deviceSession{code: dc, expires: time.Now().Add(time.Duration(dc.ExpiresIn) * time.Second), next: time.Now().Add(interval)})
 	writeJSON(w, http.StatusCreated, map[string]any{"handle": handle, "user_code": dc.UserCode, "verification_uri": dc.VerificationURI,
@@ -759,9 +759,9 @@ func (s *server) handlePollDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	v, ok := s.oauthStates.Load(req.Handle)
 	ds, isDevice := v.(deviceSession)
-	if !ok || !isDevice || !strings.HasPrefix(req.Handle, "neod_") || time.Now().After(ds.expires) {
+	if !ok || !isDevice || !strings.HasPrefix(req.Handle, "tmd_") || time.Now().After(ds.expires) {
 		s.oauthStates.Delete(req.Handle)
-		writeErr(w, badRequestf("that sign-in expired; run neo login --github again"))
+		writeErr(w, badRequestf("that sign-in expired; run tarmac login --github again"))
 		return
 	}
 	if time.Now().Before(ds.next) {
@@ -793,7 +793,7 @@ func (s *server) handlePollDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.TokenName == "" {
-		req.TokenName = "neo CLI"
+		req.TokenName = "tarmac CLI"
 	}
 	s.auditAs(r, u, "", "account.login", u.Email, http.StatusOK, map[string]any{"via": "github", "github": gu.Login, "token": req.TokenName})
 	s.respondWithToken(w, r, u, req.TokenName, http.StatusOK)

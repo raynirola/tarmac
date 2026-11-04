@@ -24,7 +24,7 @@ type mailer struct {
 }
 
 func newMailer() mailer {
-	from, err := mail.ParseAddress(env("MAIL_FROM", "neocloud <no-reply@neocloud.localhost>"))
+	from, err := mail.ParseAddress(env("MAIL_FROM", "tarmac <no-reply@tarmac.localhost>"))
 	if err != nil {
 		fatal("MAIL_FROM", err)
 	}
@@ -47,7 +47,7 @@ func (m mailer) send(to, subject, body string) error {
 		return nil
 	}
 	var msg bytes.Buffer
-	fmt.Fprintf(&msg, "From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMessage-ID: <%s@neocloud>\r\n",
+	fmt.Fprintf(&msg, "From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMessage-ID: <%s@tarmac>\r\n",
 		m.from.String(), rcpt.String(), mime.QEncoding.Encode("utf-8", subject), time.Now().Format(time.RFC1123Z), newID())
 	msg.WriteString("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n")
 	msg.WriteString(strings.ReplaceAll(body, "\n", "\r\n"))
@@ -70,23 +70,23 @@ func (m mailer) sendAsync(to, subject, body string) {
 }
 
 func inviteEmail(inviter, workspace, role, link string) (subject, body string) {
-	return fmt.Sprintf("%s invited you to %s on neocloud", inviter, workspace),
-		fmt.Sprintf(`%s invited you to join %s on neocloud, as %s.
+	return fmt.Sprintf("%s invited you to %s on tarmac", inviter, workspace),
+		fmt.Sprintf(`%s invited you to join %s on tarmac, as %s.
 
 Accept the invitation:
 
   %s
 
 The link works once and expires in 7 days. If you don't have an account yet, you'll
-create one with this email address. From the CLI: neo join %s
+create one with this email address. From the CLI: tarmac join %s
 
 If you weren't expecting this, you can ignore it.
 `, inviter, workspace, role, link, link)
 }
 
 func resetEmail(link string) (subject, body string) {
-	return "Reset your neocloud password",
-		fmt.Sprintf(`Someone (hopefully you) asked to reset the password for this neocloud account.
+	return "Reset your tarmac password",
+		fmt.Sprintf(`Someone (hopefully you) asked to reset the password for this tarmac account.
 
 Choose a new password:
 

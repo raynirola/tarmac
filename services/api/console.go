@@ -1,6 +1,6 @@
 package main
 
-// The console: a shell (or one command) inside a running service. `neo shell` upgrades
+// The console: a shell (or one command) inside a running service. `tarmac shell` upgrades
 // an HTTP request to a raw byte stream attached to `docker exec`; the dashboard runs
 // single commands and shows their output.
 
@@ -25,7 +25,7 @@ const (
 	defaultShell   = `command -v bash >/dev/null 2>&1 && exec bash || exec sh`
 	execTimeout    = time.Minute
 	maxExecOutput  = 1 << 20
-	shellUpgradeID = "neo-shell"
+	shellUpgradeID = "tarmac-shell"
 )
 
 // serviceContainer is the container a console attaches to: an engine's, or the first
@@ -38,7 +38,7 @@ func (s *server) serviceContainer(ctx context.Context, svc Service, replica int)
 		return svc.Container, nil
 	}
 	if svc.Type == typeCron {
-		return "", badRequestf("%s is a scheduled job; its runs exit when done. Use `neo run` to run it", svc.Name)
+		return "", badRequestf("%s is a scheduled job; its runs exit when done. Use `tarmac run` to run it", svc.Name)
 	}
 	live, err := s.liveDeployment(ctx, svc.ID)
 	if errors.Is(err, errNotFound) {
@@ -58,7 +58,7 @@ func (s *server) serviceContainer(ctx context.Context, svc Service, replica int)
 // input; without, it runs the command with no input, for scripts.
 func (s *server) handleShell(w http.ResponseWriter, r *http.Request) {
 	if !strings.EqualFold(r.Header.Get("Upgrade"), shellUpgradeID) {
-		writeErr(w, badRequestf("this endpoint needs `Upgrade: %s`; use `neo shell`", shellUpgradeID))
+		writeErr(w, badRequestf("this endpoint needs `Upgrade: %s`; use `tarmac shell`", shellUpgradeID))
 		return
 	}
 	svc, err := s.pathService(r)
@@ -94,7 +94,7 @@ func (s *server) handleShell(w http.ResponseWriter, r *http.Request) {
 	if !tty {
 		cmd.Stdout, cmd.Stderr = conn, conn
 		if err := cmd.Run(); err != nil {
-			fmt.Fprintf(conn, "\r\n[neocloud] %v\r\n", err)
+			fmt.Fprintf(conn, "\r\n[tarmac] %v\r\n", err)
 		}
 		return
 	}
@@ -102,7 +102,7 @@ func (s *server) handleShell(w http.ResponseWriter, r *http.Request) {
 	cols, _ := strconv.Atoi(r.URL.Query().Get("cols"))
 	f, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: uint16(max(rows, 24)), Cols: uint16(max(cols, 80))})
 	if err != nil {
-		fmt.Fprintf(conn, "[neocloud] %v\r\n", err)
+		fmt.Fprintf(conn, "[tarmac] %v\r\n", err)
 		return
 	}
 	defer f.Close()
@@ -160,18 +160,18 @@ func guard(next http.Handler) http.Handler {
 		}
 		host = strings.Trim(host, "[]")
 		if host != "localhost" && host != "127.0.0.1" && host != "::1" {
-			http.Error(w, "neocloud API: only reachable as localhost until authentication exists", http.StatusForbidden)
+			http.Error(w, "tarmac API: only reachable as localhost until authentication exists", http.StatusForbidden)
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			if origin := r.Header.Get("Origin"); origin != "" {
 				if u, err := url.Parse(origin); err != nil || u.Host != r.Host {
-					http.Error(w, "neocloud API: cross-site request refused", http.StatusForbidden)
+					http.Error(w, "tarmac API: cross-site request refused", http.StatusForbidden)
 					return
 				}
 			}
 			if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
-				http.Error(w, "neocloud API: cross-site request refused", http.StatusForbidden)
+				http.Error(w, "tarmac API: cross-site request refused", http.StatusForbidden)
 				return
 			}
 		}

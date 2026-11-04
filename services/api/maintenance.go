@@ -19,8 +19,8 @@ const triggerMaintenance = "maintenance"
 func (s *server) rebindPorts() {
 	ctx := context.Background()
 	var out string // this only ever applied to the local host, the one that had them
-	if ps, err := dockerOutput(withNode(ctx, fleet.node(localNode)), "ps", "--filter", "label=neo.service",
-		"--format", `{{.Label "neo.service"}}	{{.Label "neo.engine"}}	{{.Label "neo.replica-of"}}	{{.Ports}}`); err == nil {
+	if ps, err := dockerOutput(withNode(ctx, fleet.node(localNode)), "ps", "--filter", "label=tarmac.service",
+		"--format", `{{.Label "tarmac.service"}}	{{.Label "tarmac.engine"}}	{{.Label "tarmac.replica-of"}}	{{.Ports}}`); err == nil {
 		out = ps
 	}
 	if out == "" {

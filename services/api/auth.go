@@ -3,9 +3,9 @@ package main
 // Authentication and authorization.
 //
 // People sign in with an email and password. The dashboard keeps a session cookie; the
-// CLI and CI use API tokens (Authorization: Bearer neo_...). Only SHA-256 hashes of
+// CLI and CI use API tokens (Authorization: Bearer tarmac_...). Only SHA-256 hashes of
 // sessions and tokens are stored. Every request outside a few public routes needs one,
-// acts in one workspace (X-Neo-Workspace header or the dashboard's workspace cookie;
+// acts in one workspace (X-Tarmac-Workspace header or the dashboard's workspace cookie;
 // otherwise the user's first), and is limited by the user's role there:
 //
 //	viewer < developer < admin < owner
@@ -54,8 +54,8 @@ func (r role) String() string {
 }
 
 const (
-	sessionCookie   = "neo_session"
-	workspaceCookie = "neo_workspace"
+	sessionCookie   = "tarmac_session"
+	workspaceCookie = "tarmac_workspace"
 	sessionLifetime = 30 * 24 * time.Hour
 	minPasswordLen  = 10
 )
@@ -215,14 +215,14 @@ func (s *server) authenticateUser(ctx context.Context, email, password string) (
 var errBadLogin = &apiError{http.StatusUnauthorized, "wrong email or password"}
 
 func (s *server) createSession(ctx context.Context, userID string) (string, error) {
-	token, hash := newSecret("neos_")
+	token, hash := newSecret("tms_")
 	_, err := s.db.Exec(ctx, `INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)`,
 		hash, userID, time.Now().Add(sessionLifetime))
 	return token, err
 }
 
 func (s *server) createAPIToken(ctx context.Context, userID, name string) (id, token string, err error) {
-	token, hash := newSecret("neo_")
+	token, hash := newSecret("tarmac_")
 	id = "tok_" + newID()
 	_, err = s.db.Exec(ctx, `INSERT INTO api_tokens (id, user_id, name, token_hash) VALUES ($1, $2, $3, $4)`, id, userID, name, hash)
 	return id, token, err
@@ -238,7 +238,7 @@ func (s *server) userForRequest(r *http.Request) (User, string, string, error) {
 			 WHERE t.token_hash = $1 AND u.id = t.user_id RETURNING u.id, u.email, u.name, u.created_at, t.id`,
 			hashSecret(strings.TrimPrefix(auth, "Bearer "))).Scan(&u.ID, &u.Email, &u.Name, &u.CreatedAt, &tokenID)
 		via := "api"
-		if strings.HasPrefix(r.UserAgent(), "neo-cli") {
+		if strings.HasPrefix(r.UserAgent(), "tarmac-cli") {
 			via = "cli"
 		}
 		return u, via, tokenID, notFound(err)
@@ -300,7 +300,7 @@ func (s *server) protect(pattern string, h http.HandlerFunc) http.HandlerFunc {
 			if dashboard {
 				http.Redirect(w, r, "/login?next="+r.URL.RequestURI(), http.StatusSeeOther)
 			} else {
-				writeErr(w, &apiError{http.StatusUnauthorized, "sign in first: neo login (or set NEO_TOKEN)"})
+				writeErr(w, &apiError{http.StatusUnauthorized, "sign in first: tarmac login (or set TARMAC_TOKEN)"})
 			}
 			return
 		}
@@ -315,7 +315,7 @@ func (s *server) protect(pattern string, h http.HandlerFunc) http.HandlerFunc {
 				writeErr(w, err)
 				return
 			}
-			want := r.Header.Get("X-Neo-Workspace")
+			want := r.Header.Get("X-Tarmac-Workspace")
 			fromCookie := false
 			if c, err := r.Cookie(workspaceCookie); want == "" && err == nil {
 				want, fromCookie = c.Value, true
@@ -334,7 +334,7 @@ func (s *server) protect(pattern string, h http.HandlerFunc) http.HandlerFunc {
 					http.Redirect(w, r, "/workspaces/new", http.StatusSeeOther)
 					return
 				}
-				writeErr(w, &apiError{http.StatusForbidden, fmt.Sprintf("you're not a member of workspace %q (neo workspace list)", want)})
+				writeErr(w, &apiError{http.StatusForbidden, fmt.Sprintf("you're not a member of workspace %q (tarmac workspace list)", want)})
 				return
 			}
 			min := roleDeveloper
@@ -388,7 +388,7 @@ func (l *loginLimiter) fail(key string) {
 
 // signup creates a user. The very first user owns the built-in default workspace (and
 // the projects already in it); later ones join a workspace through an invitation, or
-// get a new workspace of their own. NEO_SIGNUP=invite allows only invited signups.
+// get a new workspace of their own. TARMAC_SIGNUP=invite allows only invited signups.
 func (s *server) signup(ctx context.Context, email, name, password, invite string) (User, error) {
 	email, err := checkCredentials(email, password)
 	if err != nil {
@@ -398,7 +398,7 @@ func (s *server) signup(ctx context.Context, email, name, password, invite strin
 	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM users`).Scan(&users); err != nil {
 		return User{}, err
 	}
-	if users > 0 && invite == "" && os.Getenv("NEO_SIGNUP") == "invite" {
+	if users > 0 && invite == "" && os.Getenv("TARMAC_SIGNUP") == "invite" {
 		return User{}, &apiError{http.StatusForbidden, "signups are by invitation only"}
 	}
 	if name == "" {
@@ -441,7 +441,7 @@ func (s *server) handleSignup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditAs(r, u, "", "account.signup", u.Email, http.StatusCreated, nil)
-	s.respondWithToken(w, r, u, "neo CLI", http.StatusCreated)
+	s.respondWithToken(w, r, u, "tarmac CLI", http.StatusCreated)
 }
 
 // handleLogin exchanges an email and password for an API token.
@@ -464,7 +464,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.TokenName == "" {
-		req.TokenName = "neo CLI"
+		req.TokenName = "tarmac CLI"
 	}
 	s.auditAs(r, u, "", "account.login", u.Email, http.StatusOK, map[string]any{"token": req.TokenName})
 	s.respondWithToken(w, r, u, req.TokenName, http.StatusOK)

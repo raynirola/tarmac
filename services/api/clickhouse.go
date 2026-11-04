@@ -186,8 +186,8 @@ func (s *server) collectMetrics() {
 
 func sampleContainers(ctx context.Context) ([][]byte, error) {
 	// Which service and deployment each container belongs to.
-	ps, err := dockerOutput(ctx, "ps", "--filter", "label=neo.service",
-		"--format", `{{.Names}}	{{.Label "neo.service"}}	{{.Label "neo.deployment"}}`)
+	ps, err := dockerOutput(ctx, "ps", "--filter", "label=tarmac.service",
+		"--format", `{{.Names}}	{{.Label "tarmac.service"}}	{{.Label "tarmac.deployment"}}`)
 	if err != nil || ps == "" {
 		return nil, err
 	}

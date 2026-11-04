@@ -1,4 +1,4 @@
-// Command api is the neocloud control-plane API and dashboard.
+// Command api is the tarmac control-plane API and dashboard.
 //
 // Resources nest as workspace → project → environment → service → deployment
 // (see docs/roadmap.md). Until auth lands there is one built-in workspace.
@@ -49,7 +49,7 @@ type server struct {
 func main() {
 	ctx := context.Background()
 
-	db, err := pgxpool.New(ctx, env("DATABASE_URL", "postgres://neo:neo@localhost:5432/neo"))
+	db, err := pgxpool.New(ctx, env("DATABASE_URL", "postgres://tarmac:tarmac@localhost:5432/tarmac"))
 	if err != nil {
 		fatal("postgres config", err)
 	}
@@ -79,7 +79,7 @@ func main() {
 		dataDir:      env("DATA_DIR", "var"),
 		appURLFormat: env("APP_URL_FORMAT", "http://%s.localhost"),
 		appsDomain:   env("APPS_DOMAIN", "localhost"),
-		chURL:        env("CLICKHOUSE_URL", "http://neo:neo@localhost:8123/?database=neo"),
+		chURL:        env("CLICKHOUSE_URL", "http://tarmac:tarmac@localhost:8123/?database=tarmac"),
 		caFile:       filepath.Join(env("EDGE_CA_DIR", "var/edge-ca"), "ca.crt"),
 		store:        objectStore{endpoint: env("S3_ENDPOINT", "http://localhost:8333"), creds: platformStorageCredentials()},
 		railpack:     env("RAILPACK_BIN", ".tools/bin/railpack"),
@@ -335,7 +335,7 @@ func (s *server) recoverInterrupted(ctx context.Context) error {
 	if err := s.failInterruptedBackups(ctx); err != nil {
 		return err
 	}
-	if names, err := labelled(ctx, "label=neo.run"); err == nil {
+	if names, err := labelled(ctx, "label=tarmac.run"); err == nil {
 		containers = append(containers, names...)
 	}
 	resume, engineContainers, err := s.interruptedServices(ctx)

@@ -30,7 +30,7 @@ import (
 	"strings"
 	"time"
 
-	"neocloud/api/engines"
+	"tarmac/api/engines"
 )
 
 func (s *server) manageRoutes(mux *router) {
@@ -833,7 +833,7 @@ const dashboardJS = `"use strict";
     sync();
   }
 
-  // A folder upload: skip what deploys never need, like neo deploy does. With a
+  // A folder upload: skip what deploys never need, like tarmac deploy does. With a
   // .gitignore, skip what it lists; without one, VCS, dependency and .env files.
   const folder = document.getElementById("deploy-folder");
   if (!folder) return;

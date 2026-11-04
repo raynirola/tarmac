@@ -5,13 +5,13 @@ package main
 // encrypt, decrypt and rewrap with that one key. Each wrap uses the workspace as the
 // key-derivation context, so a wrapped key only unwraps for its own workspace.
 //
-// NEO_KMS_ADDR turns it on. In production NEO_KMS_TOKEN carries a scoped token and the
+// TARMAC_KMS_ADDR turns it on. In production TARMAC_KMS_TOKEN carries a scoped token and the
 // KMS unseals itself (cloud auto-unseal). Locally the platform does that setup on first
 // start: it initializes OpenBao with one unseal key, keeps that and the root token in
 // var/kms/ (owner-only), unseals it on each start, enables transit, creates the key and
 // a policy, and makes itself a token with only that policy.
 //
-// Rotating: POST transit/keys/neo-master/rotate in the KMS, then restart; every wrapped
+// Rotating: POST transit/keys/tarmac-master/rotate in the KMS, then restart; every wrapped
 // key is rewrapped to the newest key version. Keys wrapped by a local master key (before
 // the KMS) are moved to the KMS on start.
 
@@ -93,14 +93,14 @@ func (k *kmsClient) rewrap(ctx context.Context, wrapped, keyContext []byte) ([]b
 	return []byte(out.Data.Ciphertext), err
 }
 
-// connectKMS returns a KMS client ready to wrap keys, or nil if NEO_KMS_ADDR isn't set.
+// connectKMS returns a KMS client ready to wrap keys, or nil if TARMAC_KMS_ADDR isn't set.
 func connectKMS(ctx context.Context, dataDir string) (*kmsClient, error) {
-	addr := os.Getenv("NEO_KMS_ADDR")
+	addr := os.Getenv("TARMAC_KMS_ADDR")
 	if addr == "" {
 		return nil, nil
 	}
-	k := &kmsClient{addr: addr, key: env("NEO_KMS_KEY", "neo-master"), http: &http.Client{Timeout: 15 * time.Second}}
-	if k.token = os.Getenv("NEO_KMS_TOKEN"); k.token != "" {
+	k := &kmsClient{addr: addr, key: env("TARMAC_KMS_KEY", "tarmac-master"), http: &http.Client{Timeout: 15 * time.Second}}
+	if k.token = os.Getenv("TARMAC_KMS_TOKEN"); k.token != "" {
 		return k, k.call(ctx, http.MethodGet, "auth/token/lookup-self", k.token, nil, nil)
 	}
 	return k, k.bootstrap(ctx, filepath.Join(dataDir, "kms"))
@@ -195,7 +195,7 @@ path "transit/decrypt/%[1]s" { capabilities = ["update"] }
 path "transit/rewrap/%[1]s" { capabilities = ["update"] }
 path "auth/token/renew-self" { capabilities = ["update"] }
 path "auth/token/lookup-self" { capabilities = ["read"] }`, k.key)
-	if err := k.call(ctx, http.MethodPut, "sys/policies/acl/neocloud-platform", root, map[string]string{"policy": policy}, nil); err != nil {
+	if err := k.call(ctx, http.MethodPut, "sys/policies/acl/tarmac-platform", root, map[string]string{"policy": policy}, nil); err != nil {
 		return err
 	}
 	var tok struct {
@@ -203,8 +203,8 @@ path "auth/token/lookup-self" { capabilities = ["read"] }`, k.key)
 			ClientToken string `json:"client_token"`
 		}
 	}
-	if err := k.call(ctx, http.MethodPost, "auth/token/create", root, map[string]any{"policies": []string{"neocloud-platform"},
-		"period": "768h", "no_parent": true, "display_name": "neocloud-platform"}, &tok); err != nil {
+	if err := k.call(ctx, http.MethodPost, "auth/token/create", root, map[string]any{"policies": []string{"tarmac-platform"},
+		"period": "768h", "no_parent": true, "display_name": "tarmac-platform"}, &tok); err != nil {
 		return err
 	}
 	k.token = tok.Auth.ClientToken

@@ -1,5 +1,5 @@
 // Counts visits in a file under $DATA_DIR (default /data). Attach a volume there and the
-// count survives redeploys: neo volume add /data
+// count survives redeploys: tarmac volume add /data
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");

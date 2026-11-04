@@ -1,7 +1,7 @@
 package main
 
 // Password resets. Asking for one always looks the same, whether or not the email has an
-// account, so it can't be used to find out who's signed up. A reset link (neor_...) works
+// account, so it can't be used to find out who's signed up. A reset link (tmr_...) works
 // once, for an hour; using it sets the new password and ends the user's dashboard
 // sessions. API tokens keep working, so CI isn't broken by a forgotten password.
 
@@ -20,7 +20,7 @@ const (
 	resetLifetime  = time.Hour
 	resetsPerHour  = 3 // per account; more requests are quietly dropped
 	resetLinkPath  = "/reset/"
-	resetTokenPref = "neor_"
+	resetTokenPref = "tmr_"
 )
 
 // requestReset emails a reset link if the address has an account. It never says which.

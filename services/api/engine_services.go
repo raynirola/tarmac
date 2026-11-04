@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"neocloud/api/engines"
+	"tarmac/api/engines"
 )
 
 const (
@@ -221,7 +221,7 @@ func (s *server) startEngine(ctx context.Context, svc Service) error {
 		return err
 	}
 	ctx = withNode(ctx, n)
-	if strings.HasPrefix(spec.Image, "neo/") { // built here (the point-in-time archiver); a node pulls public images itself
+	if strings.HasPrefix(spec.Image, "tarmac/") { // built here (the point-in-time archiver); a node pulls public images itself
 		if err := ensureImage(ctx, n, spec.Image, io.Discard); err != nil {
 			return err
 		}
@@ -236,7 +236,7 @@ func (s *server) startEngine(ctx context.Context, svc Service) error {
 		}
 		args := []string{"run", "-d", "--name", container, "--restart", "unless-stopped",
 			"--network", envNetwork(svc.env), "--network-alias", svc.Name,
-			"--label", "neo.service=" + svc.ID, "--label", "neo.engine=" + svc.Engine,
+			"--label", "tarmac.service=" + svc.ID, "--label", "tarmac.engine=" + svc.Engine,
 			"--env-file", envFile, "-v", engineVolume(svc) + ":" + spec.DataDir,
 			// For tools and tunnels, not other containers: loopback here; a remote node's own
 			// address, which only the platform reaches (through the SOCKS proxy).

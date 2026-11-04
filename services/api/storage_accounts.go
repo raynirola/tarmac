@@ -32,7 +32,7 @@ var storageSetup sync.Mutex // one account change at a time
 
 // weedShell runs one SeaweedFS shell command in the store's container.
 func weedShell(ctx context.Context, command string) error {
-	cmd := exec.CommandContext(ctx, "docker", "exec", "-i", env("S3_CONTAINER", "neocloud-s3-1"), "weed", "shell")
+	cmd := exec.CommandContext(ctx, "docker", "exec", "-i", env("S3_CONTAINER", "tarmac-s3-1"), "weed", "shell")
 	cmd.Stdin = strings.NewReader(command + "\n")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -58,7 +58,7 @@ func platformStorageCredentials() *s3Credentials {
 func ensurePlatformAccount(ctx context.Context, c *s3Credentials) error {
 	storageSetup.Lock()
 	defer storageSetup.Unlock()
-	return weedShell(ctx, fmt.Sprintf("s3.configure -user=neocloud-platform -access_key=%s -secret_key=%s -actions=Admin -apply", c.AccessKey, c.SecretKey))
+	return weedShell(ctx, fmt.Sprintf("s3.configure -user=tarmac-platform -access_key=%s -secret_key=%s -actions=Admin -apply", c.AccessKey, c.SecretKey))
 }
 
 func randomKey(n int, upper bool) string {
@@ -72,7 +72,7 @@ func randomKey(n int, upper bool) string {
 
 // bucketName is a workspace's bucket: lowercase, hyphens (bucket names can't have _).
 func bucketName(wsID string) string {
-	return "neo-ws-" + strings.ToLower(strings.ReplaceAll(wsID, "_", "-"))
+	return "tarmac-ws-" + strings.ToLower(strings.ReplaceAll(wsID, "_", "-"))
 }
 
 // workspaceStorage is the workspace's bucket and the credentials that reach only it,
@@ -91,7 +91,7 @@ func (s *server) workspaceStorage(ctx context.Context, wsID string) (string, s3C
 		return "", s3Credentials{}, errors.New("per-workspace storage needs S3_ACCESS_KEY and S3_SECRET_KEY")
 	}
 	bucket = bucketName(wsID)
-	c := s3Credentials{AccessKey: "NEOWS" + randomKey(15, true), SecretKey: randomKey(30, false)}
+	c := s3Credentials{AccessKey: "TMWS" + randomKey(16, true), SecretKey: randomKey(30, false)}
 	if err := s.store.ensureBucket(ctx, bucket); err != nil {
 		return "", c, err
 	}

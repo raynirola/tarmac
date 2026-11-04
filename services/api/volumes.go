@@ -58,7 +58,7 @@ func (s *server) prepareVolumes(ctx context.Context, svc Service) ([]Volume, err
 		return nil, err
 	}
 	for _, v := range vols {
-		if _, err := dockerOutput(ctx, "volume", "create", "--label", "neo.service="+svc.ID, "--label", "neo.volume="+v.ID, volumeName(v)); err != nil {
+		if _, err := dockerOutput(ctx, "volume", "create", "--label", "tarmac.service="+svc.ID, "--label", "tarmac.volume="+v.ID, volumeName(v)); err != nil {
 			return nil, err
 		}
 	}
@@ -72,7 +72,7 @@ func (s *server) pruneVolumes(ctx context.Context, svc Service) {
 }
 
 func (s *server) pruneVolumesOn(ctx context.Context, svc Service) {
-	out, err := dockerOutput(ctx, "volume", "ls", "-q", "--filter", "label=neo.service="+svc.ID)
+	out, err := dockerOutput(ctx, "volume", "ls", "-q", "--filter", "label=tarmac.service="+svc.ID)
 	if err != nil || out == "" {
 		return
 	}

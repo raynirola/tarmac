@@ -16,7 +16,7 @@ func (rabbitmq) Name() string       { return "RabbitMQ" }
 func (rabbitmq) Versions() []string { return []string{"4"} }
 
 func (rabbitmq) NewCredentials(string) Credentials {
-	return Credentials{"user": "neo", "password": Password()}
+	return Credentials{"user": "tarmac", "password": Password()}
 }
 
 func (rabbitmq) Container(version string, c Credentials) Container {
@@ -79,6 +79,6 @@ func (rabbitmq) ApplyCommands(_ Credentials, s map[string]string) [][]string {
 	}
 	return [][]string{
 		{"rabbitmqctl", "update_vhost_metadata", "/", "--default-queue-type", "quorum"},
-		{"rabbitmqctl", "set_policy", "--apply-to", "queues", "--priority", "0", "neo-settings", ".*", "{" + strings.Join(def, ",") + "}"},
+		{"rabbitmqctl", "set_policy", "--apply-to", "queues", "--priority", "0", "tarmac-settings", ".*", "{" + strings.Join(def, ",") + "}"},
 	}
 }

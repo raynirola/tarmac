@@ -74,10 +74,10 @@ func TestStreams(t *testing.T) {
 		plain := make([]byte, size)
 		rand.Read(plain)
 		var enc bytes.Buffer
-		if err := k.sealStream(ctx, "ws_a", "neo-backups/x", &enc, bytes.NewReader(plain)); err != nil {
+		if err := k.sealStream(ctx, "ws_a", "tarmac-backups/x", &enc, bytes.NewReader(plain)); err != nil {
 			t.Fatal(err)
 		}
-		r, err := k.openStream(ctx, "ws_a", "neo-backups/x", bytes.NewReader(enc.Bytes()))
+		r, err := k.openStream(ctx, "ws_a", "tarmac-backups/x", bytes.NewReader(enc.Bytes()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -87,12 +87,12 @@ func TestStreams(t *testing.T) {
 		}
 		if size > chunkSize { // truncating at a chunk boundary must fail, not end early
 			cut := enc.Bytes()[:len(streamMagic)+16+chunkSize+16]
-			r, _ := k.openStream(ctx, "ws_a", "neo-backups/x", bytes.NewReader(cut))
+			r, _ := k.openStream(ctx, "ws_a", "tarmac-backups/x", bytes.NewReader(cut))
 			if _, err := io.ReadAll(r); err == nil {
 				t.Errorf("size %d: a truncated object decrypted", size)
 			}
 		}
-		for _, wrong := range []struct{ ws, name string }{{"ws_b", "neo-backups/x"}, {"ws_a", "neo-backups/y"}} {
+		for _, wrong := range []struct{ ws, name string }{{"ws_b", "tarmac-backups/x"}, {"ws_a", "tarmac-backups/y"}} {
 			r, _ := k.openStream(ctx, wrong.ws, wrong.name, bytes.NewReader(enc.Bytes()))
 			if _, err := io.ReadAll(r); err == nil {
 				t.Errorf("size %d: opened with %s/%s", size, wrong.ws, wrong.name)
@@ -100,7 +100,7 @@ func TestStreams(t *testing.T) {
 		}
 	}
 	// Objects stored before encryption pass through.
-	r, _ := k.openStream(ctx, "ws_a", "neo-sources/old", strings.NewReader("plain tarball"))
+	r, _ := k.openStream(ctx, "ws_a", "tarmac-sources/old", strings.NewReader("plain tarball"))
 	if b, _ := io.ReadAll(r); string(b) != "plain tarball" {
 		t.Errorf("legacy object: %q", b)
 	}

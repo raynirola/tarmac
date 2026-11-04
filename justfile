@@ -1,6 +1,6 @@
 set dotenv-load
 
-vm := "neo"
+vm := "tarmac"
 
 # Project-scoped Docker CLI config, talking straight to the Colima VM's daemon.
 export DOCKER_CONFIG := justfile_directory() / ".docker"
@@ -20,13 +20,13 @@ dev: cli
     #!/usr/bin/env bash
     set -euo pipefail
     trap 'kill 0' EXIT
-    go build -o .tools/bin/neo-api ./services/api
-    go build -o .tools/bin/neo-edge ./services/edge
-    .tools/bin/neo-edge & .tools/bin/neo-api & wait
+    go build -o .tools/bin/tarmac-api ./services/api
+    go build -o .tools/bin/tarmac-edge ./services/edge
+    .tools/bin/tarmac-edge & .tools/bin/tarmac-api & wait
 
-# Build the neo CLI into .tools/bin (add it to PATH to run `neo` anywhere)
+# Build the tarmac CLI into .tools/bin (add it to PATH to run `tarmac` anywhere)
 cli:
-    go build -o .tools/bin/neo ./cli
+    go build -o .tools/bin/tarmac ./cli
 
 # Start the Linux dev VM (Colima, Apple Virtualization, nested KVM for Firecracker)
 vm-up:
@@ -66,8 +66,8 @@ api:
 edge:
     go run ./services/edge
 
-# Run the neo CLI, e.g. `just neo deploy examples/node-hello`
-neo *args:
+# Run the tarmac CLI, e.g. `just tarmac deploy examples/node-hello`
+tarmac *args:
     go run ./cli {{args}}
 
 # Install Firecracker + a test kernel/rootfs inside the dev VM

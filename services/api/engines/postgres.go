@@ -17,7 +17,7 @@ func (postgres) Name() string       { return "PostgreSQL" }
 func (postgres) Versions() []string { return []string{"18", "17", "16"} }
 
 func (postgres) NewCredentials(dbName string) Credentials {
-	return Credentials{"user": "neo", "password": Password(), "database": strings.ReplaceAll(dbName, "-", "_")}
+	return Credentials{"user": "tarmac", "password": Password(), "database": strings.ReplaceAll(dbName, "-", "_")}
 }
 
 func (postgres) Container(version string, c Credentials) Container {
@@ -149,9 +149,9 @@ func (postgres) ReplicationSetup(c Credentials) [][]string {
 const postgresReplicaScript = `set -e
 export PGPASSWORD="$POSTGRES_PASSWORD"
 if [ ! -s "$PGDATA/PG_VERSION" ]; then
-  until pg_isready -q -h "$NEO_PRIMARY" -U "$POSTGRES_USER"; do sleep 1; done
+  until pg_isready -q -h "$TARMAC_PRIMARY" -U "$POSTGRES_USER"; do sleep 1; done
   mkdir -p "$PGDATA" && chown postgres:postgres "$PGDATA" && chmod 700 "$PGDATA"
-  gosu postgres pg_basebackup -h "$NEO_PRIMARY" -U "$POSTGRES_USER" -D "$PGDATA" -R -X stream
+  gosu postgres pg_basebackup -h "$TARMAC_PRIMARY" -U "$POSTGRES_USER" -D "$PGDATA" -R -X stream
 fi
 exec gosu postgres postgres -c hot_standby=on`
 
@@ -159,7 +159,7 @@ func (p postgres) ReplicaContainer(version string, c Credentials, primaryHost st
 	spec := p.Container(version, c)
 	spec.Entrypoint = "/bin/sh"
 	spec.Args = []string{"-c", postgresReplicaScript}
-	spec.Env["NEO_PRIMARY"] = primaryHost
+	spec.Env["TARMAC_PRIMARY"] = primaryHost
 	return spec
 }
 
@@ -186,7 +186,7 @@ const (
 )
 
 func (postgres) ArchiverImage(version string) (string, string) {
-	return "neo/postgres-walg:" + version + "-" + walgVersion, `FROM postgres:` + version + `
+	return "tarmac/postgres-walg:" + version + "-" + walgVersion, `FROM postgres:` + version + `
 ARG TARGETARCH
 RUN set -eu; \
   case "$TARGETARCH" in \
@@ -242,23 +242,23 @@ func (postgres) ArchiverStatus(c Credentials) []string {
 
 // The recovering container's first start: fetch the base backup into the empty data
 // directory, then let Postgres replay the log from the source archive up to the target
-// and promote. The source archive's settings are passed as NEO_FROM_* variables.
+// and promote. The source archive's settings are passed as TARMAC_FROM_* variables.
 const postgresRecoverScript = `set -e
 if [ ! -s "$PGDATA/PG_VERSION" ]; then
   mkdir -p "$PGDATA" && chown postgres:postgres "$PGDATA" && chmod 700 "$PGDATA"
-  gosu postgres env WALG_S3_PREFIX="$NEO_FROM_PREFIX" WALG_LIBSODIUM_KEY="$NEO_FROM_KEY" wal-g backup-fetch "$PGDATA" "$NEO_FROM_BACKUP"
+  gosu postgres env WALG_S3_PREFIX="$TARMAC_FROM_PREFIX" WALG_LIBSODIUM_KEY="$TARMAC_FROM_KEY" wal-g backup-fetch "$PGDATA" "$TARMAC_FROM_BACKUP"
   gosu postgres touch "$PGDATA/recovery.signal"
   {
-    echo "restore_command = 'env WALG_S3_PREFIX=$NEO_FROM_PREFIX WALG_LIBSODIUM_KEY=$NEO_FROM_KEY wal-g wal-fetch %f %p'"
-    echo "recovery_target_time = '$NEO_TARGET_TIME'"
+    echo "restore_command = 'env WALG_S3_PREFIX=$TARMAC_FROM_PREFIX WALG_LIBSODIUM_KEY=$TARMAC_FROM_KEY wal-g wal-fetch %f %p'"
+    echo "recovery_target_time = '$TARMAC_TARGET_TIME'"
     echo "recovery_target_action = 'promote'"
   } >> "$PGDATA/postgresql.auto.conf"
 fi
 exec docker-entrypoint.sh "$@"`
 
 func (postgres) Recover(spec *Container, from map[string]string, backup string, target time.Time) {
-	spec.Env["NEO_FROM_PREFIX"], spec.Env["NEO_FROM_KEY"] = from["WALG_S3_PREFIX"], from["WALG_LIBSODIUM_KEY"]
-	spec.Env["NEO_FROM_BACKUP"], spec.Env["NEO_TARGET_TIME"] = backup, target.UTC().Format("2006-01-02 15:04:05.999999-07")
+	spec.Env["TARMAC_FROM_PREFIX"], spec.Env["TARMAC_FROM_KEY"] = from["WALG_S3_PREFIX"], from["WALG_LIBSODIUM_KEY"]
+	spec.Env["TARMAC_FROM_BACKUP"], spec.Env["TARMAC_TARGET_TIME"] = backup, target.UTC().Format("2006-01-02 15:04:05.999999-07")
 	spec.Entrypoint = "/bin/sh"
 	spec.Args = append([]string{"-c", postgresRecoverScript, "recover"}, spec.Args...)
 }

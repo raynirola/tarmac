@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"neocloud/api/engines"
+	"tarmac/api/engines"
 )
 
 var namePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`)
@@ -243,7 +243,7 @@ func (s *server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleUpdateProject takes {"name"}. Its apps' domains follow (web-shop.localhost becomes
-// web-store.localhost); NEO_PROJECT changes on each service's next deploy.
+// web-store.localhost); TARMAC_PROJECT changes on each service's next deploy.
 func (s *server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 	var req struct{ Name string }
 	if err := decodeJSON(r, &req); err != nil {
@@ -358,7 +358,7 @@ func (s *server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if req.Cluster != "" && fleet.clusters[req.Cluster] == nil {
-		writeErr(w, badRequestf("no cluster %q; see neo nodes", req.Cluster))
+		writeErr(w, badRequestf("no cluster %q; see tarmac nodes", req.Cluster))
 		return
 	}
 	e, err := s.createEnvironment(ctx, p, req.Name)
@@ -493,7 +493,7 @@ func (s *server) makeDefault(ctx context.Context, p Project, e Environment) (Env
 
 // refreshDomains regenerates the domains of an environment's apps after it's renamed or
 // its default status changes, and moves live routes to the new names. Running apps keep
-// their old NEO_PUBLIC_URL until their next deploy.
+// their old TARMAC_PUBLIC_URL until their next deploy.
 func (s *server) refreshDomains(ctx context.Context, e Environment) error {
 	svcs, err := s.listServices(ctx, e)
 	if err != nil {
@@ -881,7 +881,7 @@ func (s *server) teardownService(ctx context.Context, svc Service) error {
 		return err
 	}
 	defer unlock()
-	removeLabelled(ctx, "neo.service="+svc.ID) // on whichever nodes it ran
+	removeLabelled(ctx, "tarmac.service="+svc.ID) // on whichever nodes it ran
 	return s.deleteRoutes(ctx, svc)
 }
 
@@ -918,16 +918,18 @@ func (s *server) teardownEnvironment(ctx context.Context, e Environment) error {
 // Docker names, built from slugs, which never change.
 // Docker names use IDs, which never change, so environments can be renamed under
 // running containers. Containers carry readable labels for people.
-func envNetwork(e Environment) string    { return "neo-" + e.ID }
-func engineContainer(svc Service) string { return "neo-" + svc.ID }
+func envNetwork(e Environment) string    { return "tarmac-" + e.ID }
+func engineContainer(svc Service) string { return "tarmac-" + svc.ID }
 
-// engineVolume holds a database's data: neo-<id>-data, unless a major version upgrade
+// engineVolume holds a database's data: tarmac-<id>-data, unless a major version upgrade
 // or a failover moved it (Service.DataVolume).
 func engineVolume(svc Service) string {
 	if svc.DataVolume != "" {
 		return svc.DataVolume
 	}
-	return "neo-" + svc.ID + "-data"
+	return "tarmac-" + svc.ID + "-data"
 }
-func appContainer(svc Service, deployment string) string { return "neo-" + svc.ID + "-" + deployment }
-func imageName(svc Service, deployment string) string    { return "neo/" + svc.ID + ":" + deployment }
+func appContainer(svc Service, deployment string) string {
+	return "tarmac-" + svc.ID + "-" + deployment
+}
+func imageName(svc Service, deployment string) string { return "tarmac/" + svc.ID + ":" + deployment }

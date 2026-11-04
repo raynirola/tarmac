@@ -26,7 +26,7 @@ func TestPlaceOn(t *testing.T) {
 		f.nodes[id] = n
 	}
 	f.nodes[localNode] = &node{ID: localNode, Cluster: localNode}
-	f.where["neo-svc_a-1"], f.where["neo-svc_b-1"] = "n1", "n1" // n1 is busiest
+	f.where["tarmac-svc_a-1"], f.where["tarmac-svc_b-1"] = "n1", "n1" // n1 is busiest
 	got, err := f.placeOn("c", 3)
 	if err != nil {
 		t.Fatal(err)

@@ -19,7 +19,7 @@ CREATE TABLE backups (
 	service_id  text NOT NULL REFERENCES services (id) ON DELETE CASCADE,
 	trigger     text NOT NULL,                -- manual, schedule
 	status      text NOT NULL,                -- running, completed, failed
-	object_key  text NOT NULL DEFAULT '',     -- in the neo-backups bucket
+	object_key  text NOT NULL DEFAULT '',     -- in the tarmac-backups bucket
 	size_bytes  bigint NOT NULL DEFAULT 0,
 	error       text NOT NULL DEFAULT '',
 	started_at  timestamptz NOT NULL DEFAULT now(),

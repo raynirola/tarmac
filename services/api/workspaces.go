@@ -155,7 +155,7 @@ func (s *server) invite(ctx context.Context, email, roleName string) (Invitation
 	if err := need(ctx, max(roleAdmin, r)); err != nil { // only owners can invite owners
 		return Invitation{}, err
 	}
-	token, hash := newSecret("neoi_")
+	token, hash := newSecret("tmi_")
 	inv := Invitation{ID: "inv_" + newID(), Email: email, Role: roleName, ExpiresAt: time.Now().Add(invitationLifetime).UTC(),
 		Token: token, URL: s.dashboardURL + "/invite/" + token}
 	_, err := s.db.Exec(ctx,

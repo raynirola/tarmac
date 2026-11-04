@@ -30,7 +30,7 @@ import (
 
 	"golang.org/x/crypto/hkdf"
 
-	"neocloud/api/engines"
+	"tarmac/api/engines"
 )
 
 const (
@@ -68,7 +68,7 @@ func (s *server) archiveEnv(ctx context.Context, svc Service) (map[string]string
 		return nil, err
 	}
 	key := make([]byte, 32)
-	if _, err := io.ReadFull(hkdf.New(sha256.New, dek, nil, []byte("neo pitr archive "+svc.ID)), key); err != nil {
+	if _, err := io.ReadFull(hkdf.New(sha256.New, dek, nil, []byte("tarmac pitr archive "+svc.ID)), key); err != nil {
 		return nil, err
 	}
 	bucket, creds, err := s.workspaceStorage(ctx, svc.env.project.WorkspaceID)
@@ -172,7 +172,7 @@ func (s *server) withArchiver(ctx context.Context, svc Service, archive map[stri
 	}
 	var stdout, stderr bytes.Buffer
 	c := dockerCmd(withNode(ctx, n), append([]string{"run", "--rm", "--add-host", gatewayHost, "--env-file", envFile,
-		"--label", "neo.archiver=" + svc.ID, image}, cmd...)...)
+		"--label", "tarmac.archiver=" + svc.ID, image}, cmd...)...)
 	c.Stdout, c.Stderr = &stdout, &stderr
 	if err := c.Run(); err != nil {
 		return nil, fmt.Errorf("%s: %w: %s", strings.Join(cmd, " "), err, lastLine(stderr.String()))
@@ -402,7 +402,7 @@ func (s *server) restorePITR(ctx context.Context, src Service, target time.Time,
 	case !ok:
 		return Service{}, badRequestf("%s databases don't support point-in-time restore yet", src.Engine)
 	case !src.PITR:
-		return Service{}, conflictf("point-in-time restore isn't on for %s; turn it on with neo db pitr %s on", src.Name, src.Name)
+		return Service{}, conflictf("point-in-time restore isn't on for %s; turn it on with tarmac db pitr %s on", src.Name, src.Name)
 	case target.After(time.Now()):
 		return Service{}, badRequestf("%s is in the future", target.UTC().Format(time.RFC3339))
 	}

@@ -140,7 +140,7 @@ var accountPage = page(accountHTML)
 const accountHTML = `{{define "crumbs"}}<span class="sep">/</span><span>Account</span>{{end}}
 {{define "content"}}
 <h1>Account</h1>
-{{with .NewToken}}<p class="flash">New API token "{{$.NewTokenName}}". Copy it now; it isn't shown again:<br><code>{{.}}</code><br>Use it as <code>NEO_TOKEN</code> in CI.</p>{{end}}
+{{with .NewToken}}<p class="flash">New API token "{{$.NewTokenName}}". Copy it now; it isn't shown again:<br><code>{{.}}</code><br>Use it as <code>TARMAC_TOKEN</code> in CI.</p>{{end}}
 <h2>Profile</h2>
 <div class="card rows">
 <form class="row" method="post" action="/account/profile">
@@ -162,7 +162,7 @@ const accountHTML = `{{define "crumbs"}}<span class="sep">/</span><span>Account<
 {{range .Tokens}}<tr><td>{{.Name}} <code class="muted">{{.ID}}</code></td><td class="muted">{{ago .CreatedAt}}</td><td class="muted">{{with .LastUsedAt}}{{ago .}}{{else}}never{{end}}</td>
 <td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions for {{.Name}}">⋯</summary><div class="menu-body">
   <form method="post" action="/account/tokens/{{.ID}}/revoke" onsubmit="return confirm('Revoke ' + {{.Name}} + '? Anything using it stops working.')"><button class="link bad">Revoke</button></form></div></details></td></tr>{{end}}
-</table></div>{{else}}<p class="muted">No tokens yet. Create one for CI, or sign in from a terminal with <code>neo login</code>.</p>{{end}}
+</table></div>{{else}}<p class="muted">No tokens yet. Create one for CI, or sign in from a terminal with <code>tarmac login</code>.</p>{{end}}
 <dialog class="modal" id="new-token" aria-labelledby="new-token-title"><form class="form" method="post" action="/account/tokens">
   <h2 id="new-token-title">Create an API token</h2>
   <label>Name<input name="name" placeholder="e.g. github-actions"></label>

@@ -170,7 +170,7 @@ func (g *githubApp) request(ctx context.Context, method, path, token string, bod
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	req.Header.Set("User-Agent", "neocloud/"+g.slug)
+	req.Header.Set("User-Agent", "tarmac/"+g.slug)
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -309,7 +309,7 @@ func (g *githubApp) exchangeCode(ctx context.Context, code, redirect string) (st
 		return "", err
 	}
 	if out.AccessToken == "" {
-		return "", badRequestf("GitHub sign-in failed: %s Start again from neocloud.", orNone2(out.ErrorDescription, out.Error))
+		return "", badRequestf("GitHub sign-in failed: %s Start again from tarmac.", orNone2(out.ErrorDescription, out.Error))
 	}
 	return out.AccessToken, nil
 }
@@ -538,7 +538,7 @@ func (g *githubApp) pollDevice(ctx context.Context, deviceCode string) (string, 
 	case "authorization_pending", "slow_down":
 		return "", errDevicePending
 	case "expired_token":
-		return "", badRequestf("the code expired; run neo login --github again")
+		return "", badRequestf("the code expired; run tarmac login --github again")
 	case "access_denied":
 		return "", &apiError{http.StatusForbidden, "GitHub sign-in was cancelled"}
 	default:

@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"neocloud/api/engines"
+	"tarmac/api/engines"
 )
 
 const (
@@ -29,7 +29,7 @@ const (
 // settings and read replicas.
 func checkEngineSettings(svc Service, set serviceSettings) error {
 	if set.StartCommand != nil || set.PreDeploy != nil || set.Schedule != nil || set.HealthcheckPath != nil || set.Replicas != nil {
-		return badRequestf("%s is a %s; it has engine settings (neo db set) instead", svc.Name, svc.Type)
+		return badRequestf("%s is a %s; it has engine settings (tarmac db set) instead", svc.Name, svc.Type)
 	}
 	e, ok := engines.Get(svc.Engine)
 	if !ok {
@@ -156,7 +156,7 @@ func runInContainer(ctx context.Context, container string, cmds [][]string) erro
 	return nil
 }
 
-func replicaContainer(svc Service, i int) string { return fmt.Sprintf("neo-%s-r%d", svc.ID, i) }
+func replicaContainer(svc Service, i int) string { return fmt.Sprintf("tarmac-%s-r%d", svc.ID, i) }
 func replicaHost(svc Service) string             { return svc.Name + "-replica" }
 
 // newReplicaVolume names a fresh volume for a new replica i: never one that exists, like
@@ -187,7 +187,7 @@ func volumeExists(ctx context.Context, name string) bool {
 
 // runningReplicas counts a service's read replica containers.
 func runningReplicas(ctx context.Context, svc Service) int {
-	names, _ := labelled(ctx, "label=neo.replica-of="+svc.ID)
+	names, _ := labelled(ctx, "label=tarmac.replica-of="+svc.ID)
 	return len(names)
 }
 
@@ -252,7 +252,7 @@ func (s *server) startReplica(ctx context.Context, svc Service, rep engines.Repl
 		n = nodes[0]
 	}
 	ctx = withNode(ctx, n)
-	labels := []string{"--label", "neo.service=" + svc.ID, "--label", "neo.replica-of=" + svc.ID, "--label", "neo.replica=" + strconv.Itoa(i)}
+	labels := []string{"--label", "tarmac.service=" + svc.ID, "--label", "tarmac.replica-of=" + svc.ID, "--label", "tarmac.replica=" + strconv.Itoa(i)}
 	if _, err := dockerOutput(ctx, append(append([]string{"volume", "create"}, labels...), volume)...); err != nil {
 		return err
 	}
@@ -287,5 +287,5 @@ func (s *server) startReplica(ctx context.Context, svc Service, rep engines.Repl
 
 // removeReplicas deletes all of a service's replicas and their data.
 func removeReplicas(ctx context.Context, svc Service) {
-	removeLabelled(ctx, "neo.replica-of="+svc.ID)
+	removeLabelled(ctx, "tarmac.replica-of="+svc.ID)
 }

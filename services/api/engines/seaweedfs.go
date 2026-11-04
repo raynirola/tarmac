@@ -20,13 +20,13 @@ func (seaweedfs) NewCredentials(name string) Credentials {
 	if len(bucket) < 3 { // S3 bucket names are 3-63 characters
 		bucket += "-bucket"
 	}
-	return Credentials{"access_key": "neo" + Password()[:12], "secret_key": Password(), "bucket": bucket}
+	return Credentials{"access_key": "tarmac" + Password()[:12], "secret_key": Password(), "bucket": bucket}
 }
 
 // The S3 gateway reads its credentials from a JSON file, written from the environment at start.
-const seaweedS3Config = `printf '{"identities":[{"name":"neo","credentials":[{"accessKey":"%s","secretKey":"%s"}],` +
-	`"actions":["Admin","Read","Write","List","Tagging"]}]}' "$S3_ACCESS_KEY" "$S3_SECRET_KEY" > /etc/neo-s3.json && ` +
-	`exec weed server -dir=/data -ip.bind=0.0.0.0 -s3 -s3.port=8333 -s3.config=/etc/neo-s3.json`
+const seaweedS3Config = `printf '{"identities":[{"name":"tarmac","credentials":[{"accessKey":"%s","secretKey":"%s"}],` +
+	`"actions":["Admin","Read","Write","List","Tagging"]}]}' "$S3_ACCESS_KEY" "$S3_SECRET_KEY" > /etc/tarmac-s3.json && ` +
+	`exec weed server -dir=/data -ip.bind=0.0.0.0 -s3 -s3.port=8333 -s3.config=/etc/tarmac-s3.json`
 
 func (seaweedfs) Container(version string, c Credentials) Container {
 	return Container{

@@ -1,14 +1,14 @@
-# neocloud
+# tarmac
 
-A developer cloud platform (PaaS) in the style of Railway and Laravel Cloud: point it at your app's folder, and it builds it, runs it and gives it a URL, along with databases, caches, workers and environments. Design: [../neocloud-paas-system-design.md](../neocloud-paas-system-design.md). Roadmap: [docs/roadmap.md](docs/roadmap.md).
+A developer cloud platform (PaaS) in the style of Railway and Laravel Cloud: point it at your app's folder, and it builds it, runs it and gives it a URL, along with databases, caches, workers and environments. Design: [../tarmac-paas-system-design.md](../tarmac-paas-system-design.md). Roadmap: [docs/roadmap.md](docs/roadmap.md).
 
 ```bash
 cd my-app
-neo deploy
+tarmac deploy
 # Deploying ~/code/my-app to my-app/production/my-app (59 files)
 # ==> no Dockerfile found, detecting the app with Railpack
 # ==> building image
-# ==> starting app neo-svc_3f9a1c2b7e-c922fa23f5 with 9 variables
+# ==> starting app tarmac-svc_3f9a1c2b7e-c922fa23f5 with 9 variables
 # ==> waiting for the app to answer HTTP on $PORT (8080)
 # ✓ my-app is live at http://my-app.localhost
 ```
@@ -18,11 +18,11 @@ neo deploy
 Sign up first; the first account owns everything already on the platform:
 
 ```bash
-neo signup --email you@example.com      # prompts for a password; or open http://localhost:8080
-neo whoami
+tarmac signup --email you@example.com      # prompts for a password; or open http://localhost:8080
+tarmac whoami
 ```
 
-Then `neo login` on other machines, and an API token (`neo tokens create github-actions`, used as `NEO_TOKEN`) in CI.
+Then `tarmac login` on other machines, and an API token (`tarmac tokens create github-actions`, used as `TARMAC_TOKEN`) in CI.
 
 ## The model
 
@@ -43,39 +43,39 @@ Workspace ─► Project ─► Environment ─► Service ─► Deployment
 
 ## What works today
 
-- **`neo deploy`** uploads a folder (honoring `.gitignore`), builds it with its `Dockerfile` or with [Railpack](https://railpack.com) auto-detection (Node, Python, PHP/Laravel, Go, Ruby, ...), and switches traffic only once the new version answers HTTP. A failed deploy leaves the current one serving.
-- **Folder links**: `neo link -p shop -s web` remembers which project, environment and service a folder deploys to. It's stored in `~/.config/neo/links.json`, not in your repo.
-- **Variables at three levels**: project-wide (`--shared`), environment-wide (`--env-wide`) and per service. Later levels win, then linked databases, then platform variables (`PORT`, `NEO_PROJECT`, `NEO_ENVIRONMENT`, `NEO_SERVICE`, `NEO_PUBLIC_URL`, ...). Changing variables redeploys exactly the live services they affect, with no rebuild.
+- **`tarmac deploy`** uploads a folder (honoring `.gitignore`), builds it with its `Dockerfile` or with [Railpack](https://railpack.com) auto-detection (Node, Python, PHP/Laravel, Go, Ruby, ...), and switches traffic only once the new version answers HTTP. A failed deploy leaves the current one serving.
+- **Folder links**: `tarmac link -p shop -s web` remembers which project, environment and service a folder deploys to. It's stored in `~/.config/tarmac/links.json`, not in your repo.
+- **Variables at three levels**: project-wide (`--shared`), environment-wide (`--env-wide`) and per service. Later levels win, then linked databases, then platform variables (`PORT`, `TARMAC_PROJECT`, `TARMAC_ENVIRONMENT`, `TARMAC_SERVICE`, `TARMAC_PUBLIC_URL`, ...). Changing variables redeploys exactly the live services they affect, with no rebuild.
 - **Databases, caches, queues and storage**: Postgres, MySQL, Valkey (Redis-compatible), RabbitMQ, and SeaweedFS (S3-compatible, one bucket per service). Linking one injects its connection variables (`DATABASE_URL`, Laravel's `DB_*`, `REDIS_*`, `AMQP_URL`, `AWS_*`/`S3_*`) and the PHP extensions its clients need.
 - **Variable references**: `MY_DB=${{postgres.DATABASE_URL}}` reads another service's variable (no link needed), and `${{shared.KEY}}` reads a project-wide one. A reference that can't be resolved fails the deploy with the reason, and the old version keeps serving.
-- **Scheduled jobs**: `neo service create nightly --cron "0 3 * * *" --start "php artisan app:cleanup"`, then `neo deploy -s nightly`. Runs use the live image and config, never overlap, and keep their output (`neo runs`, `neo run` to run now). Schedules are UTC.
-- **Volumes**: `neo volume add /data` mounts a persistent directory from the next deploy. Services with volumes stop the old deployment before starting the new one, so there are never two writers (a short outage), and restart it if the new one fails.
-- **Healthcheck paths**: `neo config set healthcheck /up` makes an app return 2xx/3xx there before traffic switches.
-- **Custom domains and HTTPS**: `neo domain add shop.localhost` (any `*.localhost` name works in browsers with no DNS setup). Every domain is also served over HTTPS with certificates from a local CA, created on first start; `neo ca` saves it and shows how to trust it.
-- **Replicas**: `neo scale 3` runs three containers per deployment, health-checked one by one, with round-robin load balancing at the edge.
-- **Live updates**: the dashboard's deployment, service, run and environment pages stream logs and status changes as they happen (one WebSocket, `/v1/stream`), and `neo deploy` / `neo db restart` follow the same stream.
-- **Log search**: `neo logs --search "timeout" --since 6h` searches the last 7 days of a service's output across every deployment and replica, even replaced ones; `--all` searches the whole environment and `--stream stderr` only errors. The service page has the same search box.
+- **Scheduled jobs**: `tarmac service create nightly --cron "0 3 * * *" --start "php artisan app:cleanup"`, then `tarmac deploy -s nightly`. Runs use the live image and config, never overlap, and keep their output (`tarmac runs`, `tarmac run` to run now). Schedules are UTC.
+- **Volumes**: `tarmac volume add /data` mounts a persistent directory from the next deploy. Services with volumes stop the old deployment before starting the new one, so there are never two writers (a short outage), and restart it if the new one fails.
+- **Healthcheck paths**: `tarmac config set healthcheck /up` makes an app return 2xx/3xx there before traffic switches.
+- **Custom domains and HTTPS**: `tarmac domain add shop.localhost` (any `*.localhost` name works in browsers with no DNS setup). Every domain is also served over HTTPS with certificates from a local CA, created on first start; `tarmac ca` saves it and shows how to trust it.
+- **Replicas**: `tarmac scale 3` runs three containers per deployment, health-checked one by one, with round-robin load balancing at the edge.
+- **Live updates**: the dashboard's deployment, service, run and environment pages stream logs and status changes as they happen (one WebSocket, `/v1/stream`), and `tarmac deploy` / `tarmac db restart` follow the same stream.
+- **Log search**: `tarmac logs --search "timeout" --since 6h` searches the last 7 days of a service's output across every deployment and replica, even replaced ones; `--all` searches the whole environment and `--stream stderr` only errors. The service page has the same search box.
 - **Builds** reuse cached layers (the deploy log says how many steps were reused), with dependency caches kept per project. Old images and build cache are cleaned up hourly, keeping each service's latest 5 builds for rollbacks.
-- **Network logs and metrics** (in ClickHouse, kept 7 days): `neo requests` lists recent requests with status, duration and which replica served them; `neo metrics` shows CPU, memory, requests, p95 latency and 5xx per minute. The dashboard shows the same as sparkline tiles and tables.
-- **Alerts**: `neo alert add error_rate 5 --for 5 --webhook https://hooks.slack.com/...` fires when the 5xx rate is above 5% over five minutes, records the state change and POSTs it (Slack-compatible). Metrics: `cpu`, `memory`, `error_rate`, `latency_p95`.
-- **Protected environments**: `neo env protect production` makes every deployment there, including variable-triggered redeploys, wait for `neo approve <id>` (or the dashboard's Approve button), and refuses deletes and restores until it's unprotected.
-- **Preview environments**: `neo preview pr-42 --from staging --ttl 48h` clones an environment that deletes itself, databases and all, when its lifetime ends.
-- **Promotion**: every upload's source is archived, so `neo promote <deployment> --to production` rebuilds exactly that code with production's config, and `neo rebuild` rebuilds in place (e.g. after linking a database that needs a PHP extension).
-- **Database backups**: `neo db backup db`, `neo db backups db`, `neo db restore <backup>` (or `-e qa --into db` to restore production data into another environment), and `neo db backup-schedule db "0 3 * * *" --keep 7`. Postgres and MySQL; stored in the platform's object storage.
-- **Engine settings**: `neo db settings cache` lists what an engine can do, and `neo db set cache maxmemory=256mb maxmemory-policy=allkeys-lru` changes it: cache eviction and persistence (Valkey), retries via delivery limits plus dead letters, TTLs and max lengths (RabbitMQ), and bucket lifecycle via `object_ttl` (S3).
-- **Point-in-time restore**: `neo db pitr db on` archives a Postgres database's log continuously; `neo db restore db --to-time "2026-11-04 08:39:09"` makes a new database with its data as it was then (any moment of the last week, to within a minute), leaving the original running.
-- **Multiple hosts**: list nodes in `var/nodes.json` (Docker hosts reached over SSH; see `deploy/nodes.example.json`) and environments in their cluster spread replicas across them, keep databases with their data, and reach each other over Swarm overlay networks. `neo nodes` shows them; `neo env create staging --cluster mini` picks where an environment runs.
+- **Network logs and metrics** (in ClickHouse, kept 7 days): `tarmac requests` lists recent requests with status, duration and which replica served them; `tarmac metrics` shows CPU, memory, requests, p95 latency and 5xx per minute. The dashboard shows the same as sparkline tiles and tables.
+- **Alerts**: `tarmac alert add error_rate 5 --for 5 --webhook https://hooks.slack.com/...` fires when the 5xx rate is above 5% over five minutes, records the state change and POSTs it (Slack-compatible). Metrics: `cpu`, `memory`, `error_rate`, `latency_p95`.
+- **Protected environments**: `tarmac env protect production` makes every deployment there, including variable-triggered redeploys, wait for `tarmac approve <id>` (or the dashboard's Approve button), and refuses deletes and restores until it's unprotected.
+- **Preview environments**: `tarmac preview pr-42 --from staging --ttl 48h` clones an environment that deletes itself, databases and all, when its lifetime ends.
+- **Promotion**: every upload's source is archived, so `tarmac promote <deployment> --to production` rebuilds exactly that code with production's config, and `tarmac rebuild` rebuilds in place (e.g. after linking a database that needs a PHP extension).
+- **Database backups**: `tarmac db backup db`, `tarmac db backups db`, `tarmac db restore <backup>` (or `-e qa --into db` to restore production data into another environment), and `tarmac db backup-schedule db "0 3 * * *" --keep 7`. Postgres and MySQL; stored in the platform's object storage.
+- **Engine settings**: `tarmac db settings cache` lists what an engine can do, and `tarmac db set cache maxmemory=256mb maxmemory-policy=allkeys-lru` changes it: cache eviction and persistence (Valkey), retries via delivery limits plus dead letters, TTLs and max lengths (RabbitMQ), and bucket lifecycle via `object_ttl` (S3).
+- **Point-in-time restore**: `tarmac db pitr db on` archives a Postgres database's log continuously; `tarmac db restore db --to-time "2026-11-04 08:39:09"` makes a new database with its data as it was then (any moment of the last week, to within a minute), leaving the original running.
+- **Multiple hosts**: list nodes in `var/nodes.json` (Docker hosts reached over SSH; see `deploy/nodes.example.json`) and environments in their cluster spread replicas across them, keep databases with their data, and reach each other over Swarm overlay networks. `tarmac nodes` shows them; `tarmac env create staging --cluster mini` picks where an environment runs.
 - **Isolation between workspaces**: each workspace builds in its own BuildKit builder, stores point-in-time archives in its own bucket with its own storage account, and its containers can't reach the platform's services or other workspaces' ports. The master key lives in a KMS (OpenBao).
 - **Encryption at rest**: variables, database credentials, deployment snapshots, webhook URLs, backups and source archives are encrypted with a key per workspace, wrapped by a master key in `var/keys/master.key` (back it up; rotate by adding a new key first).
-- **Read replicas**: `neo db replicas db 2` adds Postgres hot standbys at `db-replica`, and linked services get `DATABASE_READ_URL` and `DB_READ_HOST`.
-- **Accounts and workspaces**: `neo signup`, `neo login`, `neo workspace create|use`, `neo members invite <email> --role developer` (emails a one-time link, also printed; `neo join <link>`), `neo password forgot` / `neo password reset <link>`, `neo members role <email> admin`, and `neo tokens` for CI. The dashboard has the same: sign-in, a workspace switcher, and a workspace page with members, invitations, tokens, activity and usage.
-- **GitHub**: connect the GitHub App on the workspace page, then `neo github link owner/repo -s web --previews` deploys the branch now and on every push, with commit statuses, and gives each pull request a `pr-<n>` preview environment, listed in a comment on the PR. `--dir apps/web` builds a monorepo's subdirectory, `--wait-for-ci` deploys only after the commit's checks pass, `[skip deploy]` in a commit message skips it, and `neo github deploy v1.2.0` deploys any branch, tag or commit. Deploys show up as GitHub deployments with a "View deployment" link. Sign in with GitHub on the dashboard, or `neo login --github` in the terminal.
-- **Notifications**: `neo notify add https://hooks.slack.com/services/... --events deploy.failed,alert.firing -p shop` sends a workspace's events to Slack, or to any URL as signed JSON: deploys, approvals, alerts, failed job runs and backups. `neo notify` shows recent deliveries; `neo notify test <name>` sends one now.
-- **Audit log**: `neo audit` shows every change, and every refused one, by whom, via the CLI, dashboard or API, with the result.
-- **Usage**: `neo usage` reports CPU core-hours, memory GB-hours, egress, requests and backup storage per service, the basis for billing (phase 4d).
-- **Console**: `neo shell` opens an interactive shell in the live container (`--replica n`, or `-- <command>` for one command, also into databases), and the dashboard has a run-a-command console.
+- **Read replicas**: `tarmac db replicas db 2` adds Postgres hot standbys at `db-replica`, and linked services get `DATABASE_READ_URL` and `DB_READ_HOST`.
+- **Accounts and workspaces**: `tarmac signup`, `tarmac login`, `tarmac workspace create|use`, `tarmac members invite <email> --role developer` (emails a one-time link, also printed; `tarmac join <link>`), `tarmac password forgot` / `tarmac password reset <link>`, `tarmac members role <email> admin`, and `tarmac tokens` for CI. The dashboard has the same: sign-in, a workspace switcher, and a workspace page with members, invitations, tokens, activity and usage.
+- **GitHub**: connect the GitHub App on the workspace page, then `tarmac github link owner/repo -s web --previews` deploys the branch now and on every push, with commit statuses, and gives each pull request a `pr-<n>` preview environment, listed in a comment on the PR. `--dir apps/web` builds a monorepo's subdirectory, `--wait-for-ci` deploys only after the commit's checks pass, `[skip deploy]` in a commit message skips it, and `tarmac github deploy v1.2.0` deploys any branch, tag or commit. Deploys show up as GitHub deployments with a "View deployment" link. Sign in with GitHub on the dashboard, or `tarmac login --github` in the terminal.
+- **Notifications**: `tarmac notify add https://hooks.slack.com/services/... --events deploy.failed,alert.firing -p shop` sends a workspace's events to Slack, or to any URL as signed JSON: deploys, approvals, alerts, failed job runs and backups. `tarmac notify` shows recent deliveries; `tarmac notify test <name>` sends one now.
+- **Audit log**: `tarmac audit` shows every change, and every refused one, by whom, via the CLI, dashboard or API, with the result.
+- **Usage**: `tarmac usage` reports CPU core-hours, memory GB-hours, egress, requests and backup storage per service, the basis for billing (phase 4d).
+- **Console**: `tarmac shell` opens an interactive shell in the live container (`--replica n`, or `-- <command>` for one command, also into databases), and the dashboard has a run-a-command console.
 - **Workers**: same codebase, different start command, e.g. `php artisan queue:work`.
-- **Environment management**: create (`neo env create qa`), clone (`neo env clone production qa` copies services, variables and links, with fresh, empty databases), rename (`neo env rename qa test`, which moves the URLs live without restarting anything), change the default (`neo env default test`), and delete. A project always keeps at least one environment; deleting the default promotes the oldest remaining one.
+- **Environment management**: create (`tarmac env create qa`), clone (`tarmac env clone production qa` copies services, variables and links, with fresh, empty databases), rename (`tarmac env rename qa test`, which moves the URLs live without restarting anything), change the default (`tarmac env default test`), and delete. A project always keeps at least one environment; deleting the default promotes the oldest remaining one.
 - **Pre-deploy commands** (e.g. migrations) run in a one-off container before traffic switches.
 - **Dashboard** at http://localhost:8080 does what the CLI does, so you can sign in and deploy without it: create and delete projects; create, clone, rename, protect and delete environments (with preview lifetimes); create apps, workers, scheduled jobs and databases; deploy by uploading a folder or a .zip/.tar.gz, from a public Git URL or from GitHub; edit variables at every level (paste a .env file); change start and pre-deploy commands, healthchecks, schedules and replicas; link databases; add volumes, domains and alerts; edit engine settings, read replicas and backup schedules; restore backups. Plus deployments with cancel, redeploy and rollback, build and runtime logs, and configuration snapshots.
 - Apps keep serving if the API is down, and the API reconciles routes when it restarts.
@@ -88,52 +88,52 @@ Workspace ─► Project ─► Environment ─► Service ─► Deployment
 
 ```bash
 cd ~/code/shop                                  # a Laravel app
-neo link -p shop -s web                         # creates the project
-neo vars set --shared APP_KEY=base64:... APP_ENV=production LOG_CHANNEL=stderr
-neo db create postgres --link web               # provisions, links, injects DB_*
-neo db create valkey cache --link web           # REDIS_*
-neo deploy                                      # → http://web-shop.localhost
+tarmac link -p shop -s web                         # creates the project
+tarmac vars set --shared APP_KEY=base64:... APP_ENV=production LOG_CHANNEL=stderr
+tarmac db create postgres --link web               # provisions, links, injects DB_*
+tarmac db create valkey cache --link web           # REDIS_*
+tarmac deploy                                      # → http://web-shop.localhost
 
-neo add seaweedfs media --link web             # S3 bucket: AWS_BUCKET, AWS_ENDPOINT, ...
-neo config set healthcheck /up                  # Laravel's health route
+tarmac add seaweedfs media --link web             # S3 bucket: AWS_BUCKET, AWS_ENDPOINT, ...
+tarmac config set healthcheck /up                  # Laravel's health route
 
-neo service create scheduler --cron "* * * * *" --start "php artisan schedule:run"
-neo deploy -s scheduler                         # Laravel's scheduler, every minute (UTC)
-neo run -s scheduler                            # run it now, follow the output
+tarmac service create scheduler --cron "* * * * *" --start "php artisan schedule:run"
+tarmac deploy -s scheduler                         # Laravel's scheduler, every minute (UTC)
+tarmac run -s scheduler                            # run it now, follow the output
 
-neo domain add shop.localhost                   # → http(s)://shop.localhost
-neo scale 3                                     # three replicas behind the edge
-neo alert add latency_p95 500 --for 5           # p95 above 500 ms for 5 minutes
-neo shell -- php artisan about                  # or just `neo shell` for a terminal
+tarmac domain add shop.localhost                   # → http(s)://shop.localhost
+tarmac scale 3                                     # three replicas behind the edge
+tarmac alert add latency_p95 500 --for 5           # p95 above 500 ms for 5 minutes
+tarmac shell -- php artisan about                  # or just `tarmac shell` for a terminal
 
-neo db backup-schedule postgres "0 3 * * *"     # nightly backups, keep 7
-neo db replicas postgres 2                      # read replicas → DB_READ_HOST
-neo db set cache maxmemory=256mb maxmemory-policy=allkeys-lru
-neo env protect production                      # deploys now wait for `neo approve`
-neo preview pr-42 --from staging --ttl 48h      # a throwaway copy of staging
-neo promote <staging-deployment> --to production   # same source, production's config
+tarmac db backup-schedule postgres "0 3 * * *"     # nightly backups, keep 7
+tarmac db replicas postgres 2                      # read replicas → DB_READ_HOST
+tarmac db set cache maxmemory=256mb maxmemory-policy=allkeys-lru
+tarmac env protect production                      # deploys now wait for `tarmac approve`
+tarmac preview pr-42 --from staging --ttl 48h      # a throwaway copy of staging
+tarmac promote <staging-deployment> --to production   # same source, production's config
 
-neo service create worker --worker --start "php artisan queue:work"
-neo db link postgres --to worker
-neo deploy -s worker                            # same code, runs as a worker
+tarmac service create worker --worker --start "php artisan queue:work"
+tarmac db link postgres --to worker
+tarmac deploy -s worker                            # same code, runs as a worker
 
-neo env clone production staging               # web, worker, postgres, cache
-neo deploy -e staging                           # → http://web-shop-staging.localhost
-neo deploy -e staging -s worker
+tarmac env clone production staging               # web, worker, postgres, cache
+tarmac deploy -e staging                           # → http://web-shop-staging.localhost
+tarmac deploy -e staging -s worker
 
-neo env rename staging qa                       # → http://web-shop-qa.localhost
-neo env default qa                              # qa gets web-shop.localhost
-neo env                                         # list, ★ marks the default
+tarmac env rename staging qa                       # → http://web-shop-qa.localhost
+tarmac env default qa                              # qa gets web-shop.localhost
+tarmac env                                         # list, ★ marks the default
 
-neo deployments                                 # history for web in the default env
-neo rollback <deployment>                       # old image + its exact variables
-neo cancel <deployment>                         # stop a build in progress
-neo redeploy                                    # live image, current config
-neo services -e production
-neo vars -e production                          # every variable web gets there, with sources
+tarmac deployments                                 # history for web in the default env
+tarmac rollback <deployment>                       # old image + its exact variables
+tarmac cancel <deployment>                         # stop a build in progress
+tarmac redeploy                                    # live image, current config
+tarmac services -e production
+tarmac vars -e production                          # every variable web gets there, with sources
 ```
 
-`neo help` lists everything. Every command takes `-p/--project`, `-e/--env` and `-s/--service`. Without them it uses the folder's link, then the folder's name, the project's default environment, and the folder's name. `neo project create shop --env main` starts a project with an environment named `main`.
+`tarmac help` lists everything. Every command takes `-p/--project`, `-e/--env` and `-s/--service`. Without them it uses the folder's link, then the folder's name, the project's default environment, and the folder's name. `tarmac project create shop --env main` starts a project with an environment named `main`.
 
 ## Not built yet
 
@@ -150,18 +150,18 @@ just up          # Postgres, NATS, ClickHouse, Valkey, registry, S3
 just dev         # API + dashboard on :8080, edge router on :80
 ```
 
-Add `.tools/bin` to your `PATH` to run `neo` from any folder:
+Add `.tools/bin` to your `PATH` to run `tarmac` from any folder:
 
 ```bash
-export PATH="$HOME/Developer/ideas/neocloud/.tools/bin:$PATH"
+export PATH="$HOME/Developer/ideas/tarmac/.tools/bin:$PATH"
 ```
 
-Try the examples: `neo deploy examples/node-hello`, `examples/php-hello`, `examples/docker-hello`, `examples/node-db` (then `neo add postgres --link node-db -p node-db`), and `examples/node-files` (then `neo volume add /data -p node-files` and `neo redeploy -p node-files`).
+Try the examples: `tarmac deploy examples/node-hello`, `examples/php-hello`, `examples/docker-hello`, `examples/node-db` (then `tarmac add postgres --link node-db -p node-db`), and `examples/node-files` (then `tarmac volume add /data -p node-files` and `tarmac redeploy -p node-files`).
 
 ## How it works
 
 ```
-neo deploy ──tar.gz──► API (:8080) ── project/env/service/deployment in Postgres (versioned migrations)
+tarmac deploy ──tar.gz──► API (:8080) ── project/env/service/deployment in Postgres (versioned migrations)
                          │
                          ├─ config:  resolve variables (project → env → links → service → platform), snapshot them
                          ├─ build:   Dockerfile → docker build
@@ -179,7 +179,7 @@ browser ── http://web-shop.localhost ─► edge router (:80) ──► web'
 | [services/api/migrations](services/api/migrations) | SQL migrations, applied in order on start |
 | [services/api/engines](services/api/engines) | Database and cache types: one file each |
 | [services/edge](services/edge) | Edge router: domain → live container |
-| [cli](cli) | `neo` CLI |
+| [cli](cli) | `tarmac` CLI |
 | [examples](examples) | Sample apps |
 | [docs/roadmap.md](docs/roadmap.md) | Phases |
 
@@ -195,7 +195,7 @@ Write one file in [services/api/engines](services/api/engines) that implements `
 - Variable values, database credentials and configuration snapshots aren't encrypted at rest yet.
 - The API requires a session or API token for everything but health checks and sign-in. It still listens on 127.0.0.1 only, answers only requests addressed to localhost (blocking DNS rebinding), and refuses cross-site writes (blocking CSRF), because it serves plain HTTP; the edge router (:80, :443) is the only part reachable from the network. Session cookies are HttpOnly and SameSite=Lax.
 - Rolling back restores a deployment's image and configuration, not the service's settings. The next deploy uses the current variables again.
-- Docker networks, containers and volumes are named by ID, so renaming an environment never touches what's running. After a rename, running apps keep their old `NEO_ENVIRONMENT` and `NEO_PUBLIC_URL` until their next deploy.
+- Docker networks, containers and volumes are named by ID, so renaming an environment never touches what's running. After a rename, running apps keep their old `TARMAC_ENVIRONMENT` and `TARMAC_PUBLIC_URL` until their next deploy.
 
 ## Local services
 
@@ -203,12 +203,12 @@ Write one file in [services/api/engines](services/api/engines) that implements `
 |---|---|---|
 | Dashboard / API | 127.0.0.1:8080 | sign in first; loopback only (plain HTTP) |
 | Edge router | 80, 443 | serves `*.localhost` and custom domains; HTTPS via the local CA in `var/edge-ca` |
-| Postgres 18 | 5432 | platform database; `neo` / `neo`; `just psql` |
+| Postgres 18 | 5432 | platform database; `tarmac` / `tarmac`; `just psql` |
 | NATS (JetStream) | 4222, monitor 8222 | holds the routes bucket |
-| ClickHouse | 8123, 9000 | `neo` / `neo`; network logs and metrics |
+| ClickHouse | 8123, 9000 | `tarmac` / `tarmac`; network logs and metrics |
 | Valkey | 6379 | |
 | OCI registry | 5050 | 5000 is taken by macOS AirPlay |
-| SeaweedFS S3 | 8333, 9333 | no auth locally; holds source archives (`neo-sources`) and backups (`neo-backups`) |
+| SeaweedFS S3 | 8333, 9333 | no auth locally; holds source archives (`tarmac-sources`) and backups (`tarmac-backups`) |
 | Mailpit | SMTP 1025, web 8025 | catches all email (invitations, password resets): http://localhost:8025 |
 | OpenBao (KMS) | 8200 | holds the master key; the platform initializes and unseals it (`var/kms/`, back it up) |
 | Image mirrors | 5051 (ghcr.io), 5052 (Docker Hub) | pull-through caches for the workspace builders |
@@ -216,7 +216,7 @@ Write one file in [services/api/engines](services/api/engines) that implements `
 The justfile sets `DOCKER_CONFIG=./.docker` and `DOCKER_HOST` to the Colima socket, so recipes don't depend on (or change) `~/.docker`. To use the plain `docker` CLI outside `just`:
 
 ```bash
-export DOCKER_CONFIG=$PWD/.docker DOCKER_HOST=unix://$HOME/.colima/neo/docker.sock
+export DOCKER_CONFIG=$PWD/.docker DOCKER_HOST=unix://$HOME/.colima/tarmac/docker.sock
 ```
 
 ## Firecracker (future app runtime)

@@ -18,7 +18,7 @@ import (
 	"log/slog"
 	"time"
 
-	"neocloud/api/engines"
+	"tarmac/api/engines"
 )
 
 const (
@@ -148,7 +148,7 @@ func (s *server) fenceStale(ctx context.Context, svc Service) {
 			continue
 		}
 		nctx := withNode(ctx, n)
-		out, err := dockerOutput(nctx, "ps", "-aq", "--filter", "name=^/"+engineContainer(svc)+"$", "--filter", "label=neo.service="+svc.ID)
+		out, err := dockerOutput(nctx, "ps", "-aq", "--filter", "name=^/"+engineContainer(svc)+"$", "--filter", "label=tarmac.service="+svc.ID)
 		if err == nil && out != "" {
 			slog.Warn("removing an old primary after a failover", "service", svc.Name, "node", n.ID)
 			docker(nctx, io.Discard, "rm", "-f", engineContainer(svc))

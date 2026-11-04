@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"neocloud/api/engines"
+	"tarmac/api/engines"
 )
 
 var (
@@ -396,7 +396,7 @@ func (s *server) interruptedServices(ctx context.Context) (resume, containers []
 	}
 	resume, err = pgx.CollectRows(rows, pgx.RowTo[string])
 	for _, id := range resume {
-		containers = append(containers, "neo-"+id) // engineContainer: recreated when it resumes
+		containers = append(containers, "tarmac-"+id) // engineContainer: recreated when it resumes
 	}
 	return resume, containers, err
 }

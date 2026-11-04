@@ -18,7 +18,7 @@ import (
 	"golang.org/x/term"
 )
 
-// shell opens an interactive shell in the service, or runs `neo shell -- <command>`.
+// shell opens an interactive shell in the service, or runs `tarmac shell -- <command>`.
 func shell(args []string) error {
 	var command []string
 	for i, a := range args {
@@ -47,7 +47,7 @@ func shell(args []string) error {
 		return err
 	}
 	req.Header.Set("Connection", "Upgrade")
-	req.Header.Set("Upgrade", "neo-shell")
+	req.Header.Set("Upgrade", "tarmac-shell")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return unreachable(err)
@@ -110,7 +110,7 @@ func domainCmd(args []string) error {
 		fmt.Printf("Removed %s from %s\n", pos[1], t)
 		return nil
 	}
-	return errors.New("usage: neo domain [list | add <hostname> | rm <hostname>]")
+	return errors.New("usage: tarmac domain [list | add <hostname> | rm <hostname>]")
 }
 
 // scale sets the replica count and redeploys if the service is live.
@@ -120,7 +120,7 @@ func scale(args []string) error {
 	pos := parseFlags(flags, args)
 	n, err := strconv.Atoi(strings.Join(pos, ""))
 	if len(pos) != 1 || err != nil {
-		return errors.New("usage: neo scale <replicas>")
+		return errors.New("usage: tarmac scale <replicas>")
 	}
 	t := tf.resolve(".")
 	var svc service
@@ -220,7 +220,7 @@ func alertCmd(args []string) error {
 			return err
 		}
 		if len(rules) == 0 {
-			fmt.Printf("No alerts on %s. Add one: neo alert add cpu 80 --for 5\n", t)
+			fmt.Printf("No alerts on %s. Add one: tarmac alert add cpu 80 --for 5\n", t)
 			return nil
 		}
 		tw := table()
@@ -252,7 +252,7 @@ func alertCmd(args []string) error {
 		fmt.Println("Removed alert", pos[1])
 		return nil
 	}
-	return errors.New("usage: neo alert [list | add <cpu|memory|error_rate|latency_p95> <threshold> [--for minutes] [--webhook url] | rm <id>]")
+	return errors.New("usage: tarmac alert [list | add <cpu|memory|error_rate|latency_p95> <threshold> [--for minutes] [--webhook url] | rm <id>]")
 }
 
 // caCmd saves the edge router's local CA certificate and explains how to trust it.
@@ -270,7 +270,7 @@ func caCmd([]string) error {
 		return err
 	}
 	home, _ := os.UserHomeDir()
-	file := filepath.Join(home, ".config", "neo", "ca.crt")
+	file := filepath.Join(home, ".config", "tarmac", "ca.crt")
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return err
 	}

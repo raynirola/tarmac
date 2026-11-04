@@ -3,7 +3,7 @@
 # Run as root inside the Colima VM: `just fc-smoke`.
 set -euo pipefail
 
-DIR=/var/lib/neocloud/firecracker
+DIR=/var/lib/tarmac/firecracker
 [[ -f "$DIR/vmlinux" && -f "$DIR/rootfs.ext4" ]] || { echo "run 'just fc-setup' first" >&2; exit 1; }
 
 work="$(mktemp -d)"

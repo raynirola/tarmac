@@ -502,13 +502,13 @@ const workspaceHTML = `{{define "crumbs"}}<span class="sep">/</span><span>Settin
 {{if .RepoLinks}}<div class="card scroll"><table><tr><th>Service</th><th>Repository</th><th>Branch</th><th>Previews</th></tr>
 {{range .RepoLinks}}<tr><td><a href="/p/{{.Project}}/{{.Environment}}/{{.Service}}">{{.Project}} / {{.Environment}} / <strong>{{.Service}}</strong></a></td>
 <td><a href="https://github.com/{{.Repo}}" target="_blank">{{.Repo}}</a>{{with .RootDir}} <span class="muted">/{{.}}</span>{{end}}</td><td><code>{{.Branch}}</code></td><td>{{if .Previews}}per pull request{{else}}<span class="muted">off</span>{{end}}</td></tr>{{end}}
-</table></div>{{else}}<p class="muted">No services deploy from GitHub yet. Link one from its page, or <code>neo github link owner/repo -s web</code>.</p>{{end}}
+</table></div>{{else}}<p class="muted">No services deploy from GitHub yet. Link one from its page, or <code>tarmac github link owner/repo -s web</code>.</p>{{end}}
 {{else}}<p class="muted">Connect GitHub to deploy services on every push and get a preview environment for each pull request.</p>{{end}}
 {{if .IsAdmin}}<form method="get" action="/github/install" style="margin-top:.8rem"><button{{if not .Installations}} class="primary"{{end}}>{{if .Installations}}Connect another GitHub account{{else}}Connect GitHub{{end}}</button></form>{{end}}
 </section>{{end}}
 
 <section class="tab" data-tab="notifications"><div class="section-head"><h2>Notifications</h2>{{if .IsAdmin}}<button type="button" data-modal="add-channel">Add channel</button>{{end}}</div>
-{{with .NewChannel}}<p class="flash">Channel "{{.Name}}" ({{.Kind}}) added.{{with .Secret}} Its signing secret, shown once; verify the <code>X-Neo-Signature</code> header with it:<br><code>{{.}}</code>{{end}}</p>{{end}}
+{{with .NewChannel}}<p class="flash">Channel "{{.Name}}" ({{.Kind}}) added.{{with .Secret}} Its signing secret, shown once; verify the <code>X-Tarmac-Signature</code> header with it:<br><code>{{.}}</code>{{end}}</p>{{end}}
 {{with .TestResult}}<p class="{{if .OK}}flash{{else}}err{{end}}">Test notification: {{if .OK}}delivered ({{.Status}}){{else}}not delivered: {{if .Status}}HTTP {{.Status}} {{end}}{{.Error}}{{end}}</p>{{end}}
 {{if .Channels}}<div class="card"><table><tr><th>Channel</th><th>Events</th><th>Project</th><th>Recent deliveries</th>{{if .IsAdmin}}<th></th>{{end}}</tr>
 {{range .Channels}}<tr><td><strong>{{.Name}}</strong> <span class="type">{{.Kind}}</span><br><span class="muted">{{.URL}}</span></td>

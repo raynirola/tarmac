@@ -1,4 +1,4 @@
-module neocloud/api
+module tarmac/api
 
 go 1.27.3
 

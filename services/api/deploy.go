@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"neocloud/api/engines"
+	"tarmac/api/engines"
 )
 
 const (
@@ -486,8 +486,8 @@ func (s *server) build(ctx context.Context, image, src string, config []string, 
 // environment's network, its name there, its env file, its volumes and labels.
 func containerArgs(svc Service, envFile string, vols []Volume, labels ...string) []string {
 	args := []string{"--network", envNetwork(svc.env), "--network-alias", svc.Name, "--env-file", envFile,
-		"--label", "neo.project=" + svc.env.project.Name, "--label", "neo.environment=" + svc.env.ID,
-		"--label", "neo.service=" + svc.ID, "--label", "neo.service.name=" + svc.Name}
+		"--label", "tarmac.project=" + svc.env.project.Name, "--label", "tarmac.environment=" + svc.env.ID,
+		"--label", "tarmac.service=" + svc.ID, "--label", "tarmac.service.name=" + svc.Name}
 	for _, l := range labels {
 		args = append(args, "--label", l)
 	}
@@ -501,7 +501,7 @@ func containerArgs(svc Service, envFile string, vols []Volume, labels ...string)
 // router, which it returns.
 func (s *server) start(ctx context.Context, d Deployment, svc Service, image, container, envFile string, vols []Volume, startCmd string, log deployLog) (int, error) {
 	args := append(append([]string{"run", "-d", "--name", container, "--restart", "unless-stopped"}, limitArgs(svc)...),
-		containerArgs(svc, envFile, vols, "neo.deployment="+d.ID)...)
+		containerArgs(svc, envFile, vols, "tarmac.deployment="+d.ID)...)
 	cmd := []string{image}
 	if startCmd != "" {
 		args = append(args, "--entrypoint", "/bin/sh")
@@ -603,7 +603,7 @@ func waitRunning(ctx context.Context, container string) error {
 // deploymentContainers lists the containers of a deployment's replicas.
 // deploymentContainers names a deployment's containers, on every node.
 func deploymentContainers(ctx context.Context, deploymentID string) ([]string, error) {
-	return labelled(ctx, "label=neo.deployment="+deploymentID)
+	return labelled(ctx, "label=tarmac.deployment="+deploymentID)
 }
 
 // labelled names the containers matching a docker ps filter, on every reachable node.
@@ -648,7 +648,7 @@ func ensureNetwork(ctx context.Context, name string) error {
 	if _, err := dockerOutput(ctx, "network", "inspect", name); err == nil {
 		return nil
 	}
-	_, err := dockerOutput(ctx, "network", "create", "--label", "neo.network=environment", name)
+	_, err := dockerOutput(ctx, "network", "create", "--label", "tarmac.network=environment", name)
 	if err != nil && strings.Contains(err.Error(), "already exists") {
 		return nil
 	}

@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	sourcesBucket = "neo-sources"
-	backupsBucket = "neo-backups"
+	sourcesBucket = "tarmac-sources"
+	backupsBucket = "tarmac-backups"
 )
 
 type objectStore struct {

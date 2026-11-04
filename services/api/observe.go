@@ -308,7 +308,7 @@ func (s *server) evaluateAlert(ctx context.Context, rule AlertRule) error {
 // notify POSTs an alert change to the rule's webhook, best effort.
 func (s *server) notify(rule AlertRule, svc Service, state string, value float64) {
 	body, _ := json.Marshal(map[string]any{
-		"text": fmt.Sprintf("[neocloud] %s/%s/%s %s: %s is %.1f%s (threshold %.1f over %dm)",
+		"text": fmt.Sprintf("[tarmac] %s/%s/%s %s: %s is %.1f%s (threshold %.1f over %dm)",
 			svc.env.project.Name, svc.env.Name, svc.Name, state, rule.Metric, value, alertMetrics[rule.Metric].unit, rule.Threshold, rule.WindowMinutes),
 		"project": svc.env.project.Name, "environment": svc.env.Name, "service": svc.Name,
 		"metric": rule.Metric, "value": value, "threshold": rule.Threshold, "state": state, "rule": rule.ID,

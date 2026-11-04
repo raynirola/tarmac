@@ -1,4 +1,4 @@
-// Package engines defines the database types neocloud can provision.
+// Package engines defines the database types tarmac can provision.
 //
 // To add a database type, add one file that implements Engine and calls Register
 // in an init func. Provisioning, private networking, attaching to apps, env

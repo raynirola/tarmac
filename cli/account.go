@@ -2,9 +2,9 @@ package main
 
 // Accounts, workspaces, members, tokens, the audit log and usage.
 //
-// neo login stores an API token in ~/.config/neo/credentials.json (readable only by you);
-// NEO_TOKEN overrides it, e.g. in CI. Requests act in the stored workspace, or
-// NEO_WORKSPACE, or the account's first one.
+// tarmac login stores an API token in ~/.config/tarmac/credentials.json (readable only by you);
+// TARMAC_TOKEN overrides it, e.g. in CI. Requests act in the stored workspace, or
+// TARMAC_WORKSPACE, or the account's first one.
 
 import (
 	"bufio"
@@ -30,7 +30,7 @@ type credentials struct {
 
 func credentialsFile() string {
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".config", "neo", "credentials.json")
+	return filepath.Join(home, ".config", "tarmac", "credentials.json")
 }
 
 func loadCredentials() credentials {
@@ -38,10 +38,10 @@ func loadCredentials() credentials {
 	if b, err := os.ReadFile(credentialsFile()); err == nil {
 		json.Unmarshal(b, &c)
 	}
-	if t := os.Getenv("NEO_TOKEN"); t != "" {
+	if t := os.Getenv("TARMAC_TOKEN"); t != "" {
 		c.Token = t
 	}
-	if w := os.Getenv("NEO_WORKSPACE"); w != "" {
+	if w := os.Getenv("TARMAC_WORKSPACE"); w != "" {
 		c.Workspace = w
 	}
 	return c
@@ -62,12 +62,12 @@ func (t authTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if strings.HasPrefix(r.URL.String(), apiURL) {
 		c := loadCredentials()
 		r = r.Clone(r.Context())
-		r.Header.Set("User-Agent", "neo-cli/1")
+		r.Header.Set("User-Agent", "tarmac-cli/1")
 		if c.Token != "" {
 			r.Header.Set("Authorization", "Bearer "+c.Token)
 		}
 		if c.Workspace != "" {
-			r.Header.Set("X-Neo-Workspace", c.Workspace)
+			r.Header.Set("X-Tarmac-Workspace", c.Workspace)
 		}
 	}
 	return t.base.RoundTrip(r)
@@ -171,7 +171,7 @@ func loginCmd(args []string) error {
 		return err
 	}
 	host, _ := os.Hostname()
-	body["tokenname"] = "neo CLI on " + host
+	body["tokenname"] = "tarmac CLI on " + host
 	return authenticate("/v1/auth/login", body)
 }
 
@@ -232,7 +232,7 @@ func workspaceCmd(args []string) error {
 		fmt.Println("Now working in", args[1])
 		return nil
 	}
-	return errors.New("usage: neo workspace [list | create <name> | use <slug>]")
+	return errors.New("usage: tarmac workspace [list | create <name> | use <slug>]")
 }
 
 func membersCmd(args []string) error {
@@ -268,7 +268,7 @@ func membersCmd(args []string) error {
 		if inv.Emailed {
 			fmt.Printf("Invited %s as %s, and emailed them the link. If it doesn't arrive, send it yourself (it works once, for 7 days):\n\n  %s\n", inv.Email, inv.Role, inv.URL)
 		} else {
-			fmt.Printf("Invited %s as %s. Send them this link (it works once, for 7 days):\n\n  %s\n\nOr: neo join %s\n", inv.Email, inv.Role, inv.URL, inv.URL)
+			fmt.Printf("Invited %s as %s. Send them this link (it works once, for 7 days):\n\n  %s\n\nOr: tarmac join %s\n", inv.Email, inv.Role, inv.URL, inv.URL)
 		}
 		return nil
 	case pos[0] == "role" && len(pos) == 3:
@@ -284,12 +284,12 @@ func membersCmd(args []string) error {
 		fmt.Printf("Removed %s.\n", pos[1])
 		return nil
 	}
-	return errors.New("usage: neo members [list | invite <email> [--role r] | role <email> <role> | remove <email>]")
+	return errors.New("usage: tarmac members [list | invite <email> [--role r] | role <email> <role> | remove <email>]")
 }
 
 func joinCmd(args []string) error {
 	if len(args) != 1 {
-		return errors.New("usage: neo join <invitation link or token>")
+		return errors.New("usage: tarmac join <invitation link or token>")
 	}
 	var w struct{ Slug, Name, Role string }
 	if err := sendJSON(http.MethodPost, "/v1/invitations/accept", map[string]string{"token": inviteToken(args[0])}, &w); err != nil {
@@ -330,7 +330,7 @@ func tokensCmd(args []string) error {
 		if err := sendJSON(http.MethodPost, "/v1/tokens", map[string]string{"name": strings.Join(args[1:], " ")}, &t); err != nil {
 			return err
 		}
-		fmt.Printf("Created %s. It's shown once; store it as a secret, e.g. NEO_TOKEN in CI:\n\n  %s\n", t.ID, t.Token)
+		fmt.Printf("Created %s. It's shown once; store it as a secret, e.g. TARMAC_TOKEN in CI:\n\n  %s\n", t.ID, t.Token)
 		return nil
 	case args[0] == "revoke" && len(args) == 2:
 		if err := sendJSON(http.MethodDelete, "/v1/tokens/"+url.PathEscape(args[1]), nil, nil); err != nil {
@@ -339,7 +339,7 @@ func tokensCmd(args []string) error {
 		fmt.Println("Revoked", args[1])
 		return nil
 	}
-	return errors.New("usage: neo tokens [list | create <name> | revoke <id>]")
+	return errors.New("usage: tarmac tokens [list | create <name> | revoke <id>]")
 }
 
 func auditCmd(args []string) error {

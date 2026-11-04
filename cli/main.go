@@ -1,4 +1,4 @@
-// Command neo is the neocloud CLI.
+// Command tarmac is the tarmac CLI.
 package main
 
 import (
@@ -14,119 +14,119 @@ import (
 	"strings"
 )
 
-const usageText = `neo: deploy apps to neocloud
+const usageText = `tarmac: deploy apps to tarmac
 
 Most commands act on a project, environment and service, taken from -p/-e/-s,
-then from 'neo link' for this folder, then defaulting to the folder's name,
+then from 'tarmac link' for this folder, then defaulting to the folder's name,
 the project's default environment, and the folder's name.
 
 account and workspace
-  neo signup / neo login [--email e]      sign in (password from a prompt, or stdin); NEO_TOKEN for CI
-  neo login --github                      sign in with GitHub (enter a code at github.com)
-  neo logout / neo whoami
-  neo password forgot [--email e]         email a reset link
-  neo password reset <link>               choose a new password
-  neo workspace [list | create <name> | use <slug>]
-  neo members [invite <email> --role developer | role <email> <role> | remove <email>]
-  neo join <invitation link>
-  neo tokens [list | create <name> | revoke <id>]   API tokens, e.g. for CI
-  neo audit [-n 30] [-p project]          who changed what
-  neo usage [--days 30]                   CPU, memory, egress and storage per service
-  neo notify [list]                       where the workspace's events go
-  neo notify add <url> [--events a,b] [-p project] [--name n]   a Slack incoming webhook or a JSON webhook
-  neo notify test <name> / neo notify rm <name>
+  tarmac signup / tarmac login [--email e]      sign in (password from a prompt, or stdin); TARMAC_TOKEN for CI
+  tarmac login --github                      sign in with GitHub (enter a code at github.com)
+  tarmac logout / tarmac whoami
+  tarmac password forgot [--email e]         email a reset link
+  tarmac password reset <link>               choose a new password
+  tarmac workspace [list | create <name> | use <slug>]
+  tarmac members [invite <email> --role developer | role <email> <role> | remove <email>]
+  tarmac join <invitation link>
+  tarmac tokens [list | create <name> | revoke <id>]   API tokens, e.g. for CI
+  tarmac audit [-n 30] [-p project]          who changed what
+  tarmac usage [--days 30]                   CPU, memory, egress and storage per service
+  tarmac notify [list]                       where the workspace's events go
+  tarmac notify add <url> [--events a,b] [-p project] [--name n]   a Slack incoming webhook or a JSON webhook
+  tarmac notify test <name> / tarmac notify rm <name>
 
-  neo deploy [dir] [--worker]             build and deploy a folder (creates what's missing)
-  neo github link owner/repo [--branch b] [--dir d] [--previews] [--wait-for-ci]
+  tarmac deploy [dir] [--worker]             build and deploy a folder (creates what's missing)
+  tarmac github link owner/repo [--branch b] [--dir d] [--previews] [--wait-for-ci]
                                           deploy on every push (and preview PRs); [skip deploy] skips one
-  neo github deploy [ref]                 deploy a branch, tag or commit now
-  neo github [status | repos | unlink]    the workspace's GitHub connection and linked services
-  neo link [-p project] [-e env] [-s service]   remember them for this folder
-  neo unlink
-  neo status                              what this folder deploys to, and how it's doing
-  neo open                                print the service's dashboard page
+  tarmac github deploy [ref]                 deploy a branch, tag or commit now
+  tarmac github [status | repos | unlink]    the workspace's GitHub connection and linked services
+  tarmac link [-p project] [-e env] [-s service]   remember them for this folder
+  tarmac unlink
+  tarmac status                              what this folder deploys to, and how it's doing
+  tarmac open                                print the service's dashboard page
 
 projects and environments (name environments whatever you like)
-  neo projects                            list projects
-  neo project create <name> [--env first-env]
-  neo project delete <name> [--yes]
-  neo env                                 list the project's environments (★ = default)
-  neo env create <name> [--from env] [--default] [--cluster c]   the cluster: which nodes it runs on
-  neo env clone <from> <name> [--default] copy services, variables and links; fresh databases
-  neo env rename <name> <new-name>        its apps' URLs follow
-  neo env default <name>                  short URLs, and used when -e is omitted
-  neo env delete <name> [--yes]
-  neo env protect|unprotect <name>        protected: deployments wait for approval, deletes refused
-  neo env ttl <name> <48h|7d|"">          a preview environment, deleted later ("" = permanent)
-  neo preview <name> [--from env] [--ttl 48h]   clone an environment as a self-deleting preview
+  tarmac projects                            list projects
+  tarmac project create <name> [--env first-env]
+  tarmac project delete <name> [--yes]
+  tarmac env                                 list the project's environments (★ = default)
+  tarmac env create <name> [--from env] [--default] [--cluster c]   the cluster: which nodes it runs on
+  tarmac env clone <from> <name> [--default] copy services, variables and links; fresh databases
+  tarmac env rename <name> <new-name>        its apps' URLs follow
+  tarmac env default <name>                  short URLs, and used when -e is omitted
+  tarmac env delete <name> [--yes]
+  tarmac env protect|unprotect <name>        protected: deployments wait for approval, deletes refused
+  tarmac env ttl <name> <48h|7d|"">          a preview environment, deleted later ("" = permanent)
+  tarmac preview <name> [--from env] [--ttl 48h]   clone an environment as a self-deleting preview
 
 services
-  neo services                            list services in the environment
-  neo service create <name> [--worker | --cron "<schedule>"] [--start "cmd"] [--healthcheck /up]
-  neo service delete <name> [--yes]
-  neo config                              show the service's settings
-  neo config set start|pre-deploy|schedule|healthcheck "<value>"
+  tarmac services                            list services in the environment
+  tarmac service create <name> [--worker | --cron "<schedule>"] [--start "cmd"] [--healthcheck /up]
+  tarmac service delete <name> [--yes]
+  tarmac config                              show the service's settings
+  tarmac config set start|pre-deploy|schedule|healthcheck "<value>"
                                           e.g. pre-deploy "php artisan migrate --force"
-  neo volume [add <path> | rm <path>]     persistent directories, e.g. /data
+  tarmac volume [add <path> | rm <path>]     persistent directories, e.g. /data
 
 scheduled jobs (cron services; schedules are UTC)
-  neo runs                                the job's run history
-  neo run                                 run it now and follow the output
+  tarmac runs                                the job's run history
+  tarmac run                                 run it now and follow the output
 
 variables (values can reference others: ${{postgres.DATABASE_URL}}, ${{shared.KEY}})
-  neo vars [--shared | --env-wide]        list (default: everything the service gets)
-  neo vars set [--shared | --env-wide] KEY=value ...    set and redeploy what it affects
-  neo vars unset [--shared | --env-wide] KEY ...
+  tarmac vars [--shared | --env-wide]        list (default: everything the service gets)
+  tarmac vars set [--shared | --env-wide] KEY=value ...    set and redeploy what it affects
+  tarmac vars unset [--shared | --env-wide] KEY ...
 
 databases, caches, queues and storage
-  neo db types                            engines: postgres, mysql, redis, valkey, rabbitmq, seaweedfs (S3)
-  neo add <engine> [name] [--link service] [--prefix P] [--version v]
-                                          same as neo db create
-  neo db info <name>                      connection details
-  neo db connect <name> [--tunnel]        open psql (or the engine's client) through a tunnel;
+  tarmac db types                            engines: postgres, mysql, redis, valkey, rabbitmq, seaweedfs (S3)
+  tarmac add <engine> [name] [--link service] [--prefix P] [--version v]
+                                          same as tarmac db create
+  tarmac db info <name>                      connection details
+  tarmac db connect <name> [--tunnel]        open psql (or the engine's client) through a tunnel;
                                           --tunnel keeps a local port open for GUI clients
-  neo db link <name> [--to service] [--prefix P]   give a service its variables, and redeploy
-  neo db unlink <name> [--from service]
-  neo db backup <name>                    back up now (Postgres, MySQL)
-  neo db backups <name>                   list backups
-  neo db restore <backup> [-e env --into database] [--yes]   replace a database's data
-  neo db backup-schedule <name> "0 3 * * *" [--keep 7]       scheduled backups (UTC)
-  neo db settings <name>                  engine settings: eviction, persistence, dead letters, TTLs
-  neo db set <name> key=value ...         change them (e.g. maxmemory-policy=allkeys-lru)
-  neo db replicas <name> <count>          Postgres read replicas, at <name>-replica
-  neo db restart <name>                   start a database again on its data (e.g. after it failed)
-  neo db pitr <name> [on | off]           point-in-time restore: archive the log continuously (Postgres)
-  neo db restore <name> --to-time "2026-11-04 08:39:09" [--into name] [--to-env env]
+  tarmac db link <name> [--to service] [--prefix P]   give a service its variables, and redeploy
+  tarmac db unlink <name> [--from service]
+  tarmac db backup <name>                    back up now (Postgres, MySQL)
+  tarmac db backups <name>                   list backups
+  tarmac db restore <backup> [-e env --into database] [--yes]   replace a database's data
+  tarmac db backup-schedule <name> "0 3 * * *" [--keep 7]       scheduled backups (UTC)
+  tarmac db settings <name>                  engine settings: eviction, persistence, dead letters, TTLs
+  tarmac db set <name> key=value ...         change them (e.g. maxmemory-policy=allkeys-lru)
+  tarmac db replicas <name> <count>          Postgres read replicas, at <name>-replica
+  tarmac db restart <name>                   start a database again on its data (e.g. after it failed)
+  tarmac db pitr <name> [on | off]           point-in-time restore: archive the log continuously (Postgres)
+  tarmac db restore <name> --to-time "2026-11-04 08:39:09" [--into name] [--to-env env]
                                           a new database with the data as it was then (UTC)
 
 operations
-  neo shell [--replica n] [-- command]    a shell (or one command) inside the service
-  neo scale <replicas>                    run N replicas behind the edge router, and redeploy
-  neo domain [add <host> | rm <host>]     custom domains, e.g. shop.localhost or www.example.com
-  neo ca                                  save the local HTTPS CA and show how to trust it
-  neo requests [-n 30] [--deployment id]  network logs: recent requests through the edge
-  neo metrics [--minutes 15]              CPU, memory, requests, p95 latency, 5xx per minute
-  neo alert add <cpu|memory|error_rate|latency_p95> <threshold> [--for 5] [--webhook url]
-  neo alerts / neo alert rm <id>
+  tarmac shell [--replica n] [-- command]    a shell (or one command) inside the service
+  tarmac scale <replicas>                    run N replicas behind the edge router, and redeploy
+  tarmac domain [add <host> | rm <host>]     custom domains, e.g. shop.localhost or www.example.com
+  tarmac ca                                  save the local HTTPS CA and show how to trust it
+  tarmac requests [-n 30] [--deployment id]  network logs: recent requests through the edge
+  tarmac metrics [--minutes 15]              CPU, memory, requests, p95 latency, 5xx per minute
+  tarmac alert add <cpu|memory|error_rate|latency_p95> <threshold> [--for 5] [--webhook url]
+  tarmac alerts / tarmac alert rm <id>
 
 deployments
-  neo deployments                         the service's deployments
-  neo logs [-f] [--deployment id | --run id]   runtime output
-  neo logs --search <text> [--since 6h] [--stream stderr] [--all]   search 7 days of output (--all: whole environment)
-  neo redeploy                            run the live image again with the current config
-  neo restart [service]                   start it again: a database on its data (e.g. after a failure), an app redeployed
-  neo rollback <deployment>               restore an earlier image and its exact config
-  neo cancel <deployment>
-  neo rebuild                             build the live deployment's source again
-  neo promote <deployment> --to <env>     rebuild its source in another environment
-  neo approvals / neo approve <deployment> / neo reject <deployment>
+  tarmac deployments                         the service's deployments
+  tarmac logs [-f] [--deployment id | --run id]   runtime output
+  tarmac logs --search <text> [--since 6h] [--stream stderr] [--all]   search 7 days of output (--all: whole environment)
+  tarmac redeploy                            run the live image again with the current config
+  tarmac restart [service]                   start it again: a database on its data (e.g. after a failure), an app redeployed
+  tarmac rollback <deployment>               restore an earlier image and its exact config
+  tarmac cancel <deployment>
+  tarmac rebuild                             build the live deployment's source again
+  tarmac promote <deployment> --to <env>     rebuild its source in another environment
+  tarmac approvals / tarmac approve <deployment> / tarmac reject <deployment>
 
-  neo nodes                               the hosts apps run on, by cluster (platform operators)
-  neo health                              platform health
+  tarmac nodes                               the hosts apps run on, by cluster (platform operators)
+  tarmac health                              platform health
 `
 
 var apiURL = func() string {
-	if v := os.Getenv("NEO_API_URL"); v != "" {
+	if v := os.Getenv("TARMAC_API_URL"); v != "" {
 		return strings.TrimRight(v, "/")
 	}
 	return "http://localhost:8080"
@@ -256,5 +256,5 @@ func decode(resp *http.Response, v any) error {
 }
 
 func unreachable(err error) error {
-	return fmt.Errorf("can't reach the neocloud API at %s (is `just dev` running?): %w", apiURL, err)
+	return fmt.Errorf("can't reach the tarmac API at %s (is `just dev` running?): %w", apiURL, err)
 }

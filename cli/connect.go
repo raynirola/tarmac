@@ -1,6 +1,6 @@
 package main
 
-// neo db connect: a local port that tunnels to a database through the API (POST .../tunnel),
+// tarmac db connect: a local port that tunnels to a database through the API (POST .../tunnel),
 // so it's reachable from this machine wherever it runs, with no public port. It opens
 // the database's client (psql, mysql, redis-cli), or with --tunnel stays open for GUI
 // clients like TablePlus or DBeaver.
@@ -97,7 +97,7 @@ func tunnelConn(t target, local net.Conn) {
 		return
 	}
 	req.Header.Set("Connection", "Upgrade")
-	req.Header.Set("Upgrade", "neo-tunnel")
+	req.Header.Set("Upgrade", "tarmac-tunnel")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "tunnel:", err)

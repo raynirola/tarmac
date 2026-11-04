@@ -47,10 +47,10 @@ func newCertIssuer(dir string, routable func(string) bool) (*certIssuer, error) 
 func (c *certIssuer) get(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	host := strings.ToLower(strings.TrimSuffix(hello.ServerName, "."))
 	if host == "" {
-		return nil, errors.New("neocloud edge: HTTPS needs a hostname (SNI)")
+		return nil, errors.New("tarmac edge: HTTPS needs a hostname (SNI)")
 	}
 	if !c.routable(host) {
-		return nil, fmt.Errorf("neocloud edge: no live app at %s", host)
+		return nil, fmt.Errorf("tarmac edge: no live app at %s", host)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -115,7 +115,7 @@ func loadOrCreateCA(dir string) (*x509.Certificate, crypto.Signer, error) {
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber:          randomSerial(),
-		Subject:               pkix.Name{CommonName: "neocloud local development CA", Organization: []string{"neocloud"}},
+		Subject:               pkix.Name{CommonName: "tarmac local development CA", Organization: []string{"tarmac"}},
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().AddDate(10, 0, 0),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,

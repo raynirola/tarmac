@@ -25,7 +25,7 @@ func (s *server) handleUpload(w http.ResponseWriter, r *http.Request) {
 			typ = typeApp
 		}
 		if typ != typeApp && typ != typeWorker {
-			writeErr(w, badRequestf("deploys can create apps and workers; create scheduled jobs first with `neo service create <name> --cron \"<schedule>\"`"))
+			writeErr(w, badRequestf("deploys can create apps and workers; create scheduled jobs first with `tarmac service create <name> --cron \"<schedule>\"`"))
 			return
 		}
 		svc, err = s.ensureService(ctx, r.PathValue("project"), r.PathValue("env"), r.PathValue("service"), typ)
@@ -135,7 +135,7 @@ func (s *server) rollback(ctx context.Context, id string) (*Deployment, error) {
 	case d.ImagePruned:
 		hint := "redeploy that code instead"
 		if d.Git != nil {
-			hint = "deploy that commit again: neo github deploy " + d.Git.Short()
+			hint = "deploy that commit again: tarmac github deploy " + d.Git.Short()
 		}
 		return nil, conflictf("%s's image was cleaned up (only each service's latest %d are kept); %s", id, keepImages, hint)
 	}
