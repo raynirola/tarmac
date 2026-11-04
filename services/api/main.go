@@ -10,7 +10,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -32,11 +31,10 @@ type server struct {
 	appsDomain      string             // generated domains are <label>.<appsDomain>
 	chURL           string             // ClickHouse HTTP endpoint, with credentials
 	caFile          string             // the edge router's local CA certificate
-	temporalAddr    string
-	railpack        string   // path to the railpack binary
-	deployLocks     sync.Map // service ID → chan struct{}: one deploy per service at a time
-	inFlight        sync.Map // deployment ID → inFlightDeploy
-	consoleOut      sync.Map // token → consoleResult, shown once on the dashboard
+	railpack        string             // path to the railpack binary
+	deployLocks     sync.Map           // service ID → chan struct{}: one deploy per service at a time
+	inFlight        sync.Map           // deployment ID → inFlightDeploy
+	consoleOut      sync.Map           // token → consoleResult, shown once on the dashboard
 	store           objectStore
 	sourceRetention time.Duration // source archives older than this are deleted
 }
@@ -77,7 +75,6 @@ func main() {
 		chURL:        env("CLICKHOUSE_URL", "http://neo:neo@localhost:8123/?database=neo"),
 		caFile:       filepath.Join(env("EDGE_CA_DIR", "var/edge-ca"), "ca.crt"),
 		store:        objectStore{endpoint: env("S3_ENDPOINT", "http://localhost:8333")},
-		temporalAddr: env("TEMPORAL_ADDRESS", "localhost:7233"),
 		railpack:     env("RAILPACK_BIN", ".tools/bin/railpack"),
 	}
 	if s.sourceRetention, err = time.ParseDuration(env("SOURCE_RETENTION", "720h")); err != nil {
@@ -184,17 +181,12 @@ func (s *server) health(ctx context.Context) (checks map[string]string, healthy 
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	checks = map[string]string{"postgres": "ok", "nats": "ok", "temporal": "ok"}
+	checks = map[string]string{"postgres": "ok", "nats": "ok"}
 	if err := s.db.Ping(ctx); err != nil {
 		checks["postgres"] = err.Error()
 	}
 	if !s.nc.IsConnected() {
 		checks["nats"] = s.nc.Status().String()
-	}
-	if conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", s.temporalAddr); err != nil {
-		checks["temporal"] = err.Error()
-	} else {
-		conn.Close()
 	}
 
 	healthy = true

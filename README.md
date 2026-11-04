@@ -123,7 +123,7 @@ Needs macOS on Apple Silicon (M3+ for the Firecracker experiments; everything el
 ```bash
 just bootstrap   # brew bundle, Railpack, .env
 just vm-up       # Linux VM (Colima) that runs Docker and the apps
-just up          # Postgres, NATS, Temporal, ClickHouse, Valkey, registry, S3
+just up          # Postgres, NATS, ClickHouse, Valkey, registry, S3
 just dev         # API + dashboard on :8080, edge router on :80
 ```
 
@@ -182,7 +182,6 @@ Write one file in [services/api/engines](services/api/engines) that implements `
 | Edge router | 80, 443 | serves `*.localhost` and custom domains; HTTPS via the local CA in `var/edge-ca` |
 | Postgres 18 | 5432 | platform database; `neo` / `neo`; `just psql` |
 | NATS (JetStream) | 4222, monitor 8222 | holds the routes bucket |
-| Temporal dev server | 7233, UI http://localhost:8233 | not used by deploys yet |
 | ClickHouse | 8123, 9000 | `neo` / `neo`; network logs and metrics |
 | Valkey | 6379 | |
 | OCI registry | 5050 | 5000 is taken by macOS AirPlay |

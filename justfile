@@ -38,7 +38,7 @@ vm-down:
 vm-ssh *args:
     colima ssh -p {{vm}} -- {{args}}
 
-# Start backing services (Postgres, NATS, Temporal, ClickHouse, Valkey, registry, S3)
+# Start backing services (Postgres, NATS, ClickHouse, Valkey, registry, S3)
 up:
     docker compose up -d --wait
 
