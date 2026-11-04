@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"neocloud/api/engines"
 )
@@ -141,6 +142,12 @@ func (s *server) describe(ctx context.Context, svc Service, single bool) (Servic
 	}
 	if svc.Domain != "" {
 		svc.URL = s.appURL(svc.Domain)
+	}
+	if svc.Type == typeCron && svc.Live != nil {
+		svc.NextRun = nextRun(svc.Schedule, time.Now().UTC())
+	}
+	if svc.Volumes, err = s.listVolumes(ctx, svc.ID); err != nil {
+		return svc, err
 	}
 	svc.Links, err = s.links(ctx, svc)
 	return svc, err
@@ -410,7 +417,7 @@ func (s *server) cloneEnvironment(ctx context.Context, src, dst Environment) err
 	clones := map[string]Service{} // source service ID → its clone
 	for _, svc := range svcs {
 		c := Service{Name: svc.Name, Type: svc.Type, Engine: svc.Engine, Version: svc.Version,
-			StartCommand: svc.StartCommand, PreDeploy: svc.PreDeploy}
+			StartCommand: svc.StartCommand, PreDeploy: svc.PreDeploy, Schedule: svc.Schedule, HealthcheckPath: svc.HealthcheckPath}
 		if svc.engineBacked() {
 			e, ok := engines.Get(svc.Engine)
 			if !ok {
@@ -428,6 +435,15 @@ func (s *server) cloneEnvironment(ctx context.Context, src, dst Environment) err
 		}
 		if err := s.updateVariables(ctx, scopeService, c.ID, vars, nil); err != nil {
 			return err
+		}
+		vols, err := s.listVolumes(ctx, svc.ID)
+		if err != nil {
+			return err
+		}
+		for _, v := range vols { // same paths, new empty volumes
+			if err := s.insertVolume(ctx, c.ID, v.Path); err != nil {
+				return err
+			}
 		}
 	}
 	for _, svc := range svcs {
@@ -504,13 +520,15 @@ func (s *server) handleDeleteEnvironment(w http.ResponseWriter, r *http.Request)
 
 // --- services
 
-// handleCreateService creates an app or worker {"name", "type", "start_command"?, "pre_deploy"?},
+// handleCreateService creates an app, worker or scheduled job
+// {"name", "type", "start_command"?, "pre_deploy"?, "schedule"?, "healthcheck_path"?},
 // or an engine-backed service {"engine", "name"?, "version"?, "link"?, "prefix"?}.
 func (s *server) handleCreateService(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name, Type, Engine, Version, Link, Prefix string
-		StartCommand                              string `json:"start_command"`
-		PreDeploy                                 string `json:"pre_deploy"`
+		Name, Type, Engine, Version, Link, Prefix, Schedule string
+		StartCommand                                        string `json:"start_command"`
+		PreDeploy                                           string `json:"pre_deploy"`
+		HealthcheckPath                                     string `json:"healthcheck_path"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, err)
@@ -529,15 +547,16 @@ func (s *server) handleCreateService(w http.ResponseWriter, r *http.Request) {
 		if req.Type == "" {
 			req.Type = typeApp
 		}
-		if req.Type != typeApp && req.Type != typeWorker {
-			writeErr(w, badRequestf("service types: app, worker; for databases and caches, pass an engine"))
-			return
+		err = checkName("service", req.Name)
+		if err == nil {
+			err = checkSettings(req.Type, serviceSettings{Schedule: &req.Schedule, HealthcheckPath: &req.HealthcheckPath})
 		}
-		if err := checkName("service", req.Name); err != nil {
+		if err != nil {
 			writeErr(w, err)
 			return
 		}
-		svc, err = s.createService(ctx, e, Service{Name: req.Name, Type: req.Type, StartCommand: req.StartCommand, PreDeploy: req.PreDeploy})
+		svc, err = s.createService(ctx, e, Service{Name: req.Name, Type: req.Type, StartCommand: req.StartCommand,
+			PreDeploy: req.PreDeploy, Schedule: req.Schedule, HealthcheckPath: req.HealthcheckPath})
 		if errors.Is(err, errExists) {
 			err = conflictf("%s/%s already has a service named %s", e.project.Name, e.Name, req.Name)
 		}
@@ -564,12 +583,10 @@ func (s *server) handleGetService(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, svc)
 }
 
-// handleUpdateService changes {"start_command"?, "pre_deploy"?}; they apply from the next deploy.
+// handleUpdateService changes serviceSettings. A new schedule applies at once; the rest
+// apply from the next deploy.
 func (s *server) handleUpdateService(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		StartCommand *string `json:"start_command"`
-		PreDeploy    *string `json:"pre_deploy"`
-	}
+	var req serviceSettings
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, err)
 		return
@@ -579,7 +596,10 @@ func (s *server) handleUpdateService(w http.ResponseWriter, r *http.Request) {
 		err = badRequestf("%s is a %s; its settings come from its engine", svc.Name, svc.Type)
 	}
 	if err == nil {
-		err = s.updateServiceSettings(r.Context(), svc.ID, req.StartCommand, req.PreDeploy)
+		err = checkSettings(svc.Type, req)
+	}
+	if err == nil {
+		err = s.updateServiceSettings(r.Context(), svc.ID, req)
 	}
 	if err == nil {
 		svc, err = s.pathService(r)
@@ -592,6 +612,34 @@ func (s *server) handleUpdateService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, svc)
+}
+
+// checkSettings validates settings for a service type; nil fields aren't checked.
+func checkSettings(typ string, set serviceSettings) error {
+	if !runsCode(typ) {
+		return badRequestf("service types: app, worker, cron; for databases, caches, queues and storage, pass an engine")
+	}
+	if set.Schedule != nil {
+		switch {
+		case typ == typeCron && *set.Schedule == "":
+			return badRequestf("scheduled jobs need a schedule, e.g. \"*/5 * * * *\" (UTC)")
+		case typ != typeCron && *set.Schedule != "":
+			return badRequestf("only scheduled jobs (type cron) have a schedule")
+		case *set.Schedule != "":
+			if err := checkSchedule(*set.Schedule); err != nil {
+				return err
+			}
+		}
+	}
+	if h := set.HealthcheckPath; h != nil && *h != "" {
+		if typ != typeApp {
+			return badRequestf("only apps have a healthcheck path")
+		}
+		if !strings.HasPrefix(*h, "/") || strings.ContainsAny(*h, " \t\n") {
+			return badRequestf("healthcheck paths start with /, e.g. /up")
+		}
+	}
+	return nil
 }
 
 func (s *server) handleDeleteService(w http.ResponseWriter, r *http.Request) {
@@ -631,8 +679,8 @@ func (s *server) handleDeleteService(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// teardownService stops everything a service runs and removes its route.
-// The caller deletes the database rows.
+// teardownService stops everything a service runs (deployments, pre-deploy commands,
+// job runs), removes its volumes and its route. The caller deletes the database rows.
 func (s *server) teardownService(ctx context.Context, svc Service) error {
 	if svc.engineBacked() {
 		docker(ctx, io.Discard, "rm", "-f", engineContainer(svc))
@@ -645,12 +693,11 @@ func (s *server) teardownService(ctx context.Context, svc Service) error {
 		return err
 	}
 	defer unlock()
-	containers, err := s.serviceContainers(ctx, svc.ID)
-	if err != nil {
-		return err
+	if out, err := dockerOutput(ctx, "ps", "-aq", "--filter", "label=neo.service="+svc.ID); err == nil && out != "" {
+		docker(ctx, io.Discard, append([]string{"rm", "-f"}, strings.Fields(out)...)...)
 	}
-	for _, c := range containers {
-		docker(ctx, io.Discard, "rm", "-f", c)
+	if out, err := dockerOutput(ctx, "volume", "ls", "-q", "--filter", "label=neo.service="+svc.ID); err == nil && out != "" {
+		docker(ctx, io.Discard, append([]string{"volume", "rm"}, strings.Fields(out)...)...)
 	}
 	if svc.Domain != "" {
 		if err := s.routes.Delete(ctx, svc.Domain); err != nil {

@@ -14,19 +14,25 @@ import (
 )
 
 type service struct {
-	Name         string      `json:"name"`
-	Type         string      `json:"type"`
-	Engine       string      `json:"engine"`
-	Version      string      `json:"version"`
-	Status       string      `json:"status"`
-	Error        string      `json:"error"`
-	URL          string      `json:"url"`
-	PrivateHost  string      `json:"private_host"`
-	StartCommand string      `json:"start_command"`
-	PreDeploy    string      `json:"pre_deploy"`
-	Live         *deployment `json:"live"`
-	Latest       *deployment `json:"latest"`
-	Links        []struct {
+	Name         string `json:"name"`
+	Type         string `json:"type"`
+	Engine       string `json:"engine"`
+	Version      string `json:"version"`
+	Status       string `json:"status"`
+	Error        string `json:"error"`
+	URL          string `json:"url"`
+	PrivateHost  string `json:"private_host"`
+	StartCommand string `json:"start_command"`
+	PreDeploy    string `json:"pre_deploy"`
+	Schedule     string `json:"schedule"`
+	Healthcheck  string `json:"healthcheck_path"`
+	NextRun      string `json:"next_run"`
+	Volumes      []struct {
+		Path string `json:"path"`
+	} `json:"volumes"`
+	Live   *deployment `json:"live"`
+	Latest *deployment `json:"latest"`
+	Links  []struct {
 		Target, Engine, Prefix string
 	} `json:"links"`
 	LinkedBy []string `json:"linked_by"`
@@ -283,11 +289,14 @@ func serviceCmd(args []string) error {
 	flags := flag.NewFlagSet("service", flag.ExitOnError)
 	tf := addTargetFlags(flags)
 	worker := flags.Bool("worker", false, "a worker (no HTTP) instead of an app")
-	start := flags.String("start", "", "start command, overriding the image's")
+	schedule := flags.String("cron", "", `a scheduled job on this schedule (UTC), e.g. "*/5 * * * *" or @daily`)
+	start := flags.String("start", "", "start command (for a job: the command each run executes)")
+	healthcheck := flags.String("healthcheck", "", "path an app must answer with 2xx/3xx before it goes live, e.g. /up")
 	yes := flags.Bool("yes", false, "don't ask for confirmation")
 	pos := parseFlags(flags, args)
 	if len(pos) != 2 || (pos[0] != "create" && pos[0] != "delete") {
-		return errors.New(`usage: neo service create <name> [--worker] [--start "cmd"] | neo service delete <name> [--yes]`)
+		return errors.New(`usage: neo service create <name> [--worker | --cron "<schedule>"] [--start "cmd"] [--healthcheck /path]
+       neo service delete <name> [--yes]`)
 	}
 	t := tf.resolve(".")
 	t.Service = pos[1]
@@ -302,12 +311,17 @@ func serviceCmd(args []string) error {
 		return nil
 	}
 	typ := "app"
-	if *worker {
+	switch {
+	case *worker && *schedule != "":
+		return errors.New("pick one of --worker and --cron")
+	case *worker:
 		typ = "worker"
+	case *schedule != "":
+		typ = "cron"
 	}
 	var svc service
-	if err := sendJSON(http.MethodPost, t.envPath()+"/services",
-		map[string]string{"name": t.Service, "type": typ, "start_command": *start}, &svc); err != nil {
+	if err := sendJSON(http.MethodPost, t.envPath()+"/services", map[string]string{"name": t.Service, "type": typ,
+		"start_command": *start, "schedule": *schedule, "healthcheck_path": *healthcheck}, &svc); err != nil {
 		return err
 	}
 	fmt.Printf("Created %s %s. Deploy it with: neo deploy -s %s\n", svc.Type, t, svc.Name)
@@ -325,11 +339,12 @@ func configCmd(args []string) error {
 			return err
 		}
 	} else {
-		usage := errors.New(`usage: neo config set start|pre-deploy "<command>" (empty to clear)`)
+		usage := errors.New(`usage: neo config set start|pre-deploy|schedule|healthcheck "<value>" (empty to clear)`)
 		if len(pos) < 2 || pos[0] != "set" {
 			return usage
 		}
-		field, ok := map[string]string{"start": "start_command", "pre-deploy": "pre_deploy"}[pos[1]]
+		field, ok := map[string]string{"start": "start_command", "pre-deploy": "pre_deploy",
+			"schedule": "schedule", "healthcheck": "healthcheck_path"}[pos[1]]
 		if !ok {
 			return usage
 		}
@@ -337,7 +352,11 @@ func configCmd(args []string) error {
 			map[string]string{field: strings.Join(pos[2:], " ")}, &svc); err != nil {
 			return err
 		}
-		fmt.Println("Saved; it applies from the next deploy (`neo redeploy` to apply it now).")
+		if field == "schedule" {
+			fmt.Println("Saved; it applies from the next minute.")
+		} else {
+			fmt.Println("Saved; it applies from the next deploy (`neo redeploy` to apply it now).")
+		}
 	}
 	orNone := func(s string) string {
 		if s == "" {
@@ -345,7 +364,16 @@ func configCmd(args []string) error {
 		}
 		return s
 	}
-	fmt.Printf("start:      %s\npre-deploy: %s\n", orNone(svc.StartCommand), orNone(svc.PreDeploy))
+	fmt.Printf("type:        %s\nstart:       %s\npre-deploy:  %s\n", svc.Type, orNone(svc.StartCommand), orNone(svc.PreDeploy))
+	if svc.Type == "cron" {
+		fmt.Printf("schedule:    %s (UTC)\nnext run:    %s\n", svc.Schedule, orNone(svc.NextRun))
+	}
+	if svc.Type == "app" {
+		fmt.Printf("healthcheck: %s\n", orNone(svc.Healthcheck))
+	}
+	for _, v := range svc.Volumes {
+		fmt.Printf("volume:      %s\n", v.Path)
+	}
 	return nil
 }
 

@@ -36,17 +36,21 @@ The product's spine. Everything later hangs off it.
 - Versioned SQL migrations.
 - Dashboard and CLI follow the hierarchy. `neo link` binds a folder to a project, environment and service.
 
-## Phase 2: More service types and day-2 operations
+## Phase 2a: More service types ✓
 
-- **Scheduled jobs**: cron schedule, run history, run now.
-- **Queue** and **object storage** engines (e.g. NATS JetStream or RabbitMQ; SeaweedFS buckets).
-- **Volumes** for apps and workers.
+- **Scheduled jobs**: `cron` services with a UTC schedule, run history and logs, and run now. Runs never overlap and use the live deployment's image and config snapshot.
+- **Queue** and **object storage** engines: RabbitMQ, and SeaweedFS (S3-compatible, one bucket per service). Engines can now override their entrypoint and run init commands, like creating the bucket.
+- **Volumes** for apps, workers and jobs. Services with volumes stop the old deployment before starting the new one (no two writers), and restart it if the new one fails.
+- **Variable references**: `${{postgres.DATABASE_URL}}` and `${{shared.KEY}}`, resolved per environment. Unresolvable references fail the deploy and keep the old version serving.
+- **Healthcheck paths**: an app can require a 2xx/3xx from e.g. `/up` before it goes live.
+
+## Phase 2b: Day-2 operations (next)
+
 - **Custom domains** with HTTPS (local CA in dev, ACME in prod), plus networking settings.
-- **Metrics & alerts**: CPU, memory and network per service and deployment (VictoriaMetrics), threshold alerts.
+- **Metrics & alerts**: CPU, memory and network per service and deployment, threshold alerts.
 - **Network logs**: edge access logs per service and deployment (ClickHouse).
 - **Console**: a shell into a running service from the dashboard or `neo shell`.
-- **Variable references**: `${{postgres.DATABASE_URL}}` between services.
-- Replicas and healthcheck settings for apps.
+- Replicas for apps.
 
 ## Phase 3: Environment workflows and data safety
 

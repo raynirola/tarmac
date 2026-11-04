@@ -24,7 +24,7 @@ func (s *server) handleUpload(w http.ResponseWriter, r *http.Request) {
 			typ = typeApp
 		}
 		if typ != typeApp && typ != typeWorker {
-			writeErr(w, badRequestf("deployable service types: app, worker"))
+			writeErr(w, badRequestf("deploys can create apps and workers; create scheduled jobs first with `neo service create <name> --cron \"<schedule>\"`"))
 			return
 		}
 		svc, err = s.ensureService(ctx, r.PathValue("project"), r.PathValue("env"), r.PathValue("service"), typ)

@@ -22,6 +22,8 @@ func (s *server) dashboardRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /p/{project}/{env}", s.pageEnvironment)
 	mux.HandleFunc("GET /p/{project}/{env}/{service}", s.pageService)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/redeploy", s.actionRedeploy)
+	mux.HandleFunc("POST /p/{project}/{env}/{service}/run", s.actionRun)
+	mux.HandleFunc("GET /runs/{id}", s.pageRun)
 	mux.HandleFunc("GET /deployments/{id}", s.pageDeployment)
 	mux.HandleFunc("POST /deployments/{id}/cancel", s.actionCancel)
 	mux.HandleFunc("POST /deployments/{id}/rollback", s.actionRollback)
@@ -135,6 +137,19 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 		}
 		data["Deployments"], data["Env"] = deps, env
 		data["Refresh"] = svc.Latest != nil && inProgress(svc.Latest.Status)
+		if svc.Type == typeCron {
+			runs, err := s.listRuns(r.Context(), svc.ID, 20)
+			if err != nil {
+				pageErr(w, err)
+				return
+			}
+			data["Runs"] = runs
+			for _, run := range runs {
+				if run.Status == runRunning {
+					data["Refresh"] = true
+				}
+			}
+		}
 		logsFrom = ""
 		if svc.Live != nil {
 			logsFrom = svc.Live.Container
@@ -181,6 +196,43 @@ func (s *server) actionRedeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(w, r, "/deployments/"+d.ID, http.StatusSeeOther)
+}
+
+func (s *server) actionRun(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.pathService(r)
+	var run Run
+	if err == nil {
+		run, err = s.startRun(context.WithoutCancel(r.Context()), svc, "manual")
+	}
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	http.Redirect(w, r, "/runs/"+run.ID, http.StatusSeeOther)
+}
+
+func (s *server) pageRun(w http.ResponseWriter, r *http.Request) {
+	run, err := s.getRun(r.Context(), r.PathValue("id"))
+	if errors.Is(err, errNotFound) {
+		err = notFoundf("no run %s", r.PathValue("id"))
+	}
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	log, err := readFrom(s.runLogPath(run.ID), 0)
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	render(w, runPage, map[string]any{"Title": run.Service + " · run " + run.ID, "Refresh": run.Status == runRunning, "Run": run, "Log": string(log)})
+}
+
+func duration(start time.Time, end *time.Time) string {
+	if end == nil {
+		return "running " + time.Since(start).Round(time.Second).String()
+	}
+	return end.Sub(start).Round(100 * time.Millisecond).String()
 }
 
 func (s *server) actionRollback(w http.ResponseWriter, r *http.Request) {
@@ -246,7 +298,8 @@ func ago(t time.Time) string {
 }
 
 func page(content string) *template.Template {
-	funcs := template.FuncMap{"ago": ago, "inProgress": inProgress}
+	funcs := template.FuncMap{"ago": ago, "inProgress": inProgress, "duration": duration,
+		"utc": func(t time.Time) string { return t.UTC().Format("Jan 2 15:04 UTC") }}
 	// Separate parses, so a page's "crumbs" can replace the layout's default.
 	layout := template.Must(template.New("").Funcs(funcs).Parse(layoutHTML))
 	return template.Must(layout.Parse(content))
@@ -257,6 +310,7 @@ var (
 	envPage        = page(envHTML)
 	servicePage    = page(serviceHTML)
 	deploymentPage = page(deploymentHTML)
+	runPage        = page(runHTML)
 	errorPage      = page(`{{define "content"}}<h1>Something's wrong</h1><p class="err">{{.Err}}</p><p><a href="/">← Projects</a></p>{{end}}`)
 )
 
@@ -360,7 +414,7 @@ const envHTML = `{{define "crumbs"}}<a href="/">projects</a> / {{.Project.Name}}
   <td><a href="/p/{{$.Project.Name}}/{{$.Env.Name}}/{{.Name}}"><strong>{{.Name}}</strong></a></td>
   <td><span class="type">{{.Type}}{{if .Engine}} · {{.Engine}} {{.Version}}{{end}}</span></td>
   <td><span class="badge {{.Status}}">{{.Status}}</span></td>
-  <td>{{if and .URL .Live}}<a href="{{.URL}}" target="_blank">{{.URL}}</a>{{else}}<code class="muted">{{.PrivateHost}}</code>{{end}}</td>
+  <td>{{if and .URL .Live}}<a href="{{.URL}}" target="_blank">{{.URL}}</a>{{else if .Schedule}}<code class="muted">{{.Schedule}}</code> <span class="muted">UTC</span>{{else}}<code class="muted">{{.PrivateHost}}</code>{{end}}</td>
   <td class="muted">{{with .Latest}}{{ago .CreatedAt}}{{end}}</td>
 </tr>{{end}}
 </table></div>
@@ -384,17 +438,33 @@ const serviceHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{
 <h1>{{.Svc.Name}} <span class="type">{{.Svc.Type}}{{if .Svc.Engine}} · {{.Svc.Engine}} {{.Svc.Version}}{{end}}</span> <span class="badge {{.Svc.Status}}">{{.Svc.Status}}</span></h1>
 {{if .Svc.Error}}<p class="err">{{.Svc.Error}}</p>{{end}}
 {{if not .Svc.Engine}}<div class="actions">
-  {{if .Svc.Live}}<form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/redeploy"><button class="primary">Redeploy</button></form>{{end}}
+  {{if and .Svc.Live (eq .Svc.Type "cron")}}<form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/run"><button class="primary">Run now</button></form>{{end}}
+  {{if .Svc.Live}}<form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/redeploy"><button{{if ne .Svc.Type "cron"}} class="primary"{{end}}>Redeploy</button></form>{{end}}
 </div>{{end}}
 <div class="card"><dl>
   {{if .Svc.URL}}<dt>Public URL</dt><dd>{{if .Svc.Live}}<a href="{{.Svc.URL}}" target="_blank">{{.Svc.URL}}</a>{{else}}<span class="muted">{{.Svc.URL}} (not live)</span>{{end}}</dd>{{end}}
   <dt>Private address</dt><dd><code>{{.Svc.PrivateHost}}</code> within {{.Svc.Environment}}</dd>
   {{if .MaskedURL}}<dt>From your Mac</dt><dd><code>{{.MaskedURL}}</code><br><span class="muted">full URL: <code>neo db info {{.Svc.Name}} -p {{.Svc.Project}} -e {{.Svc.Environment}}</code></span></dd>{{end}}
-  {{if .Svc.StartCommand}}<dt>Start command</dt><dd><code>{{.Svc.StartCommand}}</code></dd>{{end}}
+  {{if .Svc.Schedule}}<dt>Schedule</dt><dd><code>{{.Svc.Schedule}}</code> (UTC){{with .Svc.NextRun}} · next run {{utc .}}{{end}}</dd>{{end}}
+  {{if .Svc.StartCommand}}<dt>{{if eq .Svc.Type "cron"}}Command{{else}}Start command{{end}}</dt><dd><code>{{.Svc.StartCommand}}</code></dd>{{end}}
+  {{if .Svc.HealthcheckPath}}<dt>Healthcheck</dt><dd><code>{{.Svc.HealthcheckPath}}</code> must return 2xx/3xx</dd>{{end}}
+  {{if .Svc.Volumes}}<dt>Volumes</dt><dd>{{range $i, $v := .Svc.Volumes}}{{if $i}}, {{end}}<code>{{$v.Path}}</code>{{end}}</dd>{{end}}
   {{if .Svc.PreDeploy}}<dt>Pre-deploy</dt><dd><code>{{.Svc.PreDeploy}}</code></dd>{{end}}
   {{if .Svc.Links}}<dt>Linked to</dt><dd>{{range $i, $l := .Svc.Links}}{{if $i}}, {{end}}<a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$l.Target}}">{{$l.Target}}</a>{{if $l.Prefix}} <span class="muted">({{$l.Prefix}}_*)</span>{{end}}{{end}}</dd>{{end}}
   {{if .Svc.Engine}}<dt>Used by</dt><dd>{{range $i, $u := .Svc.LinkedBy}}{{if $i}}, {{end}}<a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$u}}">{{$u}}</a>{{else}}<span class="muted">nothing linked yet</span>{{end}}</dd>{{end}}
 </dl></div>
+{{if .Runs}}
+<h2>Runs</h2>
+<div class="card"><table>
+<tr><th>Run</th><th>Status</th><th>Trigger</th><th>Started</th><th>Duration</th><th>Exit</th></tr>
+{{range .Runs}}<tr>
+  <td><a href="/runs/{{.ID}}"><code>{{.ID}}</code></a></td>
+  <td><span class="badge {{if eq .Status "succeeded"}}live{{else if eq .Status "running"}}building{{else}}failed{{end}}">{{.Status}}</span></td>
+  <td class="muted">{{.Trigger}}</td><td class="muted">{{ago .StartedAt}}</td>
+  <td class="muted">{{duration .StartedAt .FinishedAt}}</td><td class="muted">{{with .ExitCode}}{{.}}{{end}}</td>
+</tr>{{end}}
+</table></div>
+{{else if and .Svc.Live (eq .Svc.Type "cron")}}<h2>Runs</h2><p class="muted">No runs yet.{{with .Svc.NextRun}} The first is due {{utc .}}.{{end}}</p>{{end}}
 {{if .Deployments}}
 <h2>Deployments</h2>
 <div class="card"><table>
@@ -410,13 +480,28 @@ const serviceHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{
 {{else if not .Svc.Engine}}<h2>Deploy</h2><pre>neo deploy -p {{.Svc.Project}} -e {{.Svc.Environment}} -s {{.Svc.Name}}</pre>{{end}}
 {{if .Env}}<h2>Variables</h2>
 <div class="card"><table><tr><th>Variable</th><th>Source</th></tr>
-{{range .Env}}<tr><td><code>{{.Key}}</code></td><td class="muted">{{.Source}}</td></tr>{{end}}
+{{range .Env}}<tr><td><code>{{.Key}}</code>{{if .Raw}} <span class="muted">= <code>{{.Raw}}</code></span>{{end}}</td><td class="muted wrap">{{.Source}}{{if .Problem}} <span class="err">{{.Problem}}</span>{{end}}</td></tr>{{end}}
 </table></div>
 <p class="muted">Values are hidden here. <code>neo vars</code> shows them.</p>{{end}}
 {{if .Injects}}<h2>Variables linked services get</h2>
 <div class="card"><dl><dt>Injects</dt><dd>{{range .Injects}}<code>{{.}}</code> {{end}}</dd></dl></div>
 <pre>neo db link {{.Svc.Name}} --to my-app -p {{.Svc.Project}} -e {{.Svc.Environment}}</pre>{{end}}
 {{if .Logs}}<h2>Runtime logs</h2><pre class="log">{{.Logs}}</pre>{{end}}
+{{end}}`
+
+const runHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{{.Run.Project}}/{{.Run.Environment}}">{{.Run.Project}}</a> / {{.Run.Environment}} / <a href="/p/{{.Run.Project}}/{{.Run.Environment}}/{{.Run.Service}}">{{.Run.Service}}</a>{{end}}
+{{define "content"}}
+<h1>Run <code>{{.Run.ID}}</code> <span class="badge {{if eq .Run.Status "succeeded"}}live{{else if eq .Run.Status "running"}}building{{else}}failed{{end}}">{{.Run.Status}}</span></h1>
+{{if .Run.Error}}<p class="err">{{.Run.Error}}</p>{{end}}
+<div class="card"><dl>
+  <dt>Job</dt><dd><a href="/p/{{.Run.Project}}/{{.Run.Environment}}/{{.Run.Service}}">{{.Run.Service}}</a></dd>
+  <dt>Trigger</dt><dd>{{.Run.Trigger}}</dd>
+  <dt>Deployment</dt><dd><a href="/deployments/{{.Run.DeploymentID}}"><code>{{.Run.DeploymentID}}</code></a></dd>
+  <dt>Started</dt><dd>{{utc .Run.StartedAt}} · {{duration .Run.StartedAt .Run.FinishedAt}}</dd>
+  {{with .Run.ExitCode}}<dt>Exit code</dt><dd>{{.}}</dd>{{end}}
+</dl></div>
+<h2>Output</h2>
+<pre class="log">{{or .Log "Starting..."}}</pre>
 {{end}}`
 
 const deploymentHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{{.D.Project}}/{{.D.Environment}}">{{.D.Project}}</a> / {{.D.Environment}} / <a href="/p/{{.D.Project}}/{{.D.Environment}}/{{.D.Service}}">{{.D.Service}}</a>{{end}}

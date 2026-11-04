@@ -194,21 +194,55 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 	if err := ensureNetwork(ctx, envNetwork(svc.env)); err != nil {
 		return fmt.Errorf("creating environment network: %w", err)
 	}
+	vols, err := s.prepareVolumes(ctx, svc)
+	if err != nil {
+		return fmt.Errorf("preparing volumes: %w", err)
+	}
+	previous, err := s.liveDeployment(ctx, svc.ID)
+	if err != nil && !errors.Is(err, errNotFound) {
+		return err
+	}
 
 	container := appContainer(svc, d.ID)
 	if cfg.PreDeploy != "" {
 		log.step("running pre-deploy command: %s", cfg.PreDeploy)
 		once := container + "-predeploy"
-		err := docker(ctx, log, "run", "--rm", "--name", once, "--label", "neo.service="+svc.ID,
-			"--network", envNetwork(svc.env), "--env-file", envFile, "--entrypoint", "/bin/sh", image, "-c", cfg.PreDeploy)
+		args := append([]string{"run", "--rm", "--name", once}, containerArgs(svc, envFile, vols)...)
+		err := docker(ctx, log, append(args, "--entrypoint", "/bin/sh", image, "-c", cfg.PreDeploy)...)
 		if err != nil {
 			docker(context.WithoutCancel(ctx), io.Discard, "rm", "-f", once)
 			return fmt.Errorf("pre-deploy command failed (%w); the previous deployment keeps serving", err)
 		}
 	}
 
+	// A scheduled job's deployment is just its image and config; runs start from it.
+	if svc.Type == typeCron {
+		if err := s.promote(context.WithoutCancel(ctx), d.ID, previous.ID); err != nil {
+			return err
+		}
+		log.step("scheduled job ready: %q (UTC), next run %s", svc.Schedule, nextRun(svc.Schedule, time.Now().UTC()).Format(time.RFC3339))
+		return nil
+	}
+
+	// Two containers writing one volume can corrupt it, so services with volumes stop the
+	// old deployment first (a short outage) and restart it if the new one fails.
+	stopped := ""
+	if len(vols) > 0 && previous.Container != "" {
+		log.step("the service has volumes: stopping deployment %s before starting the new one", previous.ID)
+		if err := docker(ctx, log, "stop", previous.Container); err != nil {
+			return err
+		}
+		stopped = previous.Container
+	}
+	defer func() {
+		if err != nil && stopped != "" {
+			log.step("restarting the previous deployment %s", previous.ID)
+			docker(context.WithoutCancel(ctx), io.Discard, "start", stopped)
+		}
+	}()
+
 	log.step("starting %s %s with %d variables", svc.Type, container, len(cfg.Variables))
-	port, err := s.start(ctx, d, svc, image, container, envFile, cfg.StartCommand, log)
+	port, err := s.start(ctx, d, svc, image, container, envFile, vols, cfg.StartCommand, log)
 	if err != nil {
 		return err
 	}
@@ -224,8 +258,12 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 		return err
 	}
 	if svc.Type == typeApp {
-		log.step("waiting for the app to answer HTTP on $PORT (%d)", appPort)
-		err = waitHealthy(ctx, container, port)
+		check := "any HTTP response on /"
+		if svc.HealthcheckPath != "" {
+			check = "a 2xx or 3xx from " + svc.HealthcheckPath
+		}
+		log.step("waiting for the app to answer HTTP on $PORT (%d): %s", appPort, check)
+		err = waitHealthy(ctx, container, port, svc.HealthcheckPath)
 	} else {
 		log.step("checking the worker stays up for %s", workerSettle)
 		err = waitRunning(ctx, container)
@@ -236,10 +274,6 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 
 	// Switching traffic isn't cancellable: once the route moves, finish the job.
 	bg := context.WithoutCancel(ctx)
-	previous, err := s.liveDeployment(bg, svc.ID)
-	if err != nil && !errors.Is(err, errNotFound) {
-		return err
-	}
 	if svc.Type == typeApp {
 		if _, err := s.routes.Put(bg, svc.Domain, []byte(fmt.Sprintf("127.0.0.1:%d", port))); err != nil {
 			return fmt.Errorf("updating route: %w", err)
@@ -248,10 +282,11 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 	if err := s.promote(bg, d.ID, previous.ID); err != nil {
 		return err
 	}
-	if previous.ID != "" {
-		log.step("stopping previous deployment %s", previous.ID)
+	if previous.Container != "" {
+		log.step("removing previous deployment %s", previous.ID)
 		docker(bg, io.Discard, "rm", "-f", previous.Container)
 	}
+	s.pruneVolumes(bg, svc)
 	if svc.Type == typeApp {
 		log.step("live at %s", s.appURL(svc.Domain))
 	} else {
@@ -267,8 +302,15 @@ func (s *server) currentConfig(ctx context.Context, svc Service) (*DeployConfig,
 		return nil, err
 	}
 	vars := make(map[string]string, len(env))
+	var problems []string
 	for _, v := range env {
 		vars[v.Key] = v.Value
+		if v.Problem != "" {
+			problems = append(problems, v.Key+": "+v.Problem)
+		}
+	}
+	if len(problems) > 0 {
+		return nil, fmt.Errorf("unresolved variable references: %s", strings.Join(problems, "; "))
 	}
 	return &DeployConfig{Variables: vars, StartCommand: svc.StartCommand, PreDeploy: svc.PreDeploy}, nil
 }
@@ -344,14 +386,26 @@ func (s *server) build(ctx context.Context, image, src string, config []string, 
 	return build.Run()
 }
 
-// start runs a deployment's container on its environment's private network, under the
-// service's name. Apps also get a free host port for the edge router, which it returns.
-func (s *server) start(ctx context.Context, d Deployment, svc Service, image, container, envFile, startCmd string, log deployLog) (int, error) {
-	args := []string{"run", "-d", "--name", container, "--restart", "unless-stopped", "--memory", "512m", "--cpus", "1",
-		"--network", envNetwork(svc.env), "--network-alias", svc.Name, "--env-file", envFile,
+// containerArgs are the docker run flags every container of a service gets: its
+// environment's network, its name there, its env file, its volumes and labels.
+func containerArgs(svc Service, envFile string, vols []Volume, labels ...string) []string {
+	args := []string{"--network", envNetwork(svc.env), "--network-alias", svc.Name, "--env-file", envFile,
 		"--label", "neo.project=" + svc.env.project.Name, "--label", "neo.environment=" + svc.env.ID,
-		"--label", "neo.service.name=" + svc.Name,
-		"--label", "neo.service=" + svc.ID, "--label", "neo.deployment=" + d.ID}
+		"--label", "neo.service=" + svc.ID, "--label", "neo.service.name=" + svc.Name}
+	for _, l := range labels {
+		args = append(args, "--label", l)
+	}
+	for _, v := range vols {
+		args = append(args, "-v", volumeName(v)+":"+v.Path)
+	}
+	return args
+}
+
+// start runs a deployment's container. Apps also get a free host port for the edge
+// router, which it returns.
+func (s *server) start(ctx context.Context, d Deployment, svc Service, image, container, envFile string, vols []Volume, startCmd string, log deployLog) (int, error) {
+	args := append([]string{"run", "-d", "--name", container, "--restart", "unless-stopped", "--memory", "512m", "--cpus", "1"},
+		containerArgs(svc, envFile, vols, "neo.deployment="+d.ID)...)
 	cmd := []string{image}
 	if startCmd != "" {
 		args = append(args, "--entrypoint", "/bin/sh")
@@ -393,25 +447,37 @@ func crashed(ctx context.Context, container string) (bool, string, error) {
 	return false, "", nil
 }
 
-// waitHealthy polls until the app answers any HTTP response, it crashes, or healthTimeout passes.
-func waitHealthy(ctx context.Context, container string, port int) error {
-	client := &http.Client{Timeout: 2 * time.Second}
+// waitHealthy polls until the app answers: any HTTP response on /, or a 2xx/3xx from path
+// if one is set. It fails if the app crashes or healthTimeout passes.
+func waitHealthy(ctx context.Context, container string, port int, path string) error {
+	client := &http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	deadline := time.Now().Add(healthTimeout)
+	last := "no response"
 	for time.Now().Before(deadline) {
 		if dead, code, err := crashed(ctx, container); err != nil {
 			return err
 		} else if dead {
 			return fmt.Errorf("app crashed (exit code %s) before answering HTTP", code)
 		}
-		if resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/", port)); err == nil {
+		url := fmt.Sprintf("http://127.0.0.1:%d%s", port, path)
+		if path == "" {
+			url += "/"
+		}
+		if resp, err := client.Get(url); err == nil {
 			resp.Body.Close()
-			return nil
+			if path == "" || resp.StatusCode < 400 {
+				return nil
+			}
+			last = resp.Status
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(time.Second):
 		}
+	}
+	if path != "" {
+		return fmt.Errorf("%s didn't return 2xx/3xx within %s (last: %s)", path, healthTimeout, last)
 	}
 	return fmt.Errorf("app didn't answer HTTP within %s; is it listening on $PORT?", healthTimeout)
 }

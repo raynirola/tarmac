@@ -39,26 +39,33 @@ projects and environments (name environments whatever you like)
 
 services
   neo services                            list services in the environment
-  neo service create <name> [--worker] [--start "cmd"]
+  neo service create <name> [--worker | --cron "<schedule>"] [--start "cmd"] [--healthcheck /up]
   neo service delete <name> [--yes]
   neo config                              show the service's settings
-  neo config set start|pre-deploy "<command>"   e.g. pre-deploy "php artisan migrate --force"
+  neo config set start|pre-deploy|schedule|healthcheck "<value>"
+                                          e.g. pre-deploy "php artisan migrate --force"
+  neo volume [add <path> | rm <path>]     persistent directories, e.g. /data
 
-variables
+scheduled jobs (cron services; schedules are UTC)
+  neo runs                                the job's run history
+  neo run                                 run it now and follow the output
+
+variables (values can reference others: ${{postgres.DATABASE_URL}}, ${{shared.KEY}})
   neo vars [--shared | --env-wide]        list (default: everything the service gets)
   neo vars set [--shared | --env-wide] KEY=value ...    set and redeploy what it affects
   neo vars unset [--shared | --env-wide] KEY ...
 
-databases and caches
-  neo db types                            engines and versions
-  neo db create <engine> [name] [--link service] [--prefix P] [--version v]
+databases, caches, queues and storage
+  neo db types                            engines: postgres, mysql, valkey, rabbitmq, seaweedfs (S3)
+  neo add <engine> [name] [--link service] [--prefix P] [--version v]
+                                          same as neo db create
   neo db info <name>                      connection details
   neo db link <name> [--to service] [--prefix P]   give a service its variables, and redeploy
   neo db unlink <name> [--from service]
 
 deployments
   neo deployments                         the service's deployments
-  neo logs [-f] [--deployment id]         runtime output
+  neo logs [-f] [--deployment id | --run id]   runtime output
   neo redeploy                            run the live image again with the current config
   neo rollback <deployment>               restore an earlier image and its exact config
   neo cancel <deployment>
@@ -82,7 +89,9 @@ func main() {
 	commands := map[string]func([]string) error{
 		"deploy": deploy, "link": linkCmd, "unlink": unlinkCmd, "status": status, "open": openCmd,
 		"projects": projects, "project": projectCmd, "env": envCmd, "services": services, "service": serviceCmd,
-		"config": configCmd, "vars": varsCmd, "db": dbCmd,
+		"config": configCmd, "vars": varsCmd, "db": dbCmd, "volume": volumeCmd, "volumes": volumeCmd,
+		"add":  func(args []string) error { return dbCmd(append([]string{"create"}, args...)) },
+		"runs": runs, "run": runNow,
 		"deployments": deployments, "logs": logs, "redeploy": redeploy, "rollback": rollback, "cancel": cancelCmd,
 		"health": health,
 	}

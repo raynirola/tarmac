@@ -24,7 +24,7 @@ Workspace ─► Project ─► Environment ─► Service ─► Deployment
 ```
 
 - **Projects** hold **environments**, which you name however you like (`production`, `qa`, `alice-dev`...). The first one, `production` unless you pick another name, is the project's **default**: its apps get the short URLs, and commands use it when you don't pass `-e`.
-- **Services** live in an environment. They're **apps** (HTTP on `$PORT`, public URL), **workers** (no HTTP, must keep running), or engine-backed **databases** and **caches**.
+- **Services** live in an environment. They're **apps** (HTTP on `$PORT`, public URL), **workers** (no HTTP, must keep running), **scheduled jobs** (`cron`: run to completion on a schedule), or engine-backed **databases**, **caches**, **queues** and **object storage**.
 - Each environment has a **private network**: services reach each other by name (`postgres:5432`, `api:8080`), and other environments can't reach them at all.
 - Apps get a URL per environment: `web-shop.localhost` in the default environment, `web-shop-staging.localhost` in `staging`. A service named after its project gets just `shop.localhost`. URLs follow when you rename an environment or change the default.
 - **Deployments** keep a **configuration snapshot**: the variables, start command and pre-deploy command they ran with. You can **cancel** one, **redeploy**, or **roll back** to an old image *with* its old config.
@@ -35,7 +35,11 @@ Workspace ─► Project ─► Environment ─► Service ─► Deployment
 - **`neo deploy`** uploads a folder (honoring `.gitignore`), builds it with its `Dockerfile` or with [Railpack](https://railpack.com) auto-detection (Node, Python, PHP/Laravel, Go, Ruby, ...), and switches traffic only once the new version answers HTTP. A failed deploy leaves the current one serving.
 - **Folder links**: `neo link -p shop -s web` remembers which project, environment and service a folder deploys to. It's stored in `~/.config/neo/links.json`, not in your repo.
 - **Variables at three levels**: project-wide (`--shared`), environment-wide (`--env-wide`) and per service. Later levels win, then linked databases, then platform variables (`PORT`, `NEO_PROJECT`, `NEO_ENVIRONMENT`, `NEO_SERVICE`, `NEO_PUBLIC_URL`, ...). Changing variables redeploys exactly the live services they affect, with no rebuild.
-- **Databases and caches**: Postgres, MySQL and Valkey (Redis-compatible). Linking one injects its connection variables (`DATABASE_URL`, Laravel's `DB_*`, `REDIS_*`) and the PHP extensions its clients need.
+- **Databases, caches, queues and storage**: Postgres, MySQL, Valkey (Redis-compatible), RabbitMQ, and SeaweedFS (S3-compatible, one bucket per service). Linking one injects its connection variables (`DATABASE_URL`, Laravel's `DB_*`, `REDIS_*`, `AMQP_URL`, `AWS_*`/`S3_*`) and the PHP extensions its clients need.
+- **Variable references**: `MY_DB=${{postgres.DATABASE_URL}}` reads another service's variable (no link needed), and `${{shared.KEY}}` reads a project-wide one. A reference that can't be resolved fails the deploy with the reason, and the old version keeps serving.
+- **Scheduled jobs**: `neo service create nightly --cron "0 3 * * *" --start "php artisan app:cleanup"`, then `neo deploy -s nightly`. Runs use the live image and config, never overlap, and keep their output (`neo runs`, `neo run` to run now). Schedules are UTC.
+- **Volumes**: `neo volume add /data` mounts a persistent directory from the next deploy. Services with volumes stop the old deployment before starting the new one, so there are never two writers (a short outage), and restart it if the new one fails.
+- **Healthcheck paths**: `neo config set healthcheck /up` makes an app return 2xx/3xx there before traffic switches.
 - **Workers**: same codebase, different start command, e.g. `php artisan queue:work`.
 - **Environment management**: create (`neo env create qa`), clone (`neo env clone production qa` copies services, variables and links, with fresh, empty databases), rename (`neo env rename qa test`, which moves the URLs live without restarting anything), change the default (`neo env default test`), and delete. A project always keeps at least one environment; deleting the default promotes the oldest remaining one.
 - **Pre-deploy commands** (e.g. migrations) run in a one-off container before traffic switches.
@@ -55,6 +59,13 @@ neo vars set --shared APP_KEY=base64:... APP_ENV=production LOG_CHANNEL=stderr
 neo db create postgres --link web               # provisions, links, injects DB_*
 neo db create valkey cache --link web           # REDIS_*
 neo deploy                                      # → http://web-shop.localhost
+
+neo add seaweedfs media --link web             # S3 bucket: AWS_BUCKET, AWS_ENDPOINT, ...
+neo config set healthcheck /up                  # Laravel's health route
+
+neo service create scheduler --cron "* * * * *" --start "php artisan schedule:run"
+neo deploy -s scheduler                         # Laravel's scheduler, every minute (UTC)
+neo run -s scheduler                            # run it now, follow the output
 
 neo service create worker --worker --start "php artisan queue:work"
 neo db link postgres --to worker
@@ -80,7 +91,7 @@ neo vars -e production                          # every variable web gets there,
 
 ## Not built yet
 
-See [docs/roadmap.md](docs/roadmap.md). Next up (phase 2): scheduled jobs, queue and object storage engines, volumes, custom domains with HTTPS, metrics and alerts, network logs, a console, and `${{service.VAR}}` references. Later: preview environments, protection and approvals, database backups, restore and replicas (phase 3); auth, members and roles, audit log, GitHub integration, billing (phase 4); Firecracker and multi-host (phase 5).
+See [docs/roadmap.md](docs/roadmap.md). Next up (phase 2b): custom domains with HTTPS, metrics and alerts, network logs, a console, and replicas. Later: preview environments, protection and approvals, database backups, restore and replicas (phase 3); auth, members and roles, audit log, GitHub integration, billing (phase 4); Firecracker and multi-host (phase 5).
 
 ## Run it
 
@@ -99,7 +110,7 @@ Add `.tools/bin` to your `PATH` to run `neo` from any folder:
 export PATH="$HOME/Developer/ideas/neocloud/.tools/bin:$PATH"
 ```
 
-Try the examples: `neo deploy examples/node-hello`, `examples/php-hello`, `examples/docker-hello`, and `examples/node-db`, then `neo db create postgres --link node-db -p node-db`.
+Try the examples: `neo deploy examples/node-hello`, `examples/php-hello`, `examples/docker-hello`, `examples/node-db` (then `neo add postgres --link node-db -p node-db`), and `examples/node-files` (then `neo volume add /data -p node-files` and `neo redeploy -p node-files`).
 
 ## How it works
 

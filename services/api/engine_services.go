@@ -175,13 +175,26 @@ func (s *server) startEngine(ctx context.Context, svc Service) error {
 			"--network", envNetwork(svc.env), "--network-alias", svc.Name,
 			"--label", "neo.service=" + svc.ID, "--label", "neo.engine=" + svc.Engine,
 			"--env-file", envFile, "-v", engineVolume(svc) + ":" + spec.DataDir,
-			"-p", fmt.Sprintf("%d:%d", port, spec.Port), spec.Image}
+			"-p", fmt.Sprintf("%d:%d", port, spec.Port)}
+		if spec.Entrypoint != "" {
+			args = append(args, "--entrypoint", spec.Entrypoint)
+		}
 		var out bytes.Buffer
-		if runErr = docker(ctx, &out, append(args, spec.Args...)...); runErr == nil {
+		if runErr = docker(ctx, &out, append(append(args, spec.Image), spec.Args...)...); runErr == nil {
 			if err := s.setServiceContainer(ctx, svc.ID, container, port); err != nil {
 				return err
 			}
-			return waitEngineReady(ctx, container, e.ReadyCheck(svc.Credentials))
+			if err := waitEngineReady(ctx, container, e.ReadyCheck(svc.Credentials)); err != nil {
+				return err
+			}
+			if init, ok := e.(engines.Initializer); ok {
+				for _, cmd := range init.InitCommands(svc.Credentials) {
+					if err := waitEngineReady(ctx, container, cmd); err != nil {
+						return fmt.Errorf("initializing: %w", err)
+					}
+				}
+			}
+			return nil
 		}
 		runErr = fmt.Errorf("%w: %s", runErr, bytes.TrimSpace(out.Bytes()))
 		docker(ctx, io.Discard, "rm", "-f", container)

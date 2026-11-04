@@ -24,6 +24,16 @@ type Container struct {
 	DataDir string            // directory persisted on the database's volume
 	Env     map[string]string // container environment
 	Args    []string          // arguments after the image name, if any
+
+	// Entrypoint, if set, replaces the image's; e.g. /bin/sh -c to write a config file first.
+	Entrypoint string
+}
+
+// Initializer is optionally implemented by engines that need setup once the server is
+// ready, such as creating a bucket. Each command runs inside the container, retried
+// until it succeeds or the engine's ready timeout passes.
+type Initializer interface {
+	InitCommands(c Credentials) [][]string
 }
 
 type Engine interface {

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -80,6 +81,7 @@ func main() {
 	if err := s.reconcileRoutes(ctx); err != nil {
 		fatal("reconcile routes", err)
 	}
+	go s.runScheduler()
 
 	mux := http.NewServeMux()
 	const (
@@ -116,12 +118,19 @@ func main() {
 	mux.HandleFunc("GET "+svcPath+"/deployments", s.handleListDeployments)
 	mux.HandleFunc("POST "+svcPath+"/redeploy", s.handleRedeploy)
 	mux.HandleFunc("GET "+svcPath+"/logs", s.handleServiceLogs)
+	mux.HandleFunc("POST "+svcPath+"/runs", s.handleStartRun)
+	mux.HandleFunc("GET "+svcPath+"/runs", s.handleListRuns)
+	mux.HandleFunc("GET "+svcPath+"/volumes", s.handleListVolumes)
+	mux.HandleFunc("POST "+svcPath+"/volumes", s.handleAddVolume)
+	mux.HandleFunc("DELETE "+svcPath+"/volumes", s.handleRemoveVolume)
 
 	mux.HandleFunc("GET /v1/deployments/{id}", s.handleGetDeployment)
 	mux.HandleFunc("GET /v1/deployments/{id}/logs", s.handleDeploymentLogs)
 	mux.HandleFunc("GET /v1/deployments/{id}/runtime-logs", s.handleRuntimeLogs)
 	mux.HandleFunc("POST /v1/deployments/{id}/cancel", s.handleCancel)
 	mux.HandleFunc("POST /v1/deployments/{id}/rollback", s.handleRollback)
+	mux.HandleFunc("GET /v1/runs/{id}", s.handleGetRun)
+	mux.HandleFunc("GET /v1/runs/{id}/logs", s.handleRunLogs)
 
 	s.dashboardRoutes(mux)
 
@@ -168,12 +177,18 @@ func (s *server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, checks)
 }
 
-// recoverInterrupted fails deploys and provisioning that were mid-flight when the
-// API last stopped, and removes the containers they had started.
+// recoverInterrupted fails deploys, provisioning and job runs that were mid-flight when
+// the API last stopped, and removes the containers they had started.
 func (s *server) recoverInterrupted(ctx context.Context) error {
 	containers, err := s.failInterrupted(ctx)
 	if err != nil {
 		return err
+	}
+	if err := s.failInterruptedRuns(ctx); err != nil {
+		return err
+	}
+	if out, err := dockerOutput(ctx, "ps", "-aq", "--filter", "label=neo.run"); err == nil && out != "" {
+		containers = append(containers, strings.Fields(out)...)
 	}
 	engineContainers, err := s.failInterruptedServices(ctx)
 	for _, c := range append(containers, engineContainers...) {

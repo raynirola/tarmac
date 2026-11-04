@@ -14,15 +14,28 @@ import (
 	"neocloud/api/engines"
 )
 
-var envKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+var (
+	envKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	// ${{service.VAR}} reads another service's variable in the same environment;
+	// ${{shared.VAR}} reads a project-wide one.
+	refPattern = regexp.MustCompile(`\$\{\{\s*([a-z0-9-]+)\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}`)
+)
+
+// maxRefDepth bounds chains of references between services, which also stops cycles.
+const maxRefDepth = 3
 
 // serviceEnv resolves a service's environment. Later sources win:
 // project (shared) → environment → linked services → the service's own → platform.
+// Then ${{...}} references in values are resolved; failures are reported per variable.
 func (s *server) serviceEnv(ctx context.Context, svc Service) ([]EnvVar, error) {
+	return s.resolveEnv(ctx, svc, 0)
+}
+
+func (s *server) resolveEnv(ctx context.Context, svc Service, depth int) ([]EnvVar, error) {
 	byKey := map[string]EnvVar{}
 	add := func(vars map[string]string, source string) {
 		for k, v := range vars {
-			byKey[k] = EnvVar{k, v, source}
+			byKey[k] = EnvVar{Key: k, Value: v, Source: source}
 		}
 	}
 	for _, scope := range []struct{ col, id, source string }{
@@ -62,9 +75,66 @@ func (s *server) serviceEnv(ctx context.Context, svc Service) ([]EnvVar, error) 
 
 	env := make([]EnvVar, 0, len(byKey))
 	for _, k := range slices.Sorted(maps.Keys(byKey)) {
-		env = append(env, byKey[k])
+		v := byKey[k]
+		if refPattern.MatchString(v.Value) {
+			v.Raw = v.Value
+			v.Value = refPattern.ReplaceAllStringFunc(v.Raw, func(ref string) string {
+				m := refPattern.FindStringSubmatch(ref)
+				val, problem := s.refValue(ctx, svc, m[1], m[2], depth)
+				if problem != "" && v.Problem == "" {
+					v.Problem = ref + ": " + problem
+				}
+				return val
+			})
+		}
+		env = append(env, v)
 	}
 	return env, nil
+}
+
+// refValue resolves ${{name.key}} for svc: a project-wide variable for "shared", else a
+// variable of the service called name in svc's environment. Engine-backed services
+// offer the variables they'd inject when linked, so no link is needed to reference them.
+func (s *server) refValue(ctx context.Context, svc Service, name, key string, depth int) (string, string) {
+	if name == "shared" {
+		vars, err := s.variables(ctx, scopeProject, svc.env.project.ID)
+		if err != nil {
+			return "", err.Error()
+		}
+		if v, ok := vars[key]; ok {
+			return v, ""
+		}
+		return "", "no shared variable " + key
+	}
+	if name == svc.Name {
+		return "", "a service can't reference its own variables"
+	}
+	target, err := s.getService(ctx, svc.env, name)
+	if err != nil {
+		return "", fmt.Sprintf("no service named %s in %s", name, svc.env.Name)
+	}
+	if target.engineBacked() {
+		if v, ok := linkEnv(target, "")[key]; ok {
+			return v, ""
+		}
+		return "", fmt.Sprintf("%s doesn't provide %s", name, key)
+	}
+	if depth >= maxRefDepth {
+		return "", "references nest too deeply (or form a cycle)"
+	}
+	env, err := s.resolveEnv(ctx, target, depth+1)
+	if err != nil {
+		return "", err.Error()
+	}
+	for _, v := range env {
+		if v.Key == key {
+			if v.Problem != "" {
+				return "", v.Problem
+			}
+			return v.Value, ""
+		}
+	}
+	return "", fmt.Sprintf("%s has no variable %s", name, key)
 }
 
 // linkEnv is what an engine-backed service injects into a service linked to it.
@@ -115,7 +185,7 @@ func (s *server) handleGetVariables(scope string) http.HandlerFunc {
 		}
 		env := []EnvVar{}
 		for _, k := range slices.Sorted(maps.Keys(vars)) {
-			env = append(env, EnvVar{k, vars[k], source})
+			env = append(env, EnvVar{Key: k, Value: vars[k], Source: source})
 		}
 		writeJSON(w, http.StatusOK, env)
 	}

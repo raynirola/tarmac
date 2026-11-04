@@ -40,7 +40,11 @@ func logs(args []string) error {
 	tf := addTargetFlags(flags)
 	followFlag := flags.Bool("f", false, "follow the output")
 	id := flags.String("deployment", "", "a specific deployment's output (default: the live one)")
+	runID := flags.String("run", "", "a scheduled job run's output")
 	parseFlags(flags, args)
+	if *runID != "" {
+		return followRun(*runID)
+	}
 	t := tf.resolve(".")
 	u := apiURL + t.servicePath() + "/logs"
 	if *id != "" {

@@ -93,9 +93,12 @@ func follow(d deployment) error {
 
 		switch resp.Header.Get("X-Deployment-Status") {
 		case "live":
-			if d.URL != "" && d.ServiceType == "app" {
+			switch {
+			case d.URL != "" && d.ServiceType == "app":
 				fmt.Printf("\n✓ %s is live at %s\n", d.Service, d.URL)
-			} else {
+			case d.ServiceType == "cron":
+				fmt.Printf("\n✓ %s is deployed and runs on its schedule (`neo run -s %s` to run it now)\n", d.Service, d.Service)
+			default:
 				fmt.Printf("\n✓ %s is running\n", d.Service)
 			}
 			return nil

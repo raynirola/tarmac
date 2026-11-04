@@ -152,13 +152,13 @@ func (s *server) deleteEnvironmentRow(ctx context.Context, id string) error {
 // --- services
 
 const serviceCols = `s.id, s.slug, s.type, s.engine, s.version, s.domain, s.start_command, s.pre_deploy,
-	s.status, s.credentials, s.container, s.host_port, s.error, s.created_at`
+	s.schedule, s.healthcheck_path, s.status, s.credentials, s.container, s.host_port, s.error, s.created_at`
 
 func scanService(row pgx.Row, extra ...any) (Service, error) {
 	var svc Service
 	var domain *string
 	err := row.Scan(append([]any{&svc.ID, &svc.Name, &svc.Type, &svc.Engine, &svc.Version, &domain, &svc.StartCommand,
-		&svc.PreDeploy, &svc.Status, &svc.Credentials, &svc.Container, &svc.HostPort, &svc.Error, &svc.CreatedAt}, extra...)...)
+		&svc.PreDeploy, &svc.Schedule, &svc.HealthcheckPath, &svc.Status, &svc.Credentials, &svc.Container, &svc.HostPort, &svc.Error, &svc.CreatedAt}, extra...)...)
 	if domain != nil {
 		svc.Domain = *domain
 	}
@@ -181,9 +181,11 @@ func (s *server) createService(ctx context.Context, env Environment, svc Service
 			domain = &d
 		}
 		tag, err := s.db.Exec(ctx,
-			`INSERT INTO services (id, environment_id, slug, type, engine, version, domain, start_command, pre_deploy, status, credentials)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT (environment_id, slug) DO NOTHING`,
-			svc.ID, env.ID, svc.Name, svc.Type, svc.Engine, svc.Version, domain, svc.StartCommand, svc.PreDeploy, svc.Status, svc.Credentials)
+			`INSERT INTO services (id, environment_id, slug, type, engine, version, domain, start_command, pre_deploy,
+				schedule, healthcheck_path, status, credentials)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) ON CONFLICT (environment_id, slug) DO NOTHING`,
+			svc.ID, env.ID, svc.Name, svc.Type, svc.Engine, svc.Version, domain, svc.StartCommand, svc.PreDeploy,
+			svc.Schedule, svc.HealthcheckPath, svc.Status, svc.Credentials)
 		if uniqueViolation(err, "services_domain_key") && attempt < 3 {
 			continue
 		}
@@ -255,10 +257,19 @@ func (s *server) listServices(ctx context.Context, env Environment) ([]Service, 
 	})
 }
 
-func (s *server) updateServiceSettings(ctx context.Context, id string, startCommand, preDeploy *string) error {
+// serviceSettings are the user-editable settings of an app, worker or job; nil leaves one as is.
+type serviceSettings struct {
+	StartCommand    *string `json:"start_command"`
+	PreDeploy       *string `json:"pre_deploy"`
+	Schedule        *string `json:"schedule"`
+	HealthcheckPath *string `json:"healthcheck_path"`
+}
+
+func (s *server) updateServiceSettings(ctx context.Context, id string, set serviceSettings) error {
 	_, err := s.db.Exec(ctx,
-		`UPDATE services SET start_command = COALESCE($2, start_command), pre_deploy = COALESCE($3, pre_deploy) WHERE id = $1`,
-		id, startCommand, preDeploy)
+		`UPDATE services SET start_command = COALESCE($2, start_command), pre_deploy = COALESCE($3, pre_deploy),
+			schedule = COALESCE($4, schedule), healthcheck_path = COALESCE($5, healthcheck_path) WHERE id = $1`,
+		id, set.StartCommand, set.PreDeploy, set.Schedule, set.HealthcheckPath)
 	return err
 }
 

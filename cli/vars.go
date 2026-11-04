@@ -34,14 +34,21 @@ func varsCmd(args []string) error {
 
 	switch sub {
 	case "list":
-		var vars []struct{ Key, Value, Source string }
+		var vars []struct{ Key, Value, Source, Raw, Problem string }
 		if err := getJSON(path, &vars); err != nil {
 			return err
 		}
 		tw := table()
 		fmt.Fprintln(tw, "VARIABLE\tVALUE\tSOURCE")
 		for _, v := range vars {
-			fmt.Fprintf(tw, "%s\t%s\t%s\n", v.Key, v.Value, v.Source)
+			source := v.Source
+			if v.Raw != "" {
+				source += " (" + v.Raw + ")"
+			}
+			if v.Problem != "" {
+				source += "  ✗ " + v.Problem
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\n", v.Key, v.Value, source)
 		}
 		return tw.Flush()
 

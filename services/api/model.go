@@ -11,7 +11,10 @@ import (
 const (
 	typeApp    = "app"    // serves HTTP on $PORT and gets a public URL
 	typeWorker = "worker" // runs without HTTP; healthy while it stays up
+	typeCron   = "cron"   // runs to completion on a schedule; each execution is a job run
 )
+
+func runsCode(typ string) bool { return typ == typeApp || typ == typeWorker || typ == typeCron }
 
 // Deployment statuses.
 const (
@@ -58,20 +61,22 @@ type Environment struct {
 }
 
 type Service struct {
-	ID           string              `json:"id"`
-	Name         string              `json:"name"`
-	Type         string              `json:"type"`
-	Engine       string              `json:"engine,omitempty"`
-	Version      string              `json:"version,omitempty"`
-	StartCommand string              `json:"start_command,omitempty"`
-	PreDeploy    string              `json:"pre_deploy,omitempty"`
-	Status       string              `json:"status"`
-	Error        string              `json:"error,omitempty"`
-	CreatedAt    time.Time           `json:"created_at"`
-	Domain       string              `json:"-"` // hostname label; apps only
-	Credentials  engines.Credentials `json:"-"`
-	Container    string              `json:"-"` // engine-backed services
-	HostPort     int                 `json:"-"`
+	ID              string              `json:"id"`
+	Name            string              `json:"name"`
+	Type            string              `json:"type"`
+	Engine          string              `json:"engine,omitempty"`
+	Version         string              `json:"version,omitempty"`
+	StartCommand    string              `json:"start_command,omitempty"`
+	PreDeploy       string              `json:"pre_deploy,omitempty"`
+	Schedule        string              `json:"schedule,omitempty"`
+	HealthcheckPath string              `json:"healthcheck_path,omitempty"`
+	Status          string              `json:"status"`
+	Error           string              `json:"error,omitempty"`
+	CreatedAt       time.Time           `json:"created_at"`
+	Domain          string              `json:"-"` // hostname label; apps only
+	Credentials     engines.Credentials `json:"-"`
+	Container       string              `json:"-"` // engine-backed services
+	HostPort        int                 `json:"-"`
 
 	// Filled in by describe.
 	Project     string      `json:"project"`
@@ -83,6 +88,8 @@ type Service struct {
 	Links       []Link      `json:"links,omitempty"`
 	LinkedBy    []string    `json:"linked_by,omitempty"`
 	ConnURL     string      `json:"connection_url,omitempty"` // engine-backed, from this machine; single reads only
+	Volumes     []Volume    `json:"volumes,omitempty"`
+	NextRun     *time.Time  `json:"next_run,omitempty"` // scheduled jobs
 
 	env Environment
 }
@@ -130,7 +137,41 @@ type Deployment struct {
 
 // EnvVar is one variable a service gets, and where it came from.
 type EnvVar struct {
-	Key    string `json:"key"`
-	Value  string `json:"value"`
-	Source string `json:"source"` // project, environment, service, link:<service> or platform
+	Key     string `json:"key"`
+	Value   string `json:"value"`
+	Source  string `json:"source"`            // project, environment, service, link:<service> or platform
+	Raw     string `json:"raw,omitempty"`     // the value as set, when it contains ${{...}} references
+	Problem string `json:"problem,omitempty"` // a reference that couldn't be resolved
+}
+
+// Volume is a persistent directory mounted into every container of a service.
+type Volume struct {
+	ID        string    `json:"id"`
+	Path      string    `json:"path"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+func volumeName(v Volume) string { return "neo-" + v.ID }
+
+// Job run statuses.
+const (
+	runRunning   = "running"
+	runSucceeded = "succeeded"
+	runFailed    = "failed"
+)
+
+// Run is one execution of a scheduled job.
+type Run struct {
+	ID           string     `json:"id"`
+	ServiceID    string     `json:"service_id"`
+	DeploymentID string     `json:"deployment_id"`
+	Trigger      string     `json:"trigger"` // schedule, manual
+	Status       string     `json:"status"`
+	ExitCode     *int       `json:"exit_code,omitempty"`
+	Error        string     `json:"error,omitempty"`
+	StartedAt    time.Time  `json:"started_at"`
+	FinishedAt   *time.Time `json:"finished_at,omitempty"`
+	Service      string     `json:"service"`
+	Project      string     `json:"project"`
+	Environment  string     `json:"environment"`
 }
