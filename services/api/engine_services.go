@@ -31,16 +31,25 @@ var envPrefixPattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,30}$`)
 
 func (s *server) handleEngines(w http.ResponseWriter, r *http.Request) {
 	type engineInfo struct {
-		Type     string   `json:"type"`
-		Category string   `json:"category"`
-		Name     string   `json:"name"`
-		Versions []string `json:"versions"`
-		Injects  []string `json:"injects"`
+		Type         string            `json:"type"`
+		Category     string            `json:"category"`
+		Name         string            `json:"name"`
+		Versions     []string          `json:"versions"`
+		Injects      []string          `json:"injects"`
+		Settings     []engines.Setting `json:"settings,omitempty"`
+		Backups      bool              `json:"backups"`
+		ReadReplicas bool              `json:"read_replicas"`
 	}
 	infos := []engineInfo{}
 	for _, e := range engines.All() {
 		keys := slices.Sorted(maps.Keys(e.AppEnv(engines.Credentials{}, "host", 1)))
-		infos = append(infos, engineInfo{e.Type(), e.Category(), e.Name(), e.Versions(), keys})
+		info := engineInfo{Type: e.Type(), Category: e.Category(), Name: e.Name(), Versions: e.Versions(), Injects: keys}
+		if conf, ok := e.(engines.Configurable); ok {
+			info.Settings = conf.Settings()
+		}
+		_, info.Backups = e.(engines.Backuper)
+		_, info.ReadReplicas = e.(engines.Replicable)
+		infos = append(infos, info)
 	}
 	writeJSON(w, http.StatusOK, infos)
 }
@@ -134,6 +143,14 @@ func (s *server) provisionEngine(id string) {
 			}
 		}
 	}
+	if svc.ReadReplicas > 0 {
+		if svc, err = s.serviceByID(ctx, id); err == nil {
+			err = s.setReadReplicas(ctx, svc)
+		}
+		if err != nil {
+			slog.Error("starting read replicas", "service", id, "err", err)
+		}
+	}
 	redeployUsers()
 	if err := s.setServiceState(ctx, id, svcReady, ""); err != nil {
 		slog.Error("marking ready", "service", id, "err", err)
@@ -151,6 +168,11 @@ func (s *server) startEngine(ctx context.Context, svc Service) error {
 		return fmt.Errorf("unknown engine %q", svc.Engine)
 	}
 	spec := e.Container(svc.Version, svc.Credentials)
+	conf, configurable := e.(engines.Configurable)
+	settings := engines.Effective(e, svc.SettingOverrides)
+	if configurable {
+		conf.Configure(&spec, svc.Credentials, settings)
+	}
 	used, err := s.usedEnginePorts(ctx)
 	if err != nil {
 		return err
@@ -192,6 +214,11 @@ func (s *server) startEngine(ctx context.Context, svc Service) error {
 					if err := waitEngineReady(ctx, container, cmd); err != nil {
 						return fmt.Errorf("initializing: %w", err)
 					}
+				}
+			}
+			if configurable {
+				if err := runInContainer(ctx, container, conf.ApplyCommands(svc.Credentials, settings)); err != nil {
+					return fmt.Errorf("applying settings: %w", err)
 				}
 			}
 			return nil

@@ -144,7 +144,11 @@ func linkEnv(target Service, prefix string) map[string]string {
 	if !ok {
 		return nil
 	}
-	env := e.AppEnv(target.Credentials, target.Name, e.Container(target.Version, target.Credentials).Port)
+	port := e.Container(target.Version, target.Credentials).Port
+	env := e.AppEnv(target.Credentials, target.Name, port)
+	if rep, ok := e.(engines.Replicable); ok && target.ReadReplicas > 0 {
+		maps.Copy(env, rep.ReplicaEnv(target.Credentials, replicaHost(target), port))
+	}
 	if prefix == "" {
 		return env
 	}

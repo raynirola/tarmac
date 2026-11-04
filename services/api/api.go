@@ -119,8 +119,13 @@ func (s *server) describe(ctx context.Context, svc Service, single bool) (Servic
 		for _, u := range users {
 			svc.LinkedBy = append(svc.LinkedBy, u.Name)
 		}
-		if e, ok := engines.Get(svc.Engine); ok && single && svc.HostPort > 0 {
-			svc.ConnURL = e.URL(svc.Credentials, "127.0.0.1", svc.HostPort)
+		if e, ok := engines.Get(svc.Engine); ok {
+			if single && svc.HostPort > 0 {
+				svc.ConnURL = e.URL(svc.Credentials, "127.0.0.1", svc.HostPort)
+			}
+			if conf, ok := e.(engines.Configurable); ok {
+				svc.Settings, svc.SettingDefs = engines.Effective(e, svc.SettingOverrides), conf.Settings()
+			}
 		}
 		return svc, nil
 	}
@@ -467,7 +472,8 @@ func (s *server) cloneEnvironment(ctx context.Context, src, dst Environment) err
 	for _, svc := range svcs {
 		c := Service{Name: svc.Name, Type: svc.Type, Engine: svc.Engine, Version: svc.Version,
 			StartCommand: svc.StartCommand, PreDeploy: svc.PreDeploy, Schedule: svc.Schedule, HealthcheckPath: svc.HealthcheckPath,
-			Replicas: svc.Replicas, BackupSchedule: svc.BackupSchedule, BackupRetention: svc.BackupRetention}
+			Replicas: svc.Replicas, BackupSchedule: svc.BackupSchedule, BackupRetention: svc.BackupRetention,
+			SettingOverrides: svc.SettingOverrides, ReadReplicas: svc.ReadReplicas}
 		if svc.engineBacked() {
 			e, ok := engines.Get(svc.Engine)
 			if !ok {
@@ -647,7 +653,7 @@ func (s *server) handleUpdateService(w http.ResponseWriter, r *http.Request) {
 	}
 	svc, err := s.pathService(r)
 	if err == nil && svc.engineBacked() {
-		err = checkBackupSettings(svc, req)
+		err = checkEngineSettings(svc, req)
 	} else if err == nil {
 		err = checkSettings(svc.Type, req)
 	}
@@ -660,6 +666,16 @@ func (s *server) handleUpdateService(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		err = s.updateServiceSettings(r.Context(), svc.ID, req)
+	}
+	// Engine settings and replica counts take effect now.
+	if err == nil && svc.engineBacked() && (len(req.Settings) > 0 || req.ReadReplicas != nil) {
+		ctx := context.WithoutCancel(r.Context())
+		if svc, err = s.serviceByID(ctx, svc.ID); err == nil && len(req.Settings) > 0 {
+			err = s.applyEngineSettings(ctx, svc)
+		}
+		if err == nil && req.ReadReplicas != nil {
+			err = s.setReadReplicas(ctx, svc)
+		}
 	}
 	if err == nil {
 		svc, err = s.pathService(r)
@@ -754,6 +770,7 @@ func (s *server) handleDeleteService(w http.ResponseWriter, r *http.Request) {
 // job runs), removes its volumes and its route. The caller deletes the database rows.
 func (s *server) teardownService(ctx context.Context, svc Service) error {
 	if svc.engineBacked() {
+		removeReplicas(ctx, svc)
 		docker(ctx, io.Discard, "rm", "-f", engineContainer(svc))
 		docker(ctx, io.Discard, "volume", "rm", engineVolume(svc))
 		s.deleteServiceBackups(ctx, svc)

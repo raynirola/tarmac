@@ -720,6 +720,15 @@ const serviceHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{
 {{range .Env}}<tr><td><code>{{.Key}}</code>{{if .Raw}} <span class="muted">= <code>{{.Raw}}</code></span>{{end}}</td><td class="muted wrap">{{.Source}}{{if .Problem}} <span class="err">{{.Problem}}</span>{{end}}</td></tr>{{end}}
 </table></div>
 <p class="muted">Values are hidden here. <code>neo vars</code> shows them.</p>{{end}}
+{{if .Svc.SettingDefs}}<h2>Settings</h2>
+<div class="card"><table><tr><th>Setting</th><th>Value</th><th>Default</th><th>Meaning</th></tr>
+{{range .Svc.SettingDefs}}<tr><td><code>{{.Key}}</code></td><td><code>{{index $.Svc.Settings .Key}}</code></td><td class="muted"><code>{{.Default}}</code></td>
+<td class="muted wrap">{{.Description}}{{if .Choices}} ({{range $i, $c := .Choices}}{{if $i}}, {{end}}{{$c}}{{end}}){{end}}</td></tr>{{end}}
+</table></div>
+<p class="muted">Change with <code>neo db set {{.Svc.Name}} key=value -p {{.Svc.Project}} -e {{.Svc.Environment}}</code>.</p>{{end}}
+{{if eq .Svc.Engine "postgres"}}<h2>Read replicas</h2>
+<p>{{if .Svc.ReadReplicas}}{{.Svc.ReadReplicas}} streaming at <code>{{.Svc.Name}}-replica</code>; linked services get <code>DATABASE_READ_URL</code> and <code>DB_READ_HOST</code>.{{else}}<span class="muted">None.</span>{{end}}
+<span class="muted">Change with <code>neo db replicas {{.Svc.Name}} 2</code>.</span></p>{{end}}
 {{if .CanBackup}}<h2 id="backups">Backups</h2>
 <div class="actions"><form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/backup"><button class="primary">Back up now</button></form></div>
 <p class="muted">{{if .Svc.BackupSchedule}}Scheduled <code>{{.Svc.BackupSchedule}}</code> (UTC), keeping the newest {{.Svc.BackupRetention}}.{{else}}No schedule: <code>neo db backup-schedule {{.Svc.Name}} "0 3 * * *"</code>{{end}}</p>

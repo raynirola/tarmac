@@ -48,6 +48,8 @@ Workspace ─► Project ─► Environment ─► Service ─► Deployment
 - **Preview environments**: `neo preview pr-42 --from staging --ttl 48h` clones an environment that deletes itself, databases and all, when its lifetime ends.
 - **Promotion**: every upload's source is archived, so `neo promote <deployment> --to production` rebuilds exactly that code with production's config, and `neo rebuild` rebuilds in place (e.g. after linking a database that needs a PHP extension).
 - **Database backups**: `neo db backup db`, `neo db backups db`, `neo db restore <backup>` (or `-e qa --into db` to restore production data into another environment), and `neo db backup-schedule db "0 3 * * *" --keep 7`. Postgres and MySQL; stored in the platform's object storage.
+- **Engine settings**: `neo db settings cache` lists what an engine can do, and `neo db set cache maxmemory=256mb maxmemory-policy=allkeys-lru` changes it: cache eviction and persistence (Valkey), retries via delivery limits plus dead letters, TTLs and max lengths (RabbitMQ), and bucket lifecycle via `object_ttl` (S3).
+- **Read replicas**: `neo db replicas db 2` adds Postgres hot standbys at `db-replica`, and linked services get `DATABASE_READ_URL` and `DB_READ_HOST`.
 - **Console**: `neo shell` opens an interactive shell in the live container (`--replica n`, or `-- <command>` for one command, also into databases), and the dashboard has a run-a-command console.
 - **Workers**: same codebase, different start command, e.g. `php artisan queue:work`.
 - **Environment management**: create (`neo env create qa`), clone (`neo env clone production qa` copies services, variables and links, with fresh, empty databases), rename (`neo env rename qa test`, which moves the URLs live without restarting anything), change the default (`neo env default test`), and delete. A project always keeps at least one environment; deleting the default promotes the oldest remaining one.
@@ -82,6 +84,8 @@ neo alert add latency_p95 500 --for 5           # p95 above 500 ms for 5 minutes
 neo shell -- php artisan about                  # or just `neo shell` for a terminal
 
 neo db backup-schedule postgres "0 3 * * *"     # nightly backups, keep 7
+neo db replicas postgres 2                      # read replicas → DB_READ_HOST
+neo db set cache maxmemory=256mb maxmemory-policy=allkeys-lru
 neo env protect production                      # deploys now wait for `neo approve`
 neo preview pr-42 --from staging --ttl 48h      # a throwaway copy of staging
 neo promote <staging-deployment> --to production   # same source, production's config
@@ -110,7 +114,7 @@ neo vars -e production                          # every variable web gets there,
 
 ## Not built yet
 
-See [docs/roadmap.md](docs/roadmap.md). Next up (phase 3b): database read replicas, engine settings (cache eviction, queue dead letters, bucket lifecycle), and point-in-time restore. Later: preview environments, protection and approvals, database backups, restore and replicas (phase 3); auth, members and roles, audit log, GitHub integration, billing (phase 4); Firecracker and multi-host (phase 5).
+See [docs/roadmap.md](docs/roadmap.md). Next up (phase 4): authentication, workspaces with members and roles, the audit log, integrations (GitHub push-to-deploy and per-PR previews, Slack), and billing. Point-in-time restore for Postgres is deferred to phase 5. Later: preview environments, protection and approvals, database backups, restore and replicas (phase 3); auth, members and roles, audit log, GitHub integration, billing (phase 4); Firecracker and multi-host (phase 5).
 
 ## Run it
 
@@ -160,7 +164,7 @@ Build workspaces and deploy logs are kept in `var/` (gitignored).
 
 ### Adding a database, cache, queue or storage engine
 
-Write one file in [services/api/engines](services/api/engines) that implements `Engine`: its category, image and versions, how credentials are generated, its ready check, and the variables it injects. Then register it in `init`. Provisioning, private networking, linking, variable injection, environment cloning, the API, CLI and dashboard are shared and don't change. Engines can also implement `BuildHinter` to ask for build-time extras, the way Postgres asks for PHP's `pdo_pgsql`.
+Write one file in [services/api/engines](services/api/engines) that implements `Engine`: its category, image and versions, how credentials are generated, its ready check, and the variables it injects. Then register it in `init`. Provisioning, private networking, linking, variable injection, environment cloning, the API, CLI and dashboard are shared and don't change. Engines can also implement optional interfaces for more: `BuildHinter` (build-time extras, like PHP's `pdo_pgsql`), `Initializer` (setup once ready, like creating a bucket), `Backuper` (backups and restore), `Configurable` (settings), and `Replicable` (read replicas).
 
 ### Things to know
 

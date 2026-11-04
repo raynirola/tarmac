@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -33,14 +34,27 @@ func dbCmd(args []string) error {
 		var types []struct {
 			Type, Category, Name string
 			Versions, Injects    []string
+			Settings             []struct{ Key string }
+			Backups              bool
+			ReadReplicas         bool `json:"read_replicas"`
 		}
 		if err := getJSON("/v1/engines", &types); err != nil {
 			return err
 		}
 		tw := table()
-		fmt.Fprintln(tw, "ENGINE\tCATEGORY\tNAME\tVERSIONS (default first)")
+		fmt.Fprintln(tw, "ENGINE\tCATEGORY\tNAME\tVERSIONS (default first)\tCAN")
 		for _, e := range types {
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", e.Type, e.Category, e.Name, strings.Join(e.Versions, ", "))
+			var can []string
+			if e.Backups {
+				can = append(can, "backups")
+			}
+			if e.ReadReplicas {
+				can = append(can, "read replicas")
+			}
+			for _, st := range e.Settings {
+				can = append(can, st.Key)
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", e.Type, e.Category, e.Name, strings.Join(e.Versions, ", "), strings.Join(can, ", "))
 		}
 		return tw.Flush()
 
@@ -97,6 +111,12 @@ func dbCmd(args []string) error {
 			fmt.Fprintf(tw, "From this machine:\t%s\n", svc.ConnURL)
 		}
 		fmt.Fprintf(tw, "Linked to:\t%s\n", orDash(strings.Join(svc.LinkedBy, ", ")))
+		if svc.ReadReplicas > 0 {
+			fmt.Fprintf(tw, "Read replicas:\t%d, at %s-replica\n", svc.ReadReplicas, svc.Name)
+		}
+		for _, d := range svc.SettingDefs {
+			fmt.Fprintf(tw, "%s:\t%s\n", d.Key, orQuote(svc.Settings[d.Key]))
+		}
 		return tw.Flush()
 
 	case "link", "unlink":
@@ -189,6 +209,63 @@ func dbCmd(args []string) error {
 		fmt.Printf("✓ Restored %s into %s\n", res.Restored, res.Into)
 		return nil
 
+	case "settings", "set":
+		if len(pos) < 1 || (sub == "set" && len(pos) < 2) {
+			return errors.New("usage: neo db settings <name> | neo db set <name> key=value ...")
+		}
+		db := target{t.Project, t.Environment, pos[0]}
+		var svc service
+		if sub == "set" {
+			set := map[string]string{}
+			for _, kv := range pos[1:] {
+				k, v, ok := strings.Cut(kv, "=")
+				if !ok {
+					return fmt.Errorf("%q: expected key=value", kv)
+				}
+				set[k] = v
+			}
+			if err := sendJSON(http.MethodPatch, db.servicePath(), map[string]any{"settings": set}, &svc); err != nil {
+				return err
+			}
+			fmt.Printf("Applied to %s.\n", pos[0])
+		} else if err := getJSON(db.servicePath(), &svc); err != nil {
+			return err
+		}
+		if len(svc.SettingDefs) == 0 {
+			fmt.Printf("%s (%s) has no settings.\n", pos[0], svc.Engine)
+			return nil
+		}
+		tw := table()
+		fmt.Fprintln(tw, "SETTING\tVALUE\tDEFAULT\tMEANING")
+		for _, d := range svc.SettingDefs {
+			meaning := d.Description
+			if len(d.Choices) > 0 {
+				meaning += " (" + strings.Join(d.Choices, ", ") + ")"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", d.Key, orQuote(svc.Settings[d.Key]), orQuote(d.Default), meaning)
+		}
+		return tw.Flush()
+
+	case "replicas":
+		if len(pos) != 2 {
+			return errors.New("usage: neo db replicas <name> <count>   (0 removes them)")
+		}
+		n, err := strconv.Atoi(pos[1])
+		if err != nil {
+			return fmt.Errorf("%q isn't a number", pos[1])
+		}
+		fmt.Printf("Setting %s to %d read replica(s); new ones copy the primary first...\n", pos[0], n)
+		var svc service
+		if err := sendJSON(http.MethodPatch, target{t.Project, t.Environment, pos[0]}.servicePath(), map[string]int{"read_replicas": n}, &svc); err != nil {
+			return err
+		}
+		if n > 0 {
+			fmt.Printf("✓ %d read replica(s) streaming; linked services read from %s-replica (DATABASE_READ_URL, DB_READ_HOST)\n", n, pos[0])
+		} else {
+			fmt.Println("✓ read replicas removed")
+		}
+		return nil
+
 	case "backup-schedule":
 		if len(pos) != 2 {
 			return errors.New(`usage: neo db backup-schedule <name> "<cron, UTC>" [--keep 7]   ("" turns it off)`)
@@ -209,6 +286,13 @@ func dbCmd(args []string) error {
 		return nil
 	}
 	return fmt.Errorf("unknown command: neo db %s (see neo help)", sub)
+}
+
+func orQuote(s string) string {
+	if s == "" {
+		return "''"
+	}
+	return s
 }
 
 type backup struct {

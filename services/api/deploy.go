@@ -198,6 +198,11 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 		}
 		image = live.Image
 		log.step("reusing image %s", image)
+		// The image came from the live deployment's source, so this one can be rebuilt
+		// or promoted from it too.
+		if _, err := s.db.Exec(ctx, `UPDATE deployments SET source_key = $2 WHERE id = $1 AND source_key = ''`, d.ID, live.SourceKey); err != nil {
+			return err
+		}
 	default:
 		log.step("restoring image %s and the configuration of deployment %s", image, d.RollbackOf)
 	}

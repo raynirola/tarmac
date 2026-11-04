@@ -65,39 +65,43 @@ type Environment struct {
 }
 
 type Service struct {
-	ID              string              `json:"id"`
-	Name            string              `json:"name"`
-	Type            string              `json:"type"`
-	Engine          string              `json:"engine,omitempty"`
-	Version         string              `json:"version,omitempty"`
-	StartCommand    string              `json:"start_command,omitempty"`
-	PreDeploy       string              `json:"pre_deploy,omitempty"`
-	Schedule        string              `json:"schedule,omitempty"`
-	Replicas        int                 `json:"replicas,omitempty"`
-	BackupSchedule  string              `json:"backup_schedule,omitempty"`
-	BackupRetention int                 `json:"backup_retention,omitempty"`
-	HealthcheckPath string              `json:"healthcheck_path,omitempty"`
-	Status          string              `json:"status"`
-	Error           string              `json:"error,omitempty"`
-	CreatedAt       time.Time           `json:"created_at"`
-	Domain          string              `json:"-"` // hostname label; apps only
-	Credentials     engines.Credentials `json:"-"`
-	Container       string              `json:"-"` // engine-backed services
-	HostPort        int                 `json:"-"`
+	ID               string              `json:"id"`
+	Name             string              `json:"name"`
+	Type             string              `json:"type"`
+	Engine           string              `json:"engine,omitempty"`
+	Version          string              `json:"version,omitempty"`
+	StartCommand     string              `json:"start_command,omitempty"`
+	PreDeploy        string              `json:"pre_deploy,omitempty"`
+	Schedule         string              `json:"schedule,omitempty"`
+	Replicas         int                 `json:"replicas,omitempty"`
+	BackupSchedule   string              `json:"backup_schedule,omitempty"`
+	BackupRetention  int                 `json:"backup_retention,omitempty"`
+	ReadReplicas     int                 `json:"read_replicas,omitempty"`
+	SettingOverrides map[string]string   `json:"-"` // engine settings changed from their defaults
+	HealthcheckPath  string              `json:"healthcheck_path,omitempty"`
+	Status           string              `json:"status"`
+	Error            string              `json:"error,omitempty"`
+	CreatedAt        time.Time           `json:"created_at"`
+	Domain           string              `json:"-"` // hostname label; apps only
+	Credentials      engines.Credentials `json:"-"`
+	Container        string              `json:"-"` // engine-backed services
+	HostPort         int                 `json:"-"`
 
 	// Filled in by describe.
-	Project     string      `json:"project"`
-	Environment string      `json:"environment"`
-	URL         string      `json:"url,omitempty"`
-	PrivateHost string      `json:"private_host"` // name other services in the environment use
-	Live        *Deployment `json:"live,omitempty"`
-	Latest      *Deployment `json:"latest,omitempty"`
-	Links       []Link      `json:"links,omitempty"`
-	LinkedBy    []string    `json:"linked_by,omitempty"`
-	ConnURL     string      `json:"connection_url,omitempty"` // engine-backed, from this machine; single reads only
-	Volumes     []Volume    `json:"volumes,omitempty"`
-	Domains     []string    `json:"domains,omitempty"`  // custom hostnames
-	NextRun     *time.Time  `json:"next_run,omitempty"` // scheduled jobs
+	Project     string            `json:"project"`
+	Environment string            `json:"environment"`
+	URL         string            `json:"url,omitempty"`
+	PrivateHost string            `json:"private_host"` // name other services in the environment use
+	Live        *Deployment       `json:"live,omitempty"`
+	Latest      *Deployment       `json:"latest,omitempty"`
+	Links       []Link            `json:"links,omitempty"`
+	LinkedBy    []string          `json:"linked_by,omitempty"`
+	ConnURL     string            `json:"connection_url,omitempty"` // engine-backed, from this machine; single reads only
+	Volumes     []Volume          `json:"volumes,omitempty"`
+	Domains     []string          `json:"domains,omitempty"`      // custom hostnames
+	NextRun     *time.Time        `json:"next_run,omitempty"`     // scheduled jobs
+	Settings    map[string]string `json:"settings,omitempty"`     // engine settings in effect
+	SettingDefs []engines.Setting `json:"setting_defs,omitempty"` // what each engine setting is
 
 	env Environment
 }

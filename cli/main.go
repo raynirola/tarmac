@@ -69,6 +69,9 @@ databases, caches, queues and storage
   neo db backups <name>                   list backups
   neo db restore <backup> [-e env --into database] [--yes]   replace a database's data
   neo db backup-schedule <name> "0 3 * * *" [--keep 7]       scheduled backups (UTC)
+  neo db settings <name>                  engine settings: eviction, persistence, dead letters, TTLs
+  neo db set <name> key=value ...         change them (e.g. maxmemory-policy=allkeys-lru)
+  neo db replicas <name> <count>          Postgres read replicas, at <name>-replica
 
 operations
   neo shell [--replica n] [-- command]    a shell (or one command) inside the service

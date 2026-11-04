@@ -68,3 +68,22 @@ func (s seaweedfs) AppEnv(c Credentials, host string, port int) map[string]strin
 		"AWS_USE_PATH_STYLE_ENDPOINT": "true",
 	}
 }
+
+// object_ttl is the bucket's lifecycle rule: objects written after it's set are deleted
+// once they're that old. SeaweedFS applies TTLs when objects are written, so existing
+// objects keep the TTL they were written with.
+func (seaweedfs) Settings() []Setting {
+	return []Setting{
+		{Key: "object_ttl", Description: "delete objects this long after they're written, e.g. 30d, 12h, 1y ('' = keep)", Default: "", Pattern: `^([0-9]{1,4}[mhdwMy])?$`},
+	}
+}
+
+func (seaweedfs) Configure(*Container, Credentials, map[string]string) {}
+
+func (seaweedfs) ApplyCommands(c Credentials, s map[string]string) [][]string {
+	rule := "fs.configure -locationPrefix=/buckets/" + c["bucket"] + "/ -delete -apply"
+	if ttl := s["object_ttl"]; ttl != "" {
+		rule = "fs.configure -locationPrefix=/buckets/" + c["bucket"] + "/ -ttl=" + ttl + " -apply"
+	}
+	return [][]string{{"sh", "-c", "echo '" + rule + "' | weed shell -master=localhost:9333 2>&1 | grep -qv -i error"}}
+}

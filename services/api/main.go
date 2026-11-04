@@ -24,20 +24,21 @@ import (
 )
 
 type server struct {
-	db           *pgxpool.Pool
-	nc           *nats.Conn
-	routes       jetstream.KeyValue // domain label → "host:port", watched by the edge router
-	dataDir      string             // build workspaces and deploy logs
-	appURLFormat string             // printf format taking a domain label
-	appsDomain   string             // generated domains are <label>.<appsDomain>
-	chURL        string             // ClickHouse HTTP endpoint, with credentials
-	caFile       string             // the edge router's local CA certificate
-	temporalAddr string
-	railpack     string   // path to the railpack binary
-	deployLocks  sync.Map // service ID → chan struct{}: one deploy per service at a time
-	inFlight     sync.Map // deployment ID → inFlightDeploy
-	consoleOut   sync.Map // token → consoleResult, shown once on the dashboard
-	store        objectStore
+	db              *pgxpool.Pool
+	nc              *nats.Conn
+	routes          jetstream.KeyValue // domain label → "host:port", watched by the edge router
+	dataDir         string             // build workspaces and deploy logs
+	appURLFormat    string             // printf format taking a domain label
+	appsDomain      string             // generated domains are <label>.<appsDomain>
+	chURL           string             // ClickHouse HTTP endpoint, with credentials
+	caFile          string             // the edge router's local CA certificate
+	temporalAddr    string
+	railpack        string   // path to the railpack binary
+	deployLocks     sync.Map // service ID → chan struct{}: one deploy per service at a time
+	inFlight        sync.Map // deployment ID → inFlightDeploy
+	consoleOut      sync.Map // token → consoleResult, shown once on the dashboard
+	store           objectStore
+	sourceRetention time.Duration // source archives older than this are deleted
 }
 
 func main() {
@@ -78,6 +79,9 @@ func main() {
 		store:        objectStore{endpoint: env("S3_ENDPOINT", "http://localhost:8333")},
 		temporalAddr: env("TEMPORAL_ADDRESS", "localhost:7233"),
 		railpack:     env("RAILPACK_BIN", ".tools/bin/railpack"),
+	}
+	if s.sourceRetention, err = time.ParseDuration(env("SOURCE_RETENTION", "720h")); err != nil {
+		fatal("SOURCE_RETENTION", err)
 	}
 	for _, dir := range []string{"builds", "logs"} {
 		if err := os.MkdirAll(filepath.Join(s.dataDir, dir), 0o755); err != nil {

@@ -154,13 +154,13 @@ func (s *server) deleteEnvironmentRow(ctx context.Context, id string) error {
 // --- services
 
 const serviceCols = `s.id, s.slug, s.type, s.engine, s.version, s.domain, s.start_command, s.pre_deploy,
-	s.schedule, s.healthcheck_path, s.replicas, s.backup_schedule, s.backup_retention, s.status, s.credentials, s.container, s.host_port, s.error, s.created_at`
+	s.schedule, s.healthcheck_path, s.replicas, s.backup_schedule, s.backup_retention, s.settings, s.read_replicas, s.status, s.credentials, s.container, s.host_port, s.error, s.created_at`
 
 func scanService(row pgx.Row, extra ...any) (Service, error) {
 	var svc Service
 	var domain *string
 	err := row.Scan(append([]any{&svc.ID, &svc.Name, &svc.Type, &svc.Engine, &svc.Version, &domain, &svc.StartCommand,
-		&svc.PreDeploy, &svc.Schedule, &svc.HealthcheckPath, &svc.Replicas, &svc.BackupSchedule, &svc.BackupRetention, &svc.Status, &svc.Credentials, &svc.Container, &svc.HostPort, &svc.Error, &svc.CreatedAt}, extra...)...)
+		&svc.PreDeploy, &svc.Schedule, &svc.HealthcheckPath, &svc.Replicas, &svc.BackupSchedule, &svc.BackupRetention, &svc.SettingOverrides, &svc.ReadReplicas, &svc.Status, &svc.Credentials, &svc.Container, &svc.HostPort, &svc.Error, &svc.CreatedAt}, extra...)...)
 	if domain != nil {
 		svc.Domain = *domain
 	}
@@ -179,6 +179,9 @@ func (s *server) createService(ctx context.Context, env Environment, svc Service
 	if svc.BackupRetention == 0 {
 		svc.BackupRetention = 7
 	}
+	if svc.SettingOverrides == nil {
+		svc.SettingOverrides = map[string]string{}
+	}
 	for attempt := 0; ; attempt++ {
 		var domain *string
 		if svc.Type == typeApp {
@@ -190,10 +193,11 @@ func (s *server) createService(ctx context.Context, env Environment, svc Service
 		}
 		tag, err := s.db.Exec(ctx,
 			`INSERT INTO services (id, environment_id, slug, type, engine, version, domain, start_command, pre_deploy,
-				schedule, healthcheck_path, replicas, backup_schedule, backup_retention, status, credentials)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) ON CONFLICT (environment_id, slug) DO NOTHING`,
+				schedule, healthcheck_path, replicas, backup_schedule, backup_retention, settings, read_replicas, status, credentials)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) ON CONFLICT (environment_id, slug) DO NOTHING`,
 			svc.ID, env.ID, svc.Name, svc.Type, svc.Engine, svc.Version, domain, svc.StartCommand, svc.PreDeploy,
-			svc.Schedule, svc.HealthcheckPath, svc.Replicas, svc.BackupSchedule, svc.BackupRetention, svc.Status, svc.Credentials)
+			svc.Schedule, svc.HealthcheckPath, svc.Replicas, svc.BackupSchedule, svc.BackupRetention, svc.SettingOverrides,
+			svc.ReadReplicas, svc.Status, svc.Credentials)
 		if uniqueViolation(err, "services_domain_key") && attempt < 3 {
 			continue
 		}
@@ -267,13 +271,15 @@ func (s *server) listServices(ctx context.Context, env Environment) ([]Service, 
 
 // serviceSettings are the user-editable settings of an app, worker or job; nil leaves one as is.
 type serviceSettings struct {
-	StartCommand    *string `json:"start_command"`
-	PreDeploy       *string `json:"pre_deploy"`
-	Schedule        *string `json:"schedule"`
-	HealthcheckPath *string `json:"healthcheck_path"`
-	Replicas        *int    `json:"replicas"`
-	BackupSchedule  *string `json:"backup_schedule"`  // engine-backed services
-	BackupRetention *int    `json:"backup_retention"` // engine-backed services
+	StartCommand    *string           `json:"start_command"`
+	PreDeploy       *string           `json:"pre_deploy"`
+	Schedule        *string           `json:"schedule"`
+	HealthcheckPath *string           `json:"healthcheck_path"`
+	Replicas        *int              `json:"replicas"`
+	BackupSchedule  *string           `json:"backup_schedule"`  // engine-backed services
+	BackupRetention *int              `json:"backup_retention"` // engine-backed services
+	Settings        map[string]string `json:"settings"`         // engine settings to change (merged)
+	ReadReplicas    *int              `json:"read_replicas"`    // engines that support replicas
 }
 
 func (s *server) updateServiceSettings(ctx context.Context, id string, set serviceSettings) error {
@@ -281,8 +287,10 @@ func (s *server) updateServiceSettings(ctx context.Context, id string, set servi
 		`UPDATE services SET start_command = COALESCE($2, start_command), pre_deploy = COALESCE($3, pre_deploy),
 			schedule = COALESCE($4, schedule), healthcheck_path = COALESCE($5, healthcheck_path),
 			replicas = COALESCE($6, replicas), backup_schedule = COALESCE($7, backup_schedule),
-			backup_retention = COALESCE($8, backup_retention) WHERE id = $1`,
-		id, set.StartCommand, set.PreDeploy, set.Schedule, set.HealthcheckPath, set.Replicas, set.BackupSchedule, set.BackupRetention)
+			backup_retention = COALESCE($8, backup_retention), settings = settings || COALESCE($9, '{}'::jsonb),
+			read_replicas = COALESCE($10, read_replicas) WHERE id = $1`,
+		id, set.StartCommand, set.PreDeploy, set.Schedule, set.HealthcheckPath, set.Replicas, set.BackupSchedule, set.BackupRetention,
+		set.Settings, set.ReadReplicas)
 	return err
 }
 

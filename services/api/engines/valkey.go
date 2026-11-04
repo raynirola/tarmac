@@ -48,3 +48,29 @@ func (v valkey) AppEnv(c Credentials, host string, port int) map[string]string {
 		"REDIS_PASSWORD": c["password"],
 	}
 }
+
+func (valkey) Settings() []Setting {
+	return []Setting{
+		{Key: "maxmemory", Description: "memory limit before eviction, e.g. 256mb (0 = no limit)", Default: "0", Pattern: `^(0|[0-9]+(kb|mb|gb))$`},
+		{Key: "maxmemory-policy", Description: "what to evict at the limit", Default: "noeviction",
+			Choices: []string{"noeviction", "allkeys-lru", "allkeys-lfu", "allkeys-random", "volatile-lru", "volatile-lfu", "volatile-random", "volatile-ttl"}},
+		{Key: "persistence", Description: "aof: every write is logged; rdb: periodic snapshots; none: memory only", Default: "aof",
+			Choices: []string{"aof", "rdb", "none"}},
+	}
+}
+
+func (valkey) Configure(spec *Container, _ Credentials, s map[string]string) {
+	spec.Args = append(spec.Args[:3:3], "--maxmemory", s["maxmemory"], "--maxmemory-policy", s["maxmemory-policy"])
+	switch s["persistence"] {
+	case "aof":
+		spec.Args = append(spec.Args, "--appendonly", "yes")
+	case "rdb":
+		spec.Args = append(spec.Args, "--appendonly", "no", "--save", "3600 1 300 100 60 10000")
+	default:
+		spec.Args = append(spec.Args, "--appendonly", "no", "--save", "")
+	}
+}
+
+// ApplyCommands is nil: settings live in the server's arguments, so changing them
+// recreates the container (with its data) to keep them across restarts.
+func (valkey) ApplyCommands(Credentials, map[string]string) [][]string { return nil }

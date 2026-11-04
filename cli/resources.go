@@ -35,12 +35,18 @@ type service struct {
 	Links  []struct {
 		Target, Engine, Prefix string
 	} `json:"links"`
-	LinkedBy        []string `json:"linked_by"`
-	Domains         []string `json:"domains"`
-	Replicas        int      `json:"replicas"`
-	BackupSchedule  string   `json:"backup_schedule"`
-	BackupRetention int      `json:"backup_retention"`
-	ConnURL         string   `json:"connection_url"`
+	LinkedBy       []string          `json:"linked_by"`
+	Domains        []string          `json:"domains"`
+	Replicas       int               `json:"replicas"`
+	BackupSchedule string            `json:"backup_schedule"`
+	ReadReplicas   int               `json:"read_replicas"`
+	Settings       map[string]string `json:"settings"`
+	SettingDefs    []struct {
+		Key, Description, Default string
+		Choices                   []string
+	} `json:"setting_defs"`
+	BackupRetention int    `json:"backup_retention"`
+	ConnURL         string `json:"connection_url"`
 }
 
 type environment struct {

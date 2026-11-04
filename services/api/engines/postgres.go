@@ -76,3 +76,45 @@ func (p postgres) AppEnv(c Credentials, host string, port int) map[string]string
 		"DB_PASSWORD":   c["password"],
 	}
 }
+
+// ReplicationSetup lets replicas on the private network connect for streaming
+// replication (wal_level=replica and max_wal_senders are already Postgres's defaults).
+func (postgres) ReplicationSetup(c Credentials) [][]string {
+	hba := `grep -q '^host replication all all' "$PGDATA/pg_hba.conf" || echo 'host replication all all scram-sha-256' >> "$PGDATA/pg_hba.conf"`
+	return [][]string{
+		{"sh", "-c", hba},
+		{"psql", "-U", c["user"], "-d", c["database"], "-tAc", "select pg_reload_conf()"},
+	}
+}
+
+// A replica clones the primary with pg_basebackup on its first start (-R writes the
+// standby configuration), then streams changes and serves reads as a hot standby.
+const postgresReplicaScript = `set -e
+export PGPASSWORD="$POSTGRES_PASSWORD"
+if [ ! -s "$PGDATA/PG_VERSION" ]; then
+  until pg_isready -q -h "$NEO_PRIMARY" -U "$POSTGRES_USER"; do sleep 1; done
+  mkdir -p "$PGDATA" && chown postgres:postgres "$PGDATA" && chmod 700 "$PGDATA"
+  gosu postgres pg_basebackup -h "$NEO_PRIMARY" -U "$POSTGRES_USER" -D "$PGDATA" -R -X stream
+fi
+exec gosu postgres postgres -c hot_standby=on`
+
+func (p postgres) ReplicaContainer(version string, c Credentials, primaryHost string) Container {
+	spec := p.Container(version, c)
+	spec.Entrypoint = "/bin/sh"
+	spec.Args = []string{"-c", postgresReplicaScript}
+	spec.Env["NEO_PRIMARY"] = primaryHost
+	return spec
+}
+
+func (postgres) ReplicaReadyCheck(c Credentials) []string {
+	return []string{"sh", "-c", `[ "$(psql -U ` + c["user"] + ` -d ` + c["database"] + ` -tAc 'select pg_is_in_recovery()')" = t ]`}
+}
+
+func (p postgres) ReplicaEnv(c Credentials, host string, port int) map[string]string {
+	url := p.URL(c, host, port)
+	return map[string]string{
+		"DATABASE_READ_URL": url, // load-balanced across replicas by private DNS
+		"PGHOST_READ":       host,
+		"DB_READ_HOST":      host, // Laravel: 'read' => ['host' => env('DB_READ_HOST')]
+	}
+}

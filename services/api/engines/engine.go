@@ -91,6 +91,54 @@ type Backuper interface {
 	BackupExtension() string // file extension for the backup format, e.g. "pgdump"
 }
 
+// Setting is one knob of an engine, e.g. a cache's eviction policy.
+type Setting struct {
+	Key         string   `json:"key"`
+	Description string   `json:"description"`
+	Default     string   `json:"default"`
+	Choices     []string `json:"choices,omitempty"` // if set, the value must be one of these
+	Pattern     string   `json:"pattern,omitempty"` // otherwise, a regexp the value must match
+}
+
+// Configurable is optionally implemented by engines with settings. Settings reach the
+// engine two ways: Configure adjusts the container when it's created, and ApplyCommands
+// (run inside it after every start and every change) applies them to a running server.
+// Engines whose settings only Configure can apply return nil from ApplyCommands, and
+// the platform recreates their container (keeping its data) when settings change.
+type Configurable interface {
+	Settings() []Setting
+	Configure(spec *Container, c Credentials, s map[string]string)
+	ApplyCommands(c Credentials, s map[string]string) [][]string
+}
+
+// Effective fills in defaults for settings the user hasn't changed.
+func Effective(e Engine, overrides map[string]string) map[string]string {
+	conf, ok := e.(Configurable)
+	if !ok {
+		return nil
+	}
+	s := map[string]string{}
+	for _, st := range conf.Settings() {
+		s[st.Key] = st.Default
+		if v, ok := overrides[st.Key]; ok {
+			s[st.Key] = v
+		}
+	}
+	return s
+}
+
+// Replicable is optionally implemented by databases that can run read replicas.
+type Replicable interface {
+	// ReplicationSetup runs once inside the primary so replicas can connect.
+	ReplicationSetup(c Credentials) [][]string
+	// ReplicaContainer runs a read replica that streams from primaryHost.
+	ReplicaContainer(version string, c Credentials, primaryHost string) Container
+	// ReplicaReadyCheck exits 0 once a replica is streaming and serving reads.
+	ReplicaReadyCheck(c Credentials) []string
+	// ReplicaEnv returns the variables for reaching the replicas at host:port.
+	ReplicaEnv(c Credentials, host string, port int) map[string]string
+}
+
 var registry = map[string]Engine{}
 
 // Register makes an engine available. Call it from an init func.

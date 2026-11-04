@@ -132,7 +132,7 @@ func (s *server) rollback(ctx context.Context, id string) (*Deployment, error) {
 	}
 	cfg := d.Config
 	return s.startDeployment(ctx, svc, "rollback", d.ID,
-		deployPlan{Image: d.Image, Config: &cfg, Reason: "rolling back to deployment " + d.ID})
+		deployPlan{Image: d.Image, SourceKey: d.SourceKey, Config: &cfg, Reason: "rolling back to deployment " + d.ID})
 }
 
 func (s *server) cancelDeployment(ctx context.Context, id string) error {

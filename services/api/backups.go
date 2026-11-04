@@ -76,25 +76,6 @@ func backuper(svc Service) (engines.Backuper, error) {
 	return b, nil
 }
 
-// checkBackupSettings validates the settings an engine-backed service accepts: its backups.
-func checkBackupSettings(svc Service, set serviceSettings) error {
-	if set.StartCommand != nil || set.PreDeploy != nil || set.Schedule != nil || set.HealthcheckPath != nil || set.Replicas != nil {
-		return badRequestf("%s is a %s; only its backup settings can change", svc.Name, svc.Type)
-	}
-	if _, err := backuper(svc); err != nil {
-		return err
-	}
-	if set.BackupSchedule != nil && *set.BackupSchedule != "" {
-		if err := checkSchedule(*set.BackupSchedule); err != nil {
-			return err
-		}
-	}
-	if n := set.BackupRetention; n != nil && (*n < 1 || *n > 100) {
-		return badRequestf("backup retention: 1 to 100 scheduled backups")
-	}
-	return nil
-}
-
 // startBackup backs a database up in the background. Backups of one database don't overlap.
 func (s *server) startBackup(ctx context.Context, svc Service, trigger string) (Backup, error) {
 	if _, err := backuper(svc); err != nil {

@@ -62,11 +62,16 @@ The product's spine. Everything later hangs off it.
 - **Promotion and rebuilds**: every upload's source is archived in the platform's object storage. `neo promote <deployment> --to production` rebuilds that exact source with the target environment's config (images aren't copied, since builds can bake in config). `neo rebuild` does the same in place.
 - **Database backups and restore**: Postgres (`pg_dump`) and MySQL (`mysqldump`) through an optional `Backuper` engine interface. Backups go to object storage, on demand or on a UTC schedule with retention, and restore into the same database or another of the same engine, e.g. production data into a preview.
 
-## Phase 3b: Data and engine depth (next)
+## Phase 3b: Data and engine depth ✓
 
-- **Read replicas** for databases (Postgres streaming replication), injected as read URLs.
-- **Engine settings**: cache persistence and eviction policy, queue retries and dead letters, bucket lifecycle rules (including expiring old source archives).
-- Point-in-time restore (WAL archiving) for Postgres.
+- **Engine settings**, through an optional `Configurable` engine interface: each engine declares its settings (with defaults and validation) and applies them, live where the server allows (RabbitMQ policies, S3 lifecycle) or by recreating the container on the same data (Valkey arguments).
+  - Caches (Valkey): `maxmemory`, `maxmemory-policy` (eviction), `persistence` (aof, rdb, none).
+  - Queues (RabbitMQ): `delivery_limit` (retries before dead-lettering; new queues default to quorum queues), `dead_letter_exchange`, `message_ttl`, `max_length`.
+  - Storage (SeaweedFS): `object_ttl`, the bucket's lifecycle rule.
+- **Read replicas for Postgres**, through an optional `Replicable` interface: `neo db replicas db 2` starts hot standbys that clone the primary and stream from it, reachable as `db-replica` (DNS spreads reads), with `DATABASE_READ_URL` and `DB_READ_HOST` injected into linked services.
+- **Source archive lifecycle**: archives older than `SOURCE_RETENTION` (default 30 days) are deleted unless a live, waiting or recent deployment uses them. Redeploys and rollbacks keep the archive of the image they reuse, so they can be rebuilt and promoted too.
+
+Deferred: **point-in-time restore** for Postgres. It needs continuous WAL archiving to object storage from inside the database container (an archive agent such as WAL-G, plus base backups and a restore flow). That's a project of its own and fits better with the production runtime (phase 5). Scheduled `pg_dump` backups (phase 3a) cover restores to a backup's point in time until then.
 
 ## Phase 4: Workspace, access and business (deferred)
 
@@ -77,5 +82,7 @@ The product's spine. Everything later hangs off it.
 - **Billing & usage**: per-second metering of CPU, memory, storage and egress; plans; spend limits.
 
 ## Phase 5: Production runtime
+
+Also: point-in-time restore for Postgres (continuous WAL archiving).
 
 From the [system design](../../neocloud-paas-system-design.md): Firecracker microVMs, a multi-host scheduler, anycast edge, regional cells, and encryption of secrets at rest.

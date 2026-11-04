@@ -160,10 +160,12 @@ func cutSuffixInt(s, suffix string) (int, bool) {
 	return n, err == nil && n > 0
 }
 
-// runReaper deletes expired preview environments every minute. Protected ones are kept.
+// runReaper deletes expired preview environments and old source archives every minute.
+// Protected environments are kept.
 func (s *server) runReaper() {
 	for range time.Tick(time.Minute) {
 		ctx := context.Background()
+		s.expireSources(ctx)
 		rows, err := s.db.Query(ctx,
 			`SELECT p.slug, e.slug FROM environments e JOIN projects p ON p.id = e.project_id
 			 WHERE e.expires_at < now() AND NOT e.protected AND NOT e.is_default`)
@@ -196,5 +198,29 @@ func (s *server) runReaper() {
 			}
 			slog.Info("deleted expired preview environment", "project", x.project, "env", x.env)
 		}
+	}
+}
+
+// expireSources is the source-archive lifecycle: archives older than SOURCE_RETENTION
+// (default 30 days) are deleted, unless a live or waiting deployment, or a recent one,
+// still uses them. Their deployments can't be rebuilt or promoted afterwards.
+func (s *server) expireSources(ctx context.Context) {
+	rows, err := s.db.Query(ctx,
+		`SELECT DISTINCT d.source_key FROM deployments d WHERE d.source_key <> '' AND d.created_at < now() - $1::interval
+		 AND NOT EXISTS (SELECT 1 FROM deployments x WHERE x.source_key = d.source_key
+			AND (x.status IN ('live', 'awaiting_approval', 'queued', 'building', 'deploying') OR x.created_at >= now() - $1::interval))`,
+		s.sourceRetention.String())
+	if err != nil {
+		slog.Error("listing old source archives", "err", err)
+		return
+	}
+	keys, _ := pgx.CollectRows(rows, pgx.RowTo[string])
+	for _, key := range keys {
+		if err := s.store.delete(ctx, sourcesBucket, key); err != nil {
+			slog.Warn("deleting source archive", "key", key, "err", err)
+			continue
+		}
+		s.db.Exec(ctx, `UPDATE deployments SET source_key = '' WHERE source_key = $1`, key)
+		slog.Info("expired source archive", "key", key)
 	}
 }
