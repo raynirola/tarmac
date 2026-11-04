@@ -74,10 +74,10 @@ func newerMajors(svc Service) []string {
 	if _, inPlace := e.(engines.InPlaceUpgrader); !ok || (svc.Engine != "postgres" && !inPlace) {
 		return nil
 	}
-	cur, _ := strconv.Atoi(svc.Version)
+	cur, _ := strconv.ParseFloat(svc.Version, 64) // MySQL's are like 8.4
 	var out []string
 	for _, v := range e.Versions() {
-		if n, _ := strconv.Atoi(v); n > cur {
+		if n, _ := strconv.ParseFloat(v, 64); n > cur {
 			out = append(out, v)
 		}
 	}
@@ -90,7 +90,8 @@ func checkMajorUpgrade(svc Service, to string) error {
 		return conflictf("%s is %s; upgrade it once it's ready", svc.Name, svc.Status)
 	}
 	if !slices.Contains(newerMajors(svc), to) {
-		return badRequestf("%s runs PostgreSQL %s; newer versions: %s", svc.Name, svc.Version, cmpOr(strings.Join(newerMajors(svc), ", "), "none"))
+		e, _ := engines.Get(svc.Engine)
+		return badRequestf("%s runs %s %s; newer versions: %s", svc.Name, e.Name(), svc.Version, cmpOr(strings.Join(newerMajors(svc), ", "), "none"))
 	}
 	if svc.PITR {
 		return conflictf("turn off point-in-time restore first (its archive is for this version); turn it on again after")

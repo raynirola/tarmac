@@ -56,6 +56,9 @@ func dbConnect(t target, tunnelOnly bool, port int) error {
 		if u, err := url.Parse(info.URL); err == nil && (info.Engine == "redis" || info.Engine == "valkey") {
 			pass, _ := u.User.Password()
 			inside[info.Engine] = []string{info.Engine + "-cli", "--no-auth-warning", "-a", pass}
+		} else if err == nil && info.Engine == "mysql" {
+			pass, _ := u.User.Password() // from the URL: the container's MYSQL_PASSWORD predates rotations
+			inside["mysql"] = []string{"sh", "-c", `MYSQL_PWD="$1" exec mysql -u "$2" "$3"`, "sh", pass, info.User, info.Database}
 		}
 		if cmd, ok := inside[info.Engine]; ok {
 			fmt.Fprintf(os.Stderr, "%s isn't installed here; using the database's own.\n", client[0])

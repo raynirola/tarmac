@@ -95,6 +95,9 @@ databases, caches, queues and storage
   tarmac db set <name> key=value ...         change them (e.g. maxmemory-policy=allkeys-lru)
   tarmac db replicas <name> <count>          Postgres read replicas, at <name>-replica
   tarmac db restart <name>                   start a database again on its data (e.g. after it failed)
+  tarmac db failover <name> on|off           promote the read replica if the primary's node goes down (Postgres)
+  tarmac db upgrade <name> [--to 18]         the newest image of its version, or a newer major one
+  tarmac db password <name>                  a new password; linked services redeploy with it
   tarmac db pitr <name> [on | off]           point-in-time restore: archive the log continuously (Postgres)
   tarmac db restore <name> --to-time "2026-11-04 08:39:09" [--into name] [--to-env env]
                                           a new database with the data as it was then (UTC)
@@ -102,6 +105,7 @@ databases, caches, queues and storage
 operations
   tarmac shell [--replica n] [-- command]    a shell (or one command) inside the service
   tarmac scale <replicas>                    run N replicas behind the edge router, and redeploy
+  tarmac limits [service] [--cpu 1.5] [--memory 1024]   CPU and memory; 0 is the default (apps 1 vCPU, 512 MB; databases none)
   tarmac domain [add <host> | rm <host>]     custom domains, e.g. shop.localhost or www.example.com
   tarmac ca                                  save the local HTTPS CA and show how to trust it
   tarmac requests [-n 30] [--deployment id]  network logs: recent requests through the edge
@@ -145,7 +149,7 @@ func main() {
 		"config": configCmd, "vars": varsCmd, "db": dbCmd, "volume": volumeCmd, "volumes": volumeCmd,
 		"add":  func(args []string) error { return dbCmd(append([]string{"create"}, args...)) },
 		"runs": runs, "run": runNow,
-		"shell": shell, "domain": domainCmd, "domains": domainCmd, "scale": scale,
+		"shell": shell, "domain": domainCmd, "domains": domainCmd, "scale": scale, "limits": limits,
 		"requests": requests, "metrics": metrics, "alert": alertCmd, "alerts": alertCmd, "ca": caCmd,
 		"approve": approve, "reject": reject, "approvals": approvals, "promote": promoteCmd, "rebuild": rebuild,
 		"preview": preview,

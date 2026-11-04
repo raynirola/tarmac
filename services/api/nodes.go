@@ -80,13 +80,18 @@ type nodeFleet struct {
 	clusters       map[string]*cluster
 	defaultCluster string
 
-	mu    sync.RWMutex
-	where map[string]string // container or volume name → node ID
+	mu       sync.RWMutex
+	where    map[string]string    // container or volume name → node ID
+	recorded map[string]time.Time // when record() added a name: a refresh keeps it a minute, in case its listing predates the container
+
+	// onReturn runs when a node that was unreachable answers again, before its containers
+	// are recorded (failover.go fences old database primaries there).
+	onReturn func(context.Context, *node)
 }
 
 // fleet is every node; the docker helpers use it to route commands. Set at start-up.
 var fleet = &nodeFleet{nodes: map[string]*node{localNode: {ID: localNode, Cluster: localNode}},
-	clusters: map[string]*cluster{localNode: {ID: localNode}}, defaultCluster: localNode, where: map[string]string{}}
+	clusters: map[string]*cluster{localNode: {ID: localNode}}, defaultCluster: localNode, where: map[string]string{}, recorded: map[string]time.Time{}}
 
 func init() { fleet.nodes[localNode].up.Store(true) }
 
@@ -185,6 +190,7 @@ func (f *nodeFleet) locate(args []string) *node {
 func (f *nodeFleet) record(name string, n *node) {
 	f.mu.Lock()
 	f.where[name] = n.ID
+	f.recorded[name] = time.Now()
 	f.mu.Unlock()
 }
 
@@ -245,14 +251,23 @@ func (f *nodeFleet) refresh(ctx context.Context) {
 			}
 			continue
 		}
-		vols, _ := dockerOutput(nctx, "volume", "ls", "-q")
 		if !n.up.Swap(true) {
 			slog.Info("node reachable", "node", n.ID)
+			if f.onReturn != nil {
+				f.onReturn(ctx, n)
+				ctrs, _ = dockerOutput(nctx, "ps", "-a", "--format", "{{.Names}}")
+			}
 		}
+		vols, _ := dockerOutput(nctx, "volume", "ls", "-q")
 		f.mu.Lock()
 		for name, id := range f.where { // forget what's gone from this node
-			if id == n.ID {
+			if id == n.ID && time.Since(f.recorded[name]) > time.Minute {
 				delete(f.where, name)
+			}
+		}
+		for name, at := range f.recorded {
+			if time.Since(at) > time.Minute {
+				delete(f.recorded, name)
 			}
 		}
 		for _, name := range append(strings.Fields(ctrs), strings.Fields(vols)...) {

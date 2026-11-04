@@ -291,6 +291,67 @@ func dbCmd(args []string) error {
 		}
 		return restartService(target{t.Project, t.Environment, pos[0]})
 
+	case "failover":
+		if len(pos) != 2 || (pos[1] != "on" && pos[1] != "off") {
+			return errors.New("usage: tarmac db failover <name> on|off")
+		}
+		if err := sendJSON(http.MethodPatch, target{t.Project, t.Environment, pos[0]}.servicePath(), map[string]bool{"failover": pos[1] == "on"}, nil); err != nil {
+			return err
+		}
+		if pos[1] == "on" {
+			fmt.Printf("✓ automatic failover is on: if %s's node goes down, its read replica takes over\n", pos[0])
+		} else {
+			fmt.Printf("✓ automatic failover is off for %s\n", pos[0])
+		}
+		return nil
+
+	case "upgrade":
+		if len(pos) == 2 && *to == "" {
+			*to = pos[1]
+		}
+		if len(pos) < 1 || len(pos) > 2 {
+			return errors.New("usage: tarmac db upgrade <name> [--to version]   (without --to: the newest image of its version)")
+		}
+		dt := target{t.Project, t.Environment, pos[0]}
+		var svc service
+		if err := getJSON(dt.servicePath(), &svc); err != nil {
+			return err
+		}
+		if *to == "" || *to == svc.Version {
+			fmt.Printf("Checking for a newer %s %s image...\n", svc.Engine, svc.Version)
+			var res struct{ Updated bool }
+			if err := sendJSON(http.MethodPost, dt.servicePath()+"/upgrade", nil, &res); err != nil {
+				return err
+			}
+			if !res.Updated {
+				fmt.Printf("✓ %s is up to date\n", pos[0])
+				return nil
+			}
+			fmt.Printf("✓ %s restarted on the newest %s %s image\n", pos[0], svc.Engine, svc.Version)
+			return nil
+		}
+		if err := confirm(fmt.Sprintf("Upgrade %s from %s %s to %s? It's down while it restarts (a Postgres major copies its data first).", pos[0], svc.Engine, svc.Version, *to), pos[0], *yes); err != nil {
+			return err
+		}
+		if err := sendJSON(http.MethodPost, dt.servicePath()+"/upgrade", map[string]string{"to": *to}, nil); err != nil {
+			return err
+		}
+		fmt.Printf("Upgrading %s to %s", pos[0], *to)
+		return awaitService(dt)
+
+	case "password":
+		if len(pos) != 1 {
+			return errors.New("usage: tarmac db password <name>   (a new password; linked services redeploy with it)")
+		}
+		if err := confirm("Give "+pos[0]+" a new password? Linked services redeploy with it; anything else using the old one stops connecting.", pos[0], *yes); err != nil {
+			return err
+		}
+		if err := sendJSON(http.MethodPost, target{t.Project, t.Environment, pos[0]}.servicePath()+"/password/rotate", nil, nil); err != nil {
+			return err
+		}
+		fmt.Printf("✓ %s has a new password; linked services are redeploying with it\n", pos[0])
+		return nil
+
 	case "pitr":
 		if len(pos) == 2 && (pos[1] == "on" || pos[1] == "off") {
 			if pos[1] == "off" {

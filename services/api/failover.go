@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"time"
 
 	"tarmac/api/engines"
@@ -138,6 +139,36 @@ func (s *server) failover(ctx context.Context, svc Service) error {
 		slog.Warn("replacing the promoted replica", "service", svc.Name, "err", err)
 	}
 	return nil
+}
+
+// fenceReturning removes, from a node that just answered again, every database primary
+// that now belongs on another node: one a failover moved away while the node was down.
+// It runs before the node's containers are recorded, so nothing is sent to the old one.
+func (s *server) fenceReturning(ctx context.Context, n *node) {
+	rows, err := s.db.Query(ctx, `SELECT id FROM services WHERE engine <> '' AND node_id IS NOT NULL AND node_id <> $1`, n.ID)
+	if err != nil {
+		return
+	}
+	elsewhere := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			elsewhere[id] = true
+		}
+	}
+	rows.Close()
+	nctx := withNode(ctx, n)
+	out, err := dockerOutput(nctx, "ps", "-a", "--filter", "label=tarmac.service", "--format", `{{.Names}} {{.Label "tarmac.service"}}`)
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(out, "\n") {
+		name, id, _ := strings.Cut(line, " ")
+		if elsewhere[id] && name == engineContainer(Service{ID: id}) {
+			slog.Warn("removing an old database primary from a returning node", "node", n.ID, "container", name)
+			docker(nctx, io.Discard, "rm", "-f", name)
+		}
+	}
 }
 
 // fenceStale removes a database's primary containers on nodes other than its own: an old

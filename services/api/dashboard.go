@@ -241,6 +241,15 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 				cancel()
 			}
 		}
+		if svc.Engine == "mysql" && svc.Status == svcReady {
+			ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+			if st, err := s.mysqlStats(ctx, svc); err == nil {
+				data["MY"] = st
+			} else {
+				data["MYErr"] = err.Error()
+			}
+			cancel()
+		}
 		if svc.Engine == "postgres" && svc.Status == svcReady {
 			ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 			if st, err := s.postgresStats(ctx, svc); err == nil {
@@ -1439,7 +1448,7 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
   {{if .Svc.Live}}<form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/redeploy"><button{{if ne .Svc.Type "cron"}} class="primary"{{end}}>Redeploy</button></form>{{end}}
   {{if and .Svc.Live .Svc.Live.HasSource}}<form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/rebuild"><button>Rebuild</button></form>{{end}}
 </div>{{end}}
-<nav class="tabbar" aria-label="Sections"><a href="#overview">Overview</a>{{if .KVKeys}}<a href="#keys">Data</a>{{end}}{{if or (eq .Svc.Engine "postgres") .KV .KVErr}}<a href="#stats">Stats</a>{{end}}{{if not .Svc.Engine}}<a href="#vars">Variables</a>{{end}}{{if or .CanPITR .CanBackup}}<a href="#data">Backups</a>{{end}}<a href="#config">Settings</a><a href="#output">Logs</a></nav>
+<nav class="tabbar" aria-label="Sections"><a href="#overview">Overview</a>{{if .KVKeys}}<a href="#keys">Data</a>{{end}}{{if or (eq .Svc.Engine "postgres") .KV .KVErr .MY .MYErr}}<a href="#stats">Stats</a>{{end}}{{if not .Svc.Engine}}<a href="#vars">Variables</a>{{end}}{{if or .CanPITR .CanBackup}}<a href="#data">Backups</a>{{end}}<a href="#config">Settings</a><a href="#output">Logs</a></nav>
 {{if .Svc.Engine}}<dialog class="modal wide" id="connect" aria-labelledby="connect-title"><h2 id="connect-title">Connect to {{.Svc.Name}}</h2>
 <div class="form"><div class="full"><strong>From a service in {{.Svc.Environment}}</strong>
   <p class="hint">Link them, under Used by, to give a service every variable{{with .Injects}} ({{len .}}){{end}}; or reference one in its variables:</p>
@@ -1525,6 +1534,28 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
   <p class="hint">It redeploys with the connection variables if it's live.</p>
   {{template "modal-actions" "Link"}}</form></dialog>{{end}}{{end}}
 </section>
+{{if or .MY .MYErr}}<section class="tab" data-tab="stats">
+{{with .MYErr}}<p class="err">{{.}}</p>{{end}}
+{{with .MY}}
+<div class="tiles stats">
+  <div class="tile"><div class="label">Connections</div><div class="value">{{.Connected}} <span class="of">/ {{.MaxConnections}}</span></div>
+    <div class="sub">{{.Running}} running{{if .Aborted}} · <span class="bad">{{.Aborted}} failed to connect</span>{{end}}</div></div>
+  <div class="tile"><div class="label">Buffer pool hit rate</div><div class="value">{{.HitRate}}</div><div class="sub">reads served from {{bytes .BufferPool}} of memory</div></div>
+  <div class="tile"><div class="label">Throughput</div><div class="value">{{.QPS}} <span class="of">queries/s</span></div><div class="sub">{{.Questions}} since it started</div></div>
+  <div class="tile"><div class="label">Database</div><div class="value">{{bytes .Size}}</div><div class="sub">{{len .Tables}} table{{if ne (len .Tables) 1}}s{{end}} · <span{{if .Slow}} class="bad"{{end}}>{{.Slow}} slow queries</span></div></div>
+</div>
+<h2>Statements</h2>
+{{if .Queries}}<div class="card scroll"><table><tr><th>Statement</th><th class="num">Calls</th><th class="num">Total</th><th class="num">Mean</th><th class="num">Rows</th></tr>
+{{range .Queries}}<tr><td class="wrap"><code>{{.Query}}</code></td><td class="num">{{.Calls}}</td><td class="num muted">{{num .TotalMS}} ms</td><td class="num muted">{{num .MeanMS}} ms</td><td class="num muted">{{.Rows}}</td></tr>{{end}}
+</table></div><p class="muted">The 10 statements that took the most time in total, from performance_schema.</p>
+{{else}}<div class="card"><p class="pad muted">No statements recorded yet.</p></div>{{end}}
+<h2>Tables</h2>
+{{if .Tables}}<div class="card scroll"><table><tr><th>Table</th><th class="num">Rows (about)</th><th class="num">Data</th><th class="num">Indexes</th><th>Engine</th></tr>
+{{range .Tables}}<tr><td><code>{{.Name}}</code></td><td class="num">{{.Rows}}</td><td class="num muted">{{bytes .Data}}</td><td class="num muted">{{bytes .Indexes}}</td><td class="muted">{{.Engine}}</td></tr>{{end}}
+</table></div>{{else}}<div class="card"><p class="pad muted">No tables yet.</p></div>{{end}}
+<p class="muted">{{$.EngineName}} {{.Version}}, up {{.UptimeText}}.</p>
+{{end}}
+</section>{{end}}
 {{if or .KV .KVErr}}<section class="tab" data-tab="stats">
 {{with .KVErr}}<p class="err">{{.}}</p>{{end}}
 {{with .KV}}
@@ -1705,6 +1736,11 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
 {{with .OldData}}<div class="row"><div class="what"><strong>Previous data</strong><span>Left by an upgrade or a failover, in case you need it back: <code>{{join . ", "}}</code>.</span></div>
   {{if $.CanAdmin}}<form class="how" method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}/old-data/delete" onsubmit="return confirm('Delete the previous data for good?')"><button class="danger">Delete</button></form>{{end}}</div>{{end}}
 </div>{{end}}
+{{if eq .Svc.Engine "mysql"}}<h2 id="credentials">Credentials</h2>
+<div class="card rows">
+<div class="row"><div class="what"><strong>User</strong><span><code>{{index .Svc.Credentials "user"}}</code> on database <code>{{index .Svc.Credentials "database"}}</code></span></div></div>
+<div class="row"><div class="what"><strong>Password</strong><span>Regenerating it changes it live and redeploys linked services with the new one; connections already open keep working.</span></div>
+  {{if .CanAdmin}}<form class="how" method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/password/rotate" onsubmit="return confirm('Give ' + {{.Svc.Name}} + ' a new password? Linked services redeploy with it.')"><button>Regenerate</button></form>{{end}}</div></div>{{end}}
 {{if .KVEngine}}<h2 id="credentials">Credentials</h2>
 <div class="card rows"><div class="row"><div class="what"><strong>Password</strong><span>Regenerating it restarts {{.Svc.Name}} with the new one (a few seconds) and redeploys linked services with it.</span></div>
   {{if .CanAdmin}}<form class="how" method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/password/rotate" onsubmit="return confirm('Give ' + {{.Svc.Name}} + ' a new password? It restarts, and linked services redeploy.')"><button>Regenerate</button></form>{{end}}</div></div>{{end}}

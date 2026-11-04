@@ -41,6 +41,9 @@ type service struct {
 	BackupSchedule string            `json:"backup_schedule"`
 	ReadReplicas   int               `json:"read_replicas"`
 	PITR           bool              `json:"pitr"`
+	Failover       bool              `json:"failover"`
+	CPULimit       float64           `json:"cpu_limit"`
+	MemoryLimitMB  int               `json:"memory_limit_mb"`
 	Settings       map[string]string `json:"settings"`
 	SettingDefs    []struct {
 		Key, Description, Default string

@@ -331,10 +331,10 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 				check = "a 2xx or 3xx from " + svc.HealthcheckPath
 			}
 			log.step("waiting for %s to answer HTTP on $PORT (%d): %s", in.Container, appPort, check)
-			err = waitHealthy(ctx, in.Container, hostPortAddr(fleet.node(in.Node), in.HostPort), svc.HealthcheckPath)
+			err = waitHealthy(withNode(ctx, fleet.node(in.Node)), in.Container, hostPortAddr(fleet.node(in.Node), in.HostPort), svc.HealthcheckPath)
 		} else {
 			log.step("checking %s stays up for %s", in.Container, workerSettle)
-			err = waitRunning(ctx, in.Container)
+			err = waitRunning(withNode(ctx, fleet.node(in.Node)), in.Container)
 		}
 		if err != nil {
 			return err

@@ -139,6 +139,53 @@ func scale(args []string) error {
 	return follow(d)
 }
 
+func limits(args []string) error {
+	flags := flag.NewFlagSet("limits", flag.ExitOnError)
+	tf := addTargetFlags(flags)
+	cpu := flags.Float64("cpu", -1, "vCPU, e.g. 0.5 or 2 (0: the default)")
+	mem := flags.Int("memory", -1, "memory in MB (0: the default)")
+	pos := parseFlags(flags, args)
+	if len(pos) > 1 {
+		return errors.New("usage: tarmac limits [service] [--cpu 1.5] [--memory 1024]")
+	}
+	t := tf.resolve(".")
+	if len(pos) == 1 {
+		t.Service = pos[0]
+	}
+	req := map[string]any{}
+	if *cpu >= 0 {
+		req["cpu_limit"] = *cpu
+	}
+	if *mem >= 0 {
+		req["memory_limit_mb"] = *mem
+	}
+	var svc service
+	var err error
+	if len(req) == 0 {
+		err = getJSON(t.servicePath(), &svc)
+	} else {
+		err = sendJSON(http.MethodPatch, t.servicePath(), req, &svc)
+	}
+	if err != nil {
+		return err
+	}
+	c, m := "no CPU limit", "no memory limit"
+	if svc.Engine == "" { // apps, workers and jobs: 1 vCPU and 512 MB unless set
+		c, m = "1 vCPU (default)", "512 MB (default)"
+	}
+	if svc.CPULimit > 0 {
+		c = strconv.FormatFloat(svc.CPULimit, 'f', -1, 64) + " vCPU"
+	}
+	if svc.MemoryLimitMB > 0 {
+		m = strconv.Itoa(svc.MemoryLimitMB) + " MB"
+	}
+	if len(req) > 0 {
+		fmt.Print("✓ ")
+	}
+	fmt.Printf("%s: %s, %s\n", t.Service, c, m)
+	return nil
+}
+
 func requests(args []string) error {
 	flags := flag.NewFlagSet("requests", flag.ExitOnError)
 	tf := addTargetFlags(flags)

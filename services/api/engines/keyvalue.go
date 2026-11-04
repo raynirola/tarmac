@@ -34,7 +34,8 @@ func (k keyValue) Container(version string, c Credentials) Container {
 		Image:   k.image + ":" + version + "-alpine",
 		Port:    6379,
 		DataDir: "/data",
-		Args:    []string{k.server, "--requirepass", c["password"], "--appendonly", "yes"},
+		// DEBUG, for restores (RestoreCommand), only from inside the container.
+		Args: []string{k.server, "--requirepass", c["password"], "--enable-debug-command", "local", "--appendonly", "yes"},
 	}
 }
 
@@ -70,7 +71,7 @@ func (keyValue) Settings() []Setting {
 }
 
 func (keyValue) Configure(spec *Container, _ Credentials, s map[string]string) {
-	spec.Args = append(spec.Args[:3:3], "--maxmemory", s["maxmemory"], "--maxmemory-policy", s["maxmemory-policy"])
+	spec.Args = append(spec.Args[:5:5], "--maxmemory", s["maxmemory"], "--maxmemory-policy", s["maxmemory-policy"])
 	switch s["persistence"] {
 	case "aof":
 		spec.Args = append(spec.Args, "--appendonly", "yes")
@@ -84,6 +85,25 @@ func (keyValue) Configure(spec *Container, _ Credentials, s map[string]string) {
 // ApplyCommands is nil: settings live in the server's arguments, so changing them
 // recreates the container (with its data) to keep them across restarts.
 func (keyValue) ApplyCommands(Credentials, map[string]string) [][]string { return nil }
+
+// Backups are RDB snapshots, streamed by the client from the server.
+func (k keyValue) BackupCommand(c Credentials) []string {
+	return []string{k.cli, "--no-auth-warning", "-a", c["password"], "--rdb", "-"}
+}
+
+// RestoreCommand writes the snapshot as the server's data file and loads it in place
+// (DEBUG RELOAD NOSAVE: without saving the current data over it first), then rewrites
+// the append-only log from it, so the restored data is what a restart loads too.
+func (k keyValue) RestoreCommand(c Credentials) []string {
+	cli := k.cli + " --no-auth-warning -a " + c["password"] // the password is hex
+	return []string{"sh", "-c", `set -e
+cat > /data/dump.rdb.restoring
+mv /data/dump.rdb.restoring /data/dump.rdb
+` + cli + ` DEBUG RELOAD NOSAVE | grep -qx OK || { echo "reloading the snapshot failed" >&2; exit 1; }
+if [ "$(` + cli + ` CONFIG GET appendonly | tail -1)" = yes ]; then ` + cli + ` BGREWRITEAOF >/dev/null; fi`}
+}
+
+func (keyValue) BackupExtension() string { return "rdb" }
 
 // UpgradesInPlace: a newer server reads an older one's data files, so a major upgrade
 // is a restart on the new version.

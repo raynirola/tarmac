@@ -131,6 +131,7 @@ func main() {
 	if err := loadNodes(s.dataDir); err != nil {
 		fatal("nodes", err)
 	}
+	fleet.onReturn = s.fenceReturning // before anything checks the nodes
 	go s.runTunnel()
 	waitForNodes(20 * time.Second)
 	go s.runFleet()

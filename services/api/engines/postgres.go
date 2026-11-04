@@ -22,7 +22,7 @@ func (postgres) NewCredentials(dbName string) Credentials {
 
 func (postgres) Container(version string, c Credentials) Container {
 	return Container{
-		Image:   "postgres:" + version,
+		Image:   postgresImage(version),
 		Port:    5432,
 		DataDir: postgresDataDir(version),
 		Env: map[string]string{
@@ -78,6 +78,10 @@ func (postgres) ApplyCommands(c Credentials, s map[string]string) [][]string {
 func (postgres) PendingRestart(c Credentials) []string {
 	return []string{"psql", "-U", c["user"], "-d", c["database"], "-XAtc", "SELECT count(*) > 0 FROM pg_settings WHERE pending_restart"}
 }
+
+// postgresImage is the official Postgres image with pgvector added (pgvector/pgvector),
+// so the vector extension is there to install like the contrib ones.
+func postgresImage(version string) string { return "pgvector/pgvector:pg" + version }
 
 // postgresDataDir is the directory a version's image declares as its volume: the 18+
 // images keep data in a versioned subdirectory of /var/lib/postgresql; older ones in
@@ -186,7 +190,7 @@ const (
 )
 
 func (postgres) ArchiverImage(version string) (string, string) {
-	return "tarmac/postgres-walg:" + version + "-" + walgVersion, `FROM postgres:` + version + `
+	return "tarmac/postgres-walg:" + version + "-" + walgVersion, `FROM ` + postgresImage(version) + `
 ARG TARGETARCH
 RUN set -eu; \
   case "$TARGETARCH" in \

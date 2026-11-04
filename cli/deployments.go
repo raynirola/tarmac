@@ -273,6 +273,12 @@ func restartService(t target) error {
 		return err
 	}
 	fmt.Printf("Restarting %s", t)
+	return awaitService(t)
+}
+
+// awaitService waits for a database that's starting (after "Doing X..." without a
+// newline) to be ready, printing dots meanwhile.
+func awaitService(t target) error {
 	if status, errMsg, err := waitService(t); err == nil {
 		if status == "failed" {
 			fmt.Println()

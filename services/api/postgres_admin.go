@@ -283,15 +283,25 @@ var conninfoPassword = regexp.MustCompile(`password=('[^']*'|\S+)`)
 // arguments, restart with the new one (a few seconds).
 func (s *server) rotatePassword(ctx context.Context, svc Service) error {
 	password := engines.Password() // hex: safe inside SQL and conninfo quotes
-	if svc.Engine == "postgres" {
+	switch svc.Engine {
+	case "postgres":
 		if err := needPostgres(svc); err != nil {
 			return err
 		}
 		if _, err := psql(ctx, svc, svc.Container, fmt.Sprintf(`ALTER USER "%s" PASSWORD '%s'`, svc.Credentials["user"], password)); err != nil {
 			return err
 		}
-	} else if _, err := keyValueCLI(svc); err != nil {
-		return err
+	case "mysql":
+		if svc.Status != svcReady || svc.Container == "" {
+			return conflictf("%s is %s; try again once it's ready", svc.Name, svc.Status)
+		}
+		if err := mysqlSetPassword(ctx, svc, password); err != nil {
+			return err
+		}
+	default:
+		if _, err := keyValueCLI(svc); err != nil {
+			return err
+		}
 	}
 	creds := engines.Credentials{}
 	for k, v := range svc.Credentials {
@@ -306,7 +316,7 @@ func (s *server) rotatePassword(ctx context.Context, svc Service) error {
 		return err
 	}
 	svc.Credentials = creds
-	if svc.Engine != "postgres" {
+	if svc.Engine != "postgres" && svc.Engine != "mysql" { // their password is in the server's arguments
 		if _, err := s.restartService(ctx, svc); err != nil {
 			return err
 		}
@@ -354,6 +364,8 @@ func (s *server) handleStats(w http.ResponseWriter, r *http.Request) {
 	var st any
 	if err == nil && svc.Engine == "postgres" {
 		st, err = s.postgresStats(r.Context(), svc)
+	} else if err == nil && svc.Engine == "mysql" {
+		st, err = s.mysqlStats(r.Context(), svc)
 	} else if err == nil {
 		st, err = s.keyValueStats(r.Context(), svc)
 	}
