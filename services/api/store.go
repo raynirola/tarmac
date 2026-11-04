@@ -126,6 +126,14 @@ func (s *server) listEnvironments(ctx context.Context, p Project) ([]Environment
 	})
 }
 
+func (s *server) renameProject(ctx context.Context, id, name string) error {
+	_, err := s.db.Exec(ctx, `UPDATE projects SET slug = $2 WHERE id = $1`, id, name)
+	if uniqueViolation(err, "projects_workspace_id_slug_key") {
+		err = errExists
+	}
+	return err
+}
+
 func (s *server) renameEnvironment(ctx context.Context, id, name string) error {
 	_, err := s.db.Exec(ctx, `UPDATE environments SET slug = $2 WHERE id = $1`, id, name)
 	if uniqueViolation(err, "environments_project_id_slug_key") {

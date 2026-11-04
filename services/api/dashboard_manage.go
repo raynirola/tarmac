@@ -40,6 +40,7 @@ func (s *server) manageRoutes(mux *router) {
 	})
 	mux.HandleFunc("POST /projects", s.actionCreateProject)
 	mux.HandleFunc("POST /p/{project}/delete", s.actionDeleteProject)
+	mux.HandleFunc("POST /p/{project}/settings", s.actionRenameProject)
 	mux.HandleFunc("POST /p/{project}/variables", s.actionVariables(scopeProject))
 	mux.HandleFunc("POST /p/{project}/environments", s.actionCreateEnvironment)
 	mux.HandleFunc("POST /p/{project}/{env}/settings", s.actionUpdateEnvironment)
@@ -190,6 +191,15 @@ func (s *server) actionDeleteProject(w http.ResponseWriter, r *http.Request) {
 	done(w, r, "/", nil, "Deleted "+name+" and everything in it.")
 }
 
+func (s *server) actionRenameProject(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(r.FormValue("name"))
+	if err := s.viaAPI(r, s.handleUpdateProject, map[string]string{"name": name}, nil); err != nil {
+		done(w, r, "/p/"+r.PathValue("project")+"#config", err, "")
+		return
+	}
+	done(w, r, "/p/"+name+"#config", nil, "Renamed. Its apps' URLs follow.")
+}
+
 func (s *server) actionCreateEnvironment(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("project")
 	body := map[string]any{"name": strings.TrimSpace(r.FormValue("name")), "from": r.FormValue("from"),
@@ -227,11 +237,19 @@ func (s *server) actionUpdateEnvironment(w http.ResponseWriter, r *http.Request)
 		done(w, r, pathURL(r), err, "")
 		return
 	}
-	done(w, r, envURL(r.PathValue("project"), e.Name), nil, "Saved.")
+	done(w, r, backTo(r, envURL(r.PathValue("project"), e.Name)), nil, "Saved.")
 }
 
 func (s *server) actionDeleteEnvironment(w http.ResponseWriter, r *http.Request) {
 	project, env := r.PathValue("project"), r.PathValue("env")
+	if r.FormValue("project") == "1" { // opted in, deleting the project's only environment
+		if err := s.viaAPI(r, s.handleDeleteProject, nil, nil); err != nil {
+			done(w, r, envURL(project, env), err, "")
+			return
+		}
+		done(w, r, "/", nil, "Deleted "+project+" and everything in it.")
+		return
+	}
 	if err := s.viaAPI(r, s.handleDeleteEnvironment, nil, nil); err != nil {
 		done(w, r, envURL(project, env), err, "")
 		return
@@ -333,7 +351,7 @@ func (s *server) actionServiceSettings(w http.ResponseWriter, r *http.Request) {
 			done(w, r, pathURL(r)+"#settings", err, "")
 			return
 		}
-		http.Redirect(w, r, "/deployments/"+d.ID, http.StatusSeeOther)
+		http.Redirect(w, r, deploymentURL(*d), http.StatusSeeOther)
 		return
 	}
 	msg := "Saved."
@@ -350,6 +368,9 @@ func (s *server) actionVariables(scope string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		back := backTo(r, pathURL(r)) + "#variables"
 		set, err := parseDotenv(r.FormValue("set"))
+		if key := strings.TrimSpace(r.FormValue("key")); err == nil && key != "" {
+			set[key] = r.FormValue("value") // the add and update modals: one variable, as typed
+		}
 		var res struct {
 			Deployments []Deployment `json:"deployments"`
 		}
@@ -504,7 +525,7 @@ func (s *server) actionDeploy(w http.ResponseWriter, r *http.Request) {
 		done(w, r, back, err, "")
 		return
 	}
-	http.Redirect(w, r, "/deployments/"+d.ID, http.StatusSeeOther)
+	http.Redirect(w, r, deploymentURL(*d), http.StatusSeeOther)
 }
 
 // cloneRepo shallow-clones a public HTTPS repository's branch or tag (default: its

@@ -280,10 +280,11 @@ var publicRoutes = map[string]bool{
 
 // Routes for a signed-in user that don't act in a workspace.
 var userRoutes = map[string]bool{
-	"GET /v1/me": true, "POST /v1/auth/logout": true, "GET /v1/workspaces": true, "POST /v1/workspaces": true,
+	"GET /v1/me": true, "PATCH /v1/me": true, "POST /v1/me/password": true, "POST /v1/auth/logout": true, "GET /v1/workspaces": true, "POST /v1/workspaces": true,
 	"POST /v1/invitations/accept": true, "GET /v1/tokens": true, "POST /v1/tokens": true, "DELETE /v1/tokens/{id}": true,
 	"POST /invite/{token}": true, "POST /logout": true, "GET /workspaces/new": true, "POST /workspaces/new": true,
-	"POST /workspace/switch": true,
+	"POST /workspace/switch": true, "POST /account/profile": true, "POST /account/password": true,
+	"POST /account/tokens": true, "POST /account/tokens/{id}/revoke": true,
 }
 
 // protect wraps a route's handler with authentication, workspace selection and the

@@ -161,6 +161,7 @@ func main() {
 
 	rt.HandleFunc("GET /v1/projects", s.handleListProjects)
 	rt.HandleFunc("POST /v1/projects", s.handleCreateProject)
+	rt.HandleFunc("PATCH /v1/projects/{project}", s.handleUpdateProject)
 	rt.HandleFunc("GET "+project, s.handleGetProject)
 	rt.HandleFunc("DELETE "+project, s.handleDeleteProject)
 	rt.HandleFunc("GET "+project+"/variables", s.handleGetVariables(scopeProject))
@@ -228,6 +229,8 @@ func main() {
 	rt.HandleFunc("POST /v1/auth/password/forgot", s.handleForgotPassword)
 	rt.HandleFunc("POST /v1/auth/password/reset", s.handleResetPassword)
 	rt.HandleFunc("GET /v1/me", s.handleMe)
+	rt.HandleFunc("PATCH /v1/me", s.handleUpdateMe)
+	rt.HandleFunc("POST /v1/me/password", s.handleChangePassword)
 	rt.HandleFunc("GET /v1/tokens", s.handleListTokens)
 	rt.HandleFunc("POST /v1/tokens", s.handleCreateToken)
 	rt.HandleFunc("DELETE /v1/tokens/{id}", s.handleDeleteToken)

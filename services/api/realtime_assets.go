@@ -28,7 +28,8 @@ const liveJS = `"use strict";
   document.querySelectorAll("[data-log]").forEach((el) => { logs[el.dataset.log] = el; });
   const offsetOf = (t) => (logs[t] && logs[t].dataset.offset ? Number(logs[t].dataset.offset) : 0);
   const busy = ["queued", "building", "deploying", "provisioning", "running", "awaiting_approval"];
-  const badgeClass = (s) => ({ succeeded: "live", completed: "live", running: "building" })[s] || s;
+  const codeTypes = ["app", "worker", "cron"];
+  const badgeClass =(s) => ({ succeeded: "live", completed: "live", running: "building" })[s] || s;
   const setBadge = (el, status) => {
     const was = el.textContent.trim();
     if (was === status) return;
@@ -69,6 +70,7 @@ const liveJS = `"use strict";
       // A new deployment of a service whose page lists them: show it.
       if (!known && m.topic.startsWith("service:") && document.querySelector("[data-deployment]")) reloadSoon(300);
     } else if (d.kind === "service") {
+      if (codeTypes.includes(d.service.type)) return; // their status is their latest deployment's, above
       each('[data-service="' + d.service.id + '"]', (el) => setBadge(el, d.service.status));
     } else if (d.kind === "run") {
       each('[data-run="' + d.run.id + '"]', (el) => setBadge(el, d.run.status));

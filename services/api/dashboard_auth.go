@@ -32,8 +32,11 @@ func (s *server) dashboardAuthRoutes(rt *router) {
 	rt.HandleFunc("POST /workspace/invite", s.actionInvite)
 	rt.HandleFunc("POST /workspace/members/{member}/role", s.actionSetRole)
 	rt.HandleFunc("POST /workspace/members/{member}/remove", s.actionRemoveMember)
-	rt.HandleFunc("POST /workspace/tokens", s.actionCreateToken)
-	rt.HandleFunc("POST /workspace/tokens/{id}/revoke", s.actionRevokeToken)
+	rt.HandleFunc("GET /account", s.pageAccount)
+	rt.HandleFunc("POST /account/profile", s.actionUpdateProfile)
+	rt.HandleFunc("POST /account/password", s.actionChangePassword)
+	rt.HandleFunc("POST /account/tokens", s.actionCreateToken)
+	rt.HandleFunc("POST /account/tokens/{id}/revoke", s.actionRevokeToken)
 	rt.HandleFunc("GET /login/github", s.pageGitHubLogin)
 	rt.HandleFunc("GET /github/callback", s.pageGitHubCallback)
 	rt.HandleFunc("GET /github/install", s.pageGitHubInstall)
@@ -268,17 +271,6 @@ func (s *server) renderWorkspace(w http.ResponseWriter, r *http.Request, data ma
 			return
 		}
 	}
-	rows, err := s.db.Query(ctx, `SELECT id, name, created_at, last_used_at FROM api_tokens WHERE user_id = $1 ORDER BY created_at`, p.User.ID)
-	if err == nil {
-		data["Tokens"], err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (APIToken, error) {
-			var t APIToken
-			return t, row.Scan(&t.ID, &t.Name, &t.CreatedAt, &t.LastUsedAt)
-		})
-	}
-	if err != nil {
-		pageErr(w, err)
-		return
-	}
 	if data["Audit"], err = s.auditEvents(ctx, p.Workspace.ID, "", 50); err != nil {
 		pageErr(w, err)
 		return
@@ -351,7 +343,7 @@ func (s *server) actionCreateToken(w http.ResponseWriter, r *http.Request) {
 		pageErr(w, err)
 		return
 	}
-	s.renderWorkspace(w, r, map[string]any{"NewToken": token, "NewTokenName": name})
+	s.renderAccount(w, r, map[string]any{"NewToken": token, "NewTokenName": name})
 }
 
 func (s *server) actionDisconnectInstallation(w http.ResponseWriter, r *http.Request) {
@@ -396,7 +388,7 @@ func (s *server) actionRemoveChannel(w http.ResponseWriter, r *http.Request) {
 func (s *server) actionRevokeToken(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	s.db.Exec(r.Context(), `DELETE FROM api_tokens WHERE id = $1 AND user_id = $2`, r.PathValue("id"), p.User.ID)
-	http.Redirect(w, r, "/workspace", http.StatusSeeOther)
+	http.Redirect(w, r, "/account#tokens", http.StatusSeeOther)
 }
 
 var (
@@ -474,49 +466,48 @@ const newWorkspaceHTML = `{{define "content"}}<div class="auth">
   <button class="primary">Create workspace</button>
 </form></div>{{end}}`
 
-const workspaceHTML = `{{define "crumbs"}}<a href="/">projects</a> / workspace{{end}}
+const workspaceHTML = `{{define "crumbs"}}<span class="sep">/</span><span>Settings</span>{{end}}
 {{define "content"}}
-<h1>{{.Me.Workspace.Name}} <span class="type">{{.Me.Workspace.Slug}}</span></h1>
-{{if .IsAdmin}}<details class="panel"><summary>Rename workspace</summary><form class="form" method="post" action="/workspace/rename">
-  <label class="grow">Name<input name="name" value="{{.Me.Workspace.Name}}" required></label><button>Rename</button>
-  <p class="hint">The slug, <code>{{.Me.Workspace.Slug}}</code>, stays the same.</p></form></details>{{end}}
+<h1>{{if .IsAdmin}}<form class="title-edit" method="post" action="/workspace/rename"><input class="title" name="name" value="{{.Me.Workspace.Name}}" size="{{len .Me.Workspace.Name}}" required
+  aria-label="Workspace name" title="Click to rename" autocomplete="off" spellcheck="false"></form>{{else}}{{.Me.Workspace.Name}}{{end}} <span class="type" title="The slug stays the same when you rename">{{.Me.Workspace.Slug}}</span></h1>
+<nav class="tabbar" aria-label="Sections"><a href="#members">Members</a>{{if .GitHub}}<a href="#github">GitHub</a>{{end}}<a href="#notifications">Notifications</a><a href="#usage">Usage</a><a href="#activity">Activity</a></nav>
 {{with .NewInvite}}<p class="flash">Invitation for {{.Email}} ({{.Role}}). {{if .Emailed}}It's been emailed to them; the link is also here, shown once, in case it doesn't arrive{{else}}Send them this link; it's shown once{{end}}. It works for 7 days:<br><code>{{.URL}}</code></p>{{end}}
-{{with .NewToken}}<p class="flash">New API token "{{$.NewTokenName}}". Copy it now; it isn't shown again:<br><code>{{.}}</code><br>Use it as <code>NEO_TOKEN</code> in CI.</p>{{end}}
 
-<h2>Members</h2>
+<section class="tab" data-tab="members"><div class="section-head"><h2>Members</h2>{{if .IsAdmin}}<button type="button" data-modal="invite">Invite member</button>{{end}}</div>
 <div class="card"><table><tr><th>Member</th><th>Role</th><th>Joined</th>{{if .IsAdmin}}<th></th>{{end}}</tr>
 {{range .Members}}<tr><td>{{.Email}} <span class="muted">{{.Name}}</span></td>
-<td>{{if $.IsAdmin}}<form method="post" action="/workspace/members/{{.UserID}}/role" style="margin:0"><select name="role" onchange="this.form.submit()" style="font:inherit">
+<td>{{if $.IsAdmin}}<form method="post" action="/workspace/members/{{.UserID}}/role" style="margin:0"><select name="role" onchange="this.form.submit()">
   {{$r := .Role}}{{range $.Roles}}<option{{if eq . $r}} selected{{end}}>{{.}}</option>{{end}}</select></form>{{else}}{{.Role}}{{end}}</td>
 <td class="muted">{{ago .CreatedAt}}</td>
-{{if $.IsAdmin}}<td><form method="post" action="/workspace/members/{{.UserID}}/remove" style="margin:0"><button class="link">Remove</button></form></td>{{end}}</tr>{{end}}
+{{if $.IsAdmin}}<td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions">⋯</summary><div class="menu-body"><form method="post" action="/workspace/members/{{.UserID}}/remove" onsubmit="return confirm('Remove ' + {{.Email}} + ' from the workspace?')"><button class="link bad">Remove</button></form></div></details></td>{{end}}</tr>{{end}}
 </table></div>
 {{if .IsAdmin}}
-<form class="actions console" method="post" action="/workspace/invite" style="margin-top:.8rem">
-  <input name="email" type="email" placeholder="teammate@example.com" required>
-  <select name="role" style="font:inherit;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg)">
-    <option>developer</option><option>viewer</option><option>admin</option>{{if .IsOwner}}<option>owner</option>{{end}}</select>
-  <button>Invite</button></form>
+<dialog class="modal" id="invite" aria-labelledby="invite-title"><form class="form" method="post" action="/workspace/invite">
+  <h2 id="invite-title">Invite a member</h2>
+  <label>Email<input name="email" type="email" placeholder="teammate@example.com" required></label>
+  <label>Role<select name="role"><option>developer</option><option>viewer</option><option>admin</option>{{if .IsOwner}}<option>owner</option>{{end}}</select></label>
+  <p class="hint">Viewers read; developers deploy; admins also approve, protect, delete and manage members; owners also manage admins.</p>
+  {{template "modal-actions" "Send invitation"}}</form></dialog>
 {{if .Invites}}<div class="card"><table><tr><th>Pending invitation</th><th>Role</th><th>Expires</th><th></th></tr>
 {{range .Invites}}<tr><td>{{.Email}}</td><td>{{.Role}}</td><td class="muted">{{utc .ExpiresAt}}</td>
-<td><form method="post" action="/workspace/invitations/{{.ID}}/revoke" style="margin:0"><input type="hidden" name="back" value="/workspace"><button class="link">Revoke</button></form></td></tr>{{end}}</table></div>{{end}}
+<td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions">⋯</summary><div class="menu-body"><form method="post" action="/workspace/invitations/{{.ID}}/revoke"><input type="hidden" name="back" value="/workspace"><button class="link bad">Revoke</button></form></div></details></td></tr>{{end}}</table></div>{{end}}
 {{end}}
-<p class="muted">Viewers read; developers deploy and change settings; admins also approve deployments, protect environments, delete environments and databases, restore backups and manage members; owners also manage admins and owners.</p>
 
-{{if .GitHub}}<h2 id="github">GitHub</h2>
+</section>
+{{if .GitHub}}<section class="tab" data-tab="github"><h2>GitHub</h2>
 {{if .Installations}}<div class="card"><table><tr><th>Installed on</th><th>Connected</th>{{if .IsAdmin}}<th></th>{{end}}</tr>
 {{range .Installations}}<tr><td><strong>{{.Account}}</strong> <span class="type">{{.AccountType}}</span> <a class="muted" href="{{.SettingsURL}}" target="_blank">choose repositories ↗</a></td><td class="muted">{{ago .CreatedAt}}</td>
-{{if $.IsAdmin}}<td><form method="post" action="/workspace/github/{{.ID}}/disconnect" style="margin:0"><button class="link">Disconnect</button></form></td>{{end}}</tr>{{end}}
+{{if $.IsAdmin}}<td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions">⋯</summary><div class="menu-body"><form method="post" action="/workspace/github/{{.ID}}/disconnect" onsubmit="return confirm('Disconnect ' + {{.Account}} + '? Its services stop deploying on push.')"><button class="link bad">Disconnect</button></form></div></details></td>{{end}}</tr>{{end}}
 </table></div>
-{{if .RepoLinks}}<div class="card"><table><tr><th>Service</th><th>Repository</th><th>Branch</th><th>Previews</th></tr>
+{{if .RepoLinks}}<div class="card scroll"><table><tr><th>Service</th><th>Repository</th><th>Branch</th><th>Previews</th></tr>
 {{range .RepoLinks}}<tr><td><a href="/p/{{.Project}}/{{.Environment}}/{{.Service}}">{{.Project}} / {{.Environment}} / <strong>{{.Service}}</strong></a></td>
 <td><a href="https://github.com/{{.Repo}}" target="_blank">{{.Repo}}</a>{{with .RootDir}} <span class="muted">/{{.}}</span>{{end}}</td><td><code>{{.Branch}}</code></td><td>{{if .Previews}}per pull request{{else}}<span class="muted">off</span>{{end}}</td></tr>{{end}}
 </table></div>{{else}}<p class="muted">No services deploy from GitHub yet. Link one from its page, or <code>neo github link owner/repo -s web</code>.</p>{{end}}
 {{else}}<p class="muted">Connect GitHub to deploy services on every push and get a preview environment for each pull request.</p>{{end}}
 {{if .IsAdmin}}<form method="get" action="/github/install" style="margin-top:.8rem"><button{{if not .Installations}} class="primary"{{end}}>{{if .Installations}}Connect another GitHub account{{else}}Connect GitHub{{end}}</button></form>{{end}}
-{{end}}
+</section>{{end}}
 
-<h2 id="notifications">Notifications</h2>
+<section class="tab" data-tab="notifications"><div class="section-head"><h2>Notifications</h2>{{if .IsAdmin}}<button type="button" data-modal="add-channel">Add channel</button>{{end}}</div>
 {{with .NewChannel}}<p class="flash">Channel "{{.Name}}" ({{.Kind}}) added.{{with .Secret}} Its signing secret, shown once; verify the <code>X-Neo-Signature</code> header with it:<br><code>{{.}}</code>{{end}}</p>{{end}}
 {{with .TestResult}}<p class="{{if .OK}}flash{{else}}err{{end}}">Test notification: {{if .OK}}delivered ({{.Status}}){{else}}not delivered: {{if .Status}}HTTP {{.Status}} {{end}}{{.Error}}{{end}}</p>{{end}}
 {{if .Channels}}<div class="card"><table><tr><th>Channel</th><th>Events</th><th>Project</th><th>Recent deliveries</th>{{if .IsAdmin}}<th></th>{{end}}</tr>
@@ -524,34 +515,31 @@ const workspaceHTML = `{{define "crumbs"}}<a href="/">projects</a> / workspace{{
 <td class="wrap">{{if .Events}}{{range .Events}}<code>{{.}}</code> {{end}}{{else}}<span class="muted">all</span>{{end}}</td>
 <td>{{or .Project "all"}}</td>
 <td class="wrap">{{range .Deliveries}}<span class="badge {{if .OK}}live{{else}}failed{{end}}" title="{{.Summary}}{{with .Error}} · {{.}}{{end}}">{{.Event}}{{if not .OK}} ✕{{end}}</span> {{else}}<span class="muted">none yet</span>{{end}}</td>
-{{if $.IsAdmin}}<td style="white-space:nowrap"><form method="post" action="/workspace/notifications/{{.ID}}/test" style="display:inline;margin:0"><button class="link">Test</button></form>
-<form method="post" action="/workspace/notifications/{{.ID}}/remove" style="display:inline;margin:0"><button class="link">Remove</button></form></td>{{end}}</tr>{{end}}
+{{if $.IsAdmin}}<td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions">⋯</summary><div class="menu-body"><form method="post" action="/workspace/notifications/{{.ID}}/test"><button class="link">Test</button></form>
+<form method="post" action="/workspace/notifications/{{.ID}}/remove"><button class="link bad">Remove</button></form></div></details></td>{{end}}</tr>{{end}}
 </table></div>{{else}}<p class="muted">No channels yet. Add a Slack incoming webhook or any URL that takes JSON to hear about deploys, approvals, alerts and failures.</p>{{end}}
-{{if .IsAdmin}}<form class="card" method="post" action="/workspace/notifications" style="margin-top:.8rem;padding:.8rem">
-  <div class="actions console" style="margin:0 0 .6rem"><input name="name" placeholder="name, e.g. ops" style="max-width:10rem"><input name="url" type="url" placeholder="https://hooks.slack.com/services/... or https://example.com/hook" required>
-  <select name="project" style="font:inherit;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg)"><option value="">all projects</option>{{range .Projects}}<option>{{.Name}}</option>{{end}}</select></div>
-  <div class="muted" style="display:flex;flex-wrap:wrap;gap:.3rem .9rem;margin-bottom:.6rem">{{range .Events}}<label style="display:inline-flex;gap:.3rem;align-items:center;margin:0"><input type="checkbox" name="events" value="{{.}}"> <code>{{.}}</code></label>{{end}}<span>(none ticked: all)</span></div>
-  <button>Add channel</button></form>{{end}}
+{{if .IsAdmin}}<dialog class="modal wide" id="add-channel" aria-labelledby="add-channel-title"><form class="form" method="post" action="/workspace/notifications">
+  <h2 id="add-channel-title">Add a notification channel</h2>
+  <label>Name<input name="name" placeholder="e.g. ops"></label>
+  <label>Slack incoming webhook or URL<input name="url" type="url" placeholder="https://hooks.slack.com/services/... or https://example.com/hook" required spellcheck="false"></label>
+  <label>Project<select name="project"><option value="">all projects</option>{{range .Projects}}<option>{{.Name}}</option>{{end}}</select></label>
+  <fieldset class="full events"><legend>Events <span class="muted">(none ticked: all of them)</span></legend>{{range .Events}}<label class="check"><input type="checkbox" name="events" value="{{.}}"> <code>{{.}}</code></label>{{end}}</fieldset>
+  {{template "modal-actions" "Add channel"}}</form></dialog>{{end}}
 
-<h2>Usage <span class="muted" style="font-weight:400">· last 30 days</span></h2>
-{{with .Usage}}<div class="card"><table><tr><th>Service</th><th>CPU (core-hours)</th><th>Memory (GB-hours)</th><th>Egress (GB)</th><th>Requests</th><th>Backups (GB)</th></tr>
+</section>
+<section class="tab" data-tab="usage"><h2>Usage <span class="muted" style="font-weight:400">· last 30 days</span></h2>
+{{with .Usage}}<div class="card scroll"><table><tr><th>Service</th><th class="num">CPU (core-hours)</th><th class="num">Memory (GB-hours)</th><th class="num">Egress (GB)</th><th class="num">Requests</th><th class="num">Backups (GB)</th></tr>
 {{range .Services}}<tr><td>{{.Project}} / {{.Environment}} / <strong>{{.Service}}</strong> <span class="type">{{.Type}}</span></td>
-<td>{{printf "%.3f" .CPUCoreHours}}</td><td>{{printf "%.3f" .MemoryGBHours}}</td><td>{{printf "%.4f" .EgressGB}}</td><td>{{.Requests}}</td><td>{{printf "%.4f" .BackupStorageGB}}</td></tr>{{end}}
-<tr><td><strong>Total</strong></td><td><strong>{{printf "%.3f" .Total.CPUCoreHours}}</strong></td><td><strong>{{printf "%.3f" .Total.MemoryGBHours}}</strong></td>
-<td><strong>{{printf "%.4f" .Total.EgressGB}}</strong></td><td><strong>{{.Total.Requests}}</strong></td><td><strong>{{printf "%.4f" .Total.BackupStorageGB}}</strong></td></tr>
+<td class="num">{{printf "%.3f" .CPUCoreHours}}</td><td class="num">{{printf "%.3f" .MemoryGBHours}}</td><td class="num">{{printf "%.4f" .EgressGB}}</td><td class="num">{{.Requests}}</td><td class="num">{{printf "%.4f" .BackupStorageGB}}</td></tr>{{end}}
+<tr class="total"><td>Total</td><td class="num">{{printf "%.3f" .Total.CPUCoreHours}}</td><td class="num">{{printf "%.3f" .Total.MemoryGBHours}}</td>
+<td class="num">{{printf "%.4f" .Total.EgressGB}}</td><td class="num">{{.Total.Requests}}</td><td class="num">{{printf "%.4f" .Total.BackupStorageGB}}</td></tr>
 </table></div>{{else}}<p class="muted">Usage needs ClickHouse, which isn't reachable.</p>{{end}}
 
-<h2>Your API tokens</h2>
-<div class="card"><table><tr><th>Token</th><th>Created</th><th>Last used</th><th></th></tr>
-{{range .Tokens}}<tr><td>{{.Name}} <code class="muted">{{.ID}}</code></td><td class="muted">{{ago .CreatedAt}}</td><td class="muted">{{with .LastUsedAt}}{{ago .}}{{else}}never{{end}}</td>
-<td><form method="post" action="/workspace/tokens/{{.ID}}/revoke" style="margin:0"><button class="link">Revoke</button></form></td></tr>{{end}}
-</table></div>
-<form class="actions console" method="post" action="/workspace/tokens" style="margin-top:.8rem"><input name="name" placeholder="token name, e.g. github-actions"><button>Create token</button></form>
-
-<h2>Activity</h2>
-<div class="card"><table><tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>Result</th></tr>
+</section>
+<section class="tab" data-tab="activity"><h2>Activity</h2>
+<div class="card scroll"><table><tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>Result</th></tr>
 {{range .Audit}}<tr><td class="muted">{{ago .At}}</td><td>{{.Actor}} <span class="muted">via {{.Via}}</span></td><td><code>{{.Action}}</code></td>
 <td class="wrap">{{.Target}}{{range $k, $v := .Details}} <span class="muted">{{$k}}={{$v}}</span>{{end}}</td>
 <td><span class="badge {{if lt .Status 300}}live{{else if lt .Status 500}}building{{else}}failed{{end}}">{{.Status}}</span></td></tr>{{end}}
-</table></div>
+</table></div></section>
 {{end}}`

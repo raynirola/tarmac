@@ -241,6 +241,46 @@ func (s *server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, p)
 }
 
+// handleUpdateProject takes {"name"}. Its apps' domains follow (web-shop.localhost becomes
+// web-store.localhost); NEO_PROJECT changes on each service's next deploy.
+func (s *server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Name string }
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	p, err := s.pathProject(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	ctx := context.WithoutCancel(r.Context())
+	if req.Name != p.Name {
+		if err := checkName("project", req.Name); err != nil {
+			writeErr(w, err)
+			return
+		}
+		if err := s.renameProject(ctx, p.ID, req.Name); errors.Is(err, errExists) {
+			writeErr(w, conflictf("there's already a project named %s", req.Name))
+			return
+		} else if err != nil {
+			writeErr(w, err)
+			return
+		}
+		if p, err = s.getProject(ctx, req.Name); err != nil {
+			writeErr(w, err)
+			return
+		}
+		for _, e := range p.Environments {
+			if err := s.refreshDomains(ctx, e); err != nil {
+				writeErr(w, err)
+				return
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
 func (s *server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	if err := need(r.Context(), roleAdmin); err != nil {
 		writeErr(w, err)
@@ -311,6 +351,7 @@ func (s *server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request)
 		writeErr(w, err)
 		return
 	}
+	req.Default = req.Default || len(p.Environments) == 0 // a project's first is its default
 	if expires != nil && req.Default {
 		writeErr(w, badRequestf("a preview environment (with a lifetime) can't be the default"))
 		return
@@ -583,10 +624,6 @@ func (s *server) handleDeleteEnvironment(w http.ResponseWriter, r *http.Request)
 		writeErr(w, err)
 		return
 	}
-	if len(envs) == 1 {
-		writeErr(w, conflictf("%s is %s's only environment; delete the project instead", e.Name, e.project.Name))
-		return
-	}
 	if err := refuseIfProtected(e, "delete it"); err != nil {
 		writeErr(w, err)
 		return
@@ -599,7 +636,8 @@ func (s *server) handleDeleteEnvironment(w http.ResponseWriter, r *http.Request)
 		writeErr(w, err)
 		return
 	}
-	// Deleting the default promotes the oldest remaining environment.
+	// Deleting the default promotes the oldest remaining environment, if there's one; a
+	// project can be left with none, and its next environment becomes the default.
 	if e.IsDefault {
 		for _, next := range envs {
 			if next.ID != e.ID {
