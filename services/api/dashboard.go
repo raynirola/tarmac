@@ -28,6 +28,11 @@ func (s *server) dashboardRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /deployments/{id}", s.pageDeployment)
 	mux.HandleFunc("POST /deployments/{id}/cancel", s.actionCancel)
 	mux.HandleFunc("POST /deployments/{id}/rollback", s.actionRollback)
+	mux.HandleFunc("POST /deployments/{id}/approve", s.actionApprove)
+	mux.HandleFunc("POST /deployments/{id}/reject", s.actionReject)
+	mux.HandleFunc("POST /deployments/{id}/promote", s.actionPromote)
+	mux.HandleFunc("POST /p/{project}/{env}/{service}/rebuild", s.actionRebuild)
+	mux.HandleFunc("POST /p/{project}/{env}/{service}/backup", s.actionBackup)
 }
 
 func (s *server) pageHome(w http.ResponseWriter, r *http.Request) {
@@ -102,9 +107,14 @@ func (s *server) pageEnvironment(w http.ResponseWriter, r *http.Request) {
 	for _, svc := range svcs {
 		refresh = refresh || inProgress(svc.Status) || svc.Status == svcProvisioning
 	}
+	approvals, err := s.awaitingApprovals(r.Context(), p.ID)
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
 	render(w, envPage, map[string]any{
 		"Title": p.Name + " · " + e.Name, "Refresh": refresh, "Project": p, "Env": e, "Services": svcs,
-		"Shared": sortedKeys(shared), "EnvVars": sortedKeys(envVars),
+		"Shared": sortedKeys(shared), "EnvVars": sortedKeys(envVars), "Approvals": approvals,
 	})
 }
 
@@ -121,6 +131,19 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 	logsFrom := svc.Container
 	if svc.engineBacked() {
 		data["Refresh"] = svc.Status == svcProvisioning
+		if _, err := backuper(svc); err == nil {
+			backups, err := s.listBackups(r.Context(), svc.ID)
+			if err != nil {
+				pageErr(w, err)
+				return
+			}
+			data["Backups"], data["CanBackup"] = backups, true
+			for _, b := range backups {
+				if b.Status == backupRunning {
+					data["Refresh"] = true
+				}
+			}
+		}
 		data["MaskedURL"] = maskPassword(svc.ConnURL, svc.Credentials["password"])
 		if e, ok := engines.Get(svc.Engine); ok {
 			data["Injects"] = sortedKeys(e.AppEnv(svc.Credentials, svc.Name, 0))
@@ -197,8 +220,16 @@ func (s *server) pageDeployment(w http.ResponseWriter, r *http.Request) {
 	if d.Container != "" && (d.Status == statusLive || inProgress(d.Status)) {
 		runtime, _ = dockerOutput(r.Context(), "logs", "--tail", "100", d.Container)
 	}
+	var others []string
+	if p, err := s.getProject(r.Context(), d.Project); err == nil {
+		for _, e := range p.Environments {
+			if e.Name != d.Environment {
+				others = append(others, e.Name)
+			}
+		}
+	}
 	render(w, deploymentPage, map[string]any{
-		"Title": d.Service + " · " + d.ID, "Refresh": inProgress(d.Status), "D": d,
+		"Title": d.Service + " · " + d.ID, "Refresh": inProgress(d.Status), "D": d, "PromoteTo": others,
 		"Log": string(log), "Runtime": runtime, "Flash": r.URL.Query().Get("flash"),
 	})
 }
@@ -356,6 +387,61 @@ func (s *server) actionRollback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/deployments/"+d.ID, http.StatusSeeOther)
 }
 
+func (s *server) actionApprove(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.approve(context.WithoutCancel(r.Context()), r.PathValue("id")); err != nil {
+		pageErr(w, err)
+		return
+	}
+	http.Redirect(w, r, "/deployments/"+r.PathValue("id"), http.StatusSeeOther)
+}
+
+func (s *server) actionReject(w http.ResponseWriter, r *http.Request) {
+	if err := s.reject(r.Context(), r.PathValue("id")); err != nil {
+		pageErr(w, err)
+		return
+	}
+	http.Redirect(w, r, "/deployments/"+r.PathValue("id"), http.StatusSeeOther)
+}
+
+func (s *server) actionPromote(w http.ResponseWriter, r *http.Request) {
+	d, err := s.promote(context.WithoutCancel(r.Context()), r.PathValue("id"), r.FormValue("environment"))
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	http.Redirect(w, r, "/deployments/"+d.ID, http.StatusSeeOther)
+}
+
+func (s *server) actionRebuild(w http.ResponseWriter, r *http.Request) {
+	ctx := context.WithoutCancel(r.Context())
+	svc, err := s.pathService(r)
+	var live Deployment
+	if err == nil {
+		live, err = s.liveDeployment(ctx, svc.ID)
+	}
+	var d *Deployment
+	if err == nil {
+		d, err = s.rebuildFrom(ctx, live, svc, "rebuild", "rebuilding the source of deployment "+live.ID+" with the current configuration")
+	}
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	http.Redirect(w, r, "/deployments/"+d.ID, http.StatusSeeOther)
+}
+
+func (s *server) actionBackup(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.pathService(r)
+	if err == nil {
+		_, err = s.startBackup(context.WithoutCancel(r.Context()), svc, "manual")
+	}
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	http.Redirect(w, r, fmt.Sprintf("/p/%s/%s/%s#backups", svc.env.project.Name, svc.env.Name, svc.Name), http.StatusSeeOther)
+}
+
 func (s *server) actionCancel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := s.cancelDeployment(r.Context(), id); err != nil {
@@ -382,6 +468,18 @@ func render(w http.ResponseWriter, t *template.Template, data map[string]any) {
 	if err := t.ExecuteTemplate(w, "layout", data); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
+}
+
+func humanBytes(n int64) string {
+	switch {
+	case n >= 1<<30:
+		return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
+	}
+	return fmt.Sprintf("%d B", n)
 }
 
 func num(v *float64) string {
@@ -417,7 +515,7 @@ func ago(t time.Time) string {
 }
 
 func page(content string) *template.Template {
-	funcs := template.FuncMap{"ago": ago, "inProgress": inProgress, "duration": duration, "num": num,
+	funcs := template.FuncMap{"ago": ago, "inProgress": inProgress, "duration": duration, "num": num, "bytes": humanBytes,
 		"utc": func(t time.Time) string { return t.UTC().Format("Jan 2 15:04 UTC") }}
 	// Separate parses, so a page's "crumbs" can replace the layout's default.
 	layout := template.Must(template.New("").Funcs(funcs).Parse(layoutHTML))
@@ -480,6 +578,7 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
   .console input { flex: 1; font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; padding: .4rem .6rem;
                    border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--fg); }
   .badge.failed { background: var(--bad-bg); color: var(--bad); }
+  .badge.awaiting_approval { background: var(--busy-bg); color: var(--busy); outline: 1px dashed var(--busy); }
   .badge.queued, .badge.building, .badge.deploying, .badge.provisioning { background: var(--busy-bg); color: var(--busy); }
   .type { font-size: .78rem; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 0 .4rem; }
   .tabs { display: flex; gap: .4rem; flex-wrap: wrap; margin: 0 0 1.2rem; }
@@ -532,8 +631,14 @@ const homeHTML = `{{define "content"}}
 const envHTML = `{{define "crumbs"}}<a href="/">projects</a> / {{.Project.Name}}{{end}}
 {{define "content"}}
 <h1>{{.Project.Name}}</h1>
-<nav class="tabs">{{range .Project.Environments}}<a href="/p/{{$.Project.Name}}/{{.Name}}" class="{{if eq .Name $.Env.Name}}on{{end}}">{{.Name}}{{if .IsDefault}} ★{{end}}</a>{{end}}</nav>
+<nav class="tabs">{{range .Project.Environments}}<a href="/p/{{$.Project.Name}}/{{.Name}}" class="{{if eq .Name $.Env.Name}}on{{end}}">{{.Name}}{{if .IsDefault}} ★{{end}}{{if .Protected}} 🔒{{end}}{{if .ExpiresAt}} ⏳{{end}}</a>{{end}}</nav>
 <p class="muted">{{if .Env.IsDefault}}Default environment: its apps get the short URLs. {{end}}Services reach each other by name on this environment's private network.</p>
+{{if .Env.Protected}}<p class="flash">🔒 Protected: deployments here wait for approval, and nothing can be deleted. <code>neo env unprotect {{.Env.Name}} -p {{.Project.Name}}</code></p>{{end}}
+{{with .Env.ExpiresAt}}<p class="flash">⏳ Preview environment: deleted with everything in it {{utc .}} (<code>neo env ttl {{$.Env.Name}} 48h</code> to extend).</p>{{end}}
+{{if .Approvals}}<h2>Awaiting approval</h2><div class="card"><table>
+<tr><th>Deployment</th><th>Environment</th><th>Service</th><th>Trigger</th><th>Requested</th></tr>
+{{range .Approvals}}<tr><td><a href="/deployments/{{.ID}}"><code>{{.ID}}</code></a></td><td>{{.Environment}}</td><td>{{.Service}}</td><td class="muted">{{.Trigger}}</td><td class="muted">{{ago .CreatedAt}}</td></tr>{{end}}
+</table></div>{{end}}
 <h2>Services</h2>
 {{if .Services}}
 <div class="card"><table>
@@ -568,6 +673,7 @@ const serviceHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{
 {{if not .Svc.Engine}}<div class="actions">
   {{if and .Svc.Live (eq .Svc.Type "cron")}}<form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/run"><button class="primary">Run now</button></form>{{end}}
   {{if .Svc.Live}}<form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/redeploy"><button{{if ne .Svc.Type "cron"}} class="primary"{{end}}>Redeploy</button></form>{{end}}
+  {{if and .Svc.Live .Svc.Live.HasSource}}<form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/rebuild"><button>Rebuild</button></form>{{end}}
 </div>{{end}}
 <div class="card"><dl>
   {{if .Svc.URL}}<dt>Public URL</dt><dd>{{if .Svc.Live}}<a href="{{.Svc.URL}}" target="_blank">{{.Svc.URL}}</a>{{else}}<span class="muted">{{.Svc.URL}} (not live)</span>{{end}}</dd>{{end}}
@@ -614,6 +720,14 @@ const serviceHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{
 {{range .Env}}<tr><td><code>{{.Key}}</code>{{if .Raw}} <span class="muted">= <code>{{.Raw}}</code></span>{{end}}</td><td class="muted wrap">{{.Source}}{{if .Problem}} <span class="err">{{.Problem}}</span>{{end}}</td></tr>{{end}}
 </table></div>
 <p class="muted">Values are hidden here. <code>neo vars</code> shows them.</p>{{end}}
+{{if .CanBackup}}<h2 id="backups">Backups</h2>
+<div class="actions"><form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/backup"><button class="primary">Back up now</button></form></div>
+<p class="muted">{{if .Svc.BackupSchedule}}Scheduled <code>{{.Svc.BackupSchedule}}</code> (UTC), keeping the newest {{.Svc.BackupRetention}}.{{else}}No schedule: <code>neo db backup-schedule {{.Svc.Name}} "0 3 * * *"</code>{{end}}</p>
+{{if .Backups}}<div class="card"><table><tr><th>Backup</th><th>Status</th><th>Trigger</th><th>Size</th><th>Started</th><th></th></tr>
+{{range .Backups}}<tr><td><code>{{.ID}}</code></td><td><span class="badge {{if eq .Status "completed"}}live{{else if eq .Status "running"}}building{{else}}failed{{end}}">{{.Status}}</span></td>
+<td class="muted">{{.Trigger}}</td><td class="muted">{{bytes .SizeBytes}}</td><td class="muted">{{ago .StartedAt}}</td><td class="wrap err">{{.Error}}</td></tr>{{end}}
+</table></div>
+<p class="muted">Restore with <code>neo db restore &lt;backup&gt;</code>; add <code>-e &lt;env&gt; --into &lt;database&gt;</code> to restore into another database.</p>{{end}}{{end}}
 {{if .Injects}}<h2>Variables linked services get</h2>
 <div class="card"><dl><dt>Injects</dt><dd>{{range .Injects}}<code>{{.}}</code> {{end}}</dd></dl></div>
 <pre>neo db link {{.Svc.Name}} --to my-app -p {{.Svc.Project}} -e {{.Svc.Environment}}</pre>{{end}}
@@ -662,7 +776,12 @@ const deploymentHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/
 {{if .Flash}}<div class="flash">{{.Flash}}</div>{{end}}
 <h1>Deployment <code>{{.D.ID}}</code> <span class="badge {{.D.Status}}">{{.D.Status}}</span></h1>
 <div class="actions">
+  {{if eq .D.Status "awaiting_approval"}}<form method="post" action="/deployments/{{.D.ID}}/approve"><button class="primary">Approve and deploy</button></form>
+  <form method="post" action="/deployments/{{.D.ID}}/reject"><button>Reject</button></form>{{end}}
   {{if inProgress .D.Status}}<form method="post" action="/deployments/{{.D.ID}}/cancel"><button>Cancel</button></form>{{end}}
+  {{if and .D.HasSource .PromoteTo (eq .D.Status "live")}}<form method="post" action="/deployments/{{.D.ID}}/promote">
+    <select name="environment" style="font:inherit;padding:.3rem;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg)">{{range .PromoteTo}}<option>{{.}}</option>{{end}}</select>
+    <button>Promote</button></form>{{end}}
   {{if eq .D.Status "live"}}<form method="post" action="/p/{{.D.Project}}/{{.D.Environment}}/{{.D.Service}}/redeploy"><button>Redeploy</button></form>{{end}}
   {{if and .D.Image .D.ConfigVars (ne .D.Status "live") (not (inProgress .D.Status))}}<form method="post" action="/deployments/{{.D.ID}}/rollback"><button class="primary">Roll back to this</button></form>{{end}}
 </div>
@@ -670,7 +789,7 @@ const deploymentHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/
 <div class="card"><dl>
   <dt>Service</dt><dd>{{.D.Service}} <span class="type">{{.D.ServiceType}}</span></dd>
   {{if and .D.URL (eq .D.Status "live")}}<dt>URL</dt><dd><a href="{{.D.URL}}" target="_blank">{{.D.URL}}</a></dd>{{end}}
-  <dt>Trigger</dt><dd>{{.D.Trigger}}{{if .D.RollbackOf}} of <a href="/deployments/{{.D.RollbackOf}}">{{.D.RollbackOf}}</a>{{end}}{{if .D.Reason}} <span class="muted">· {{.D.Reason}}</span>{{end}}</dd>
+  <dt>Trigger</dt><dd>{{.D.Trigger}}{{if .D.RollbackOf}} of <a href="/deployments/{{.D.RollbackOf}}">{{.D.RollbackOf}}</a>{{end}}{{if .D.PromotedFrom}} from <a href="/deployments/{{.D.PromotedFrom}}">{{.D.PromotedFrom}}</a>{{end}}{{with .D.ApprovedAt}} · approved {{ago .}}{{end}}{{if .D.Reason}} <span class="muted">· {{.D.Reason}}</span>{{end}}</dd>
   <dt>Started</dt><dd>{{ago .D.CreatedAt}}</dd>
   {{if .D.Image}}<dt>Image</dt><dd><code>{{.D.Image}}</code></dd>{{end}}
 </dl></div>

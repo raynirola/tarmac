@@ -32,11 +32,14 @@ const (
 )
 
 // deployPlan says what a deployment runs.
+// It's saved with deployments that wait for approval, so they survive API restarts.
 type deployPlan struct {
-	src    string        // uploaded source to build; empty reuses an image
-	image  string        // image to reuse; empty means the live one
-	config *DeployConfig // exact config to run (rollback); nil resolves the current one
-	reason string        // shown at the top of the log
+	Src          string        `json:"src,omitempty"`        // uploaded source to build; empty reuses an image
+	SourceKey    string        `json:"source_key,omitempty"` // that source's archive in object storage
+	Image        string        `json:"image,omitempty"`      // image to reuse; empty means the live one
+	Config       *DeployConfig `json:"config,omitempty"`     // exact config to run (rollback); nil resolves the current one
+	Reason       string        `json:"reason,omitempty"`     // shown at the top of the log
+	PromotedFrom string        `json:"promoted_from,omitempty"`
 }
 
 type inFlightDeploy struct {
@@ -68,19 +71,38 @@ func (s *server) lockService(ctx context.Context, serviceID string) (unlock func
 }
 
 // startDeployment records a deployment and runs it in the background.
+// In a protected environment it waits for approval instead (see approvals.go).
 func (s *server) startDeployment(ctx context.Context, svc Service, trigger, rollbackOf string, plan deployPlan) (*Deployment, error) {
-	d, err := s.createDeployment(ctx, svc, trigger, plan.reason, rollbackOf)
+	d, err := s.createDeployment(ctx, svc, trigger, plan.Reason, rollbackOf)
 	if err != nil {
 		return nil, err
 	}
+	if plan.SourceKey != "" || plan.PromotedFrom != "" {
+		if _, err := s.db.Exec(ctx, `UPDATE deployments SET source_key = $2, promoted_from = $3 WHERE id = $1`,
+			d.ID, plan.SourceKey, plan.PromotedFrom); err != nil {
+			return nil, err
+		}
+	}
+	if svc.env.Protected {
+		if err := s.awaitApproval(ctx, d, svc, plan); err != nil {
+			return nil, err
+		}
+		d, err = s.getDeployment(ctx, d.ID)
+		return &d, err
+	}
+	s.launch(d, svc.ID, plan)
+	return &d, nil
+}
+
+// launch runs a deployment in the background.
+func (s *server) launch(d Deployment, serviceID string, plan deployPlan) {
 	runCtx, cancel := context.WithCancel(context.Background())
-	s.inFlight.Store(d.ID, inFlightDeploy{svc.ID, cancel})
+	s.inFlight.Store(d.ID, inFlightDeploy{serviceID, cancel})
 	go func() {
 		defer s.inFlight.Delete(d.ID)
 		defer cancel()
-		s.runDeployment(runCtx, d, svc.ID, plan)
+		s.runDeployment(runCtx, d, serviceID, plan)
 	}()
-	return &d, nil
 }
 
 // release redeploys a service's live image with its current config, e.g. after a
@@ -91,7 +113,7 @@ func (s *server) release(ctx context.Context, svc Service, reason string) (*Depl
 	} else if err != nil {
 		return nil, err
 	}
-	return s.startDeployment(ctx, svc, "config", "", deployPlan{reason: reason})
+	return s.startDeployment(ctx, svc, "config", "", deployPlan{Reason: reason})
 }
 
 func (s *server) cancelServiceDeploys(serviceID string) {
@@ -105,8 +127,8 @@ func (s *server) cancelServiceDeploys(serviceID string) {
 
 func (s *server) runDeployment(ctx context.Context, d Deployment, serviceID string, plan deployPlan) {
 	bg := context.WithoutCancel(ctx)
-	if plan.src != "" {
-		defer os.RemoveAll(plan.src)
+	if plan.Src != "" {
+		defer os.RemoveAll(plan.Src)
 	}
 	f, err := os.OpenFile(s.logPath(d.ID), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -115,8 +137,8 @@ func (s *server) runDeployment(ctx context.Context, d Deployment, serviceID stri
 	}
 	defer f.Close()
 	log := deployLog{f}
-	if plan.reason != "" {
-		log.step("%s", plan.reason)
+	if plan.Reason != "" {
+		log.step("%s", plan.Reason)
 	}
 
 	unlock, err := s.lockService(ctx, serviceID)
@@ -144,7 +166,7 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 		return err
 	}
 
-	cfg := plan.config
+	cfg := plan.Config
 	if cfg == nil {
 		cfg, err = s.currentConfig(ctx, svc)
 		if err != nil {
@@ -155,9 +177,9 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 		return err
 	}
 
-	image := plan.image
+	image := plan.Image
 	switch {
-	case plan.src != "":
+	case plan.Src != "":
 		if err := s.setStatus(ctx, d.ID, statusBuilding, ""); err != nil {
 			return err
 		}
@@ -166,7 +188,7 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 		if err != nil {
 			return err
 		}
-		if err := s.build(ctx, image, plan.src, buildEnv, log); err != nil {
+		if err := s.build(ctx, image, plan.Src, buildEnv, log); err != nil {
 			return fmt.Errorf("build: %w", err)
 		}
 	case image == "":
@@ -217,7 +239,7 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 
 	// A scheduled job's deployment is just its image and config; runs start from it.
 	if svc.Type == typeCron {
-		if err := s.promote(context.WithoutCancel(ctx), d.ID, previous.ID); err != nil {
+		if err := s.makeLive(context.WithoutCancel(ctx), d.ID, previous.ID); err != nil {
 			return err
 		}
 		log.step("scheduled job ready: %q (UTC), next run %s", svc.Schedule, nextRun(svc.Schedule, time.Now().UTC()).Format(time.RFC3339))
@@ -296,7 +318,7 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 			return err
 		}
 	}
-	if err := s.promote(bg, d.ID, previous.ID); err != nil {
+	if err := s.makeLive(bg, d.ID, previous.ID); err != nil {
 		return err
 	}
 	if previous.ID != "" {

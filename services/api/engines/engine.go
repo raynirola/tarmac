@@ -82,6 +82,15 @@ func MergeBuildHints(all ...map[string]string) map[string]string {
 	return merged
 }
 
+// Backuper is optionally implemented by engines whose data can be backed up. Both
+// commands run inside the container: one writes a backup to stdout, the other reads one
+// from stdin and replaces the data with it.
+type Backuper interface {
+	BackupCommand(c Credentials) []string
+	RestoreCommand(c Credentials) []string
+	BackupExtension() string // file extension for the backup format, e.g. "pgdump"
+}
+
 var registry = map[string]Engine{}
 
 // Register makes an engine available. Call it from an init func.

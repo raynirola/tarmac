@@ -25,6 +25,8 @@ const (
 	statusFailed     = "failed"
 	statusCancelled  = "cancelled"
 	statusSuperseded = "superseded"
+	statusAwaiting   = "awaiting_approval" // protected environments: waits for neo approve
+	statusRejected   = "rejected"
 )
 
 func inProgress(status string) bool {
@@ -52,11 +54,13 @@ type Project struct {
 // Environment is a user-named copy of a project's services (production, qa, alice-dev...).
 // The project's default environment gets the short app domains.
 type Environment struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	IsDefault bool      `json:"default"`
-	CreatedAt time.Time `json:"created_at"`
-	Services  []Service `json:"services,omitempty"`
+	ID        string     `json:"id"`
+	Name      string     `json:"name"`
+	IsDefault bool       `json:"default"`
+	Protected bool       `json:"protected"`            // deployments wait for approval; deletes are refused
+	ExpiresAt *time.Time `json:"expires_at,omitempty"` // preview environments are deleted after this
+	CreatedAt time.Time  `json:"created_at"`
+	Services  []Service  `json:"services,omitempty"`
 	project   Project
 }
 
@@ -70,6 +74,8 @@ type Service struct {
 	PreDeploy       string              `json:"pre_deploy,omitempty"`
 	Schedule        string              `json:"schedule,omitempty"`
 	Replicas        int                 `json:"replicas,omitempty"`
+	BackupSchedule  string              `json:"backup_schedule,omitempty"`
+	BackupRetention int                 `json:"backup_retention,omitempty"`
 	HealthcheckPath string              `json:"healthcheck_path,omitempty"`
 	Status          string              `json:"status"`
 	Error           string              `json:"error,omitempty"`
@@ -114,28 +120,32 @@ type DeployConfig struct {
 }
 
 type Deployment struct {
-	ID          string       `json:"id"`
-	ServiceID   string       `json:"service_id"`
-	Status      string       `json:"status"`
-	Trigger     string       `json:"trigger"` // upload, redeploy, rollback, config
-	Reason      string       `json:"reason,omitempty"`
-	RollbackOf  string       `json:"rollback_of,omitempty"`
-	Image       string       `json:"image,omitempty"`
-	Config      DeployConfig `json:"-"`
-	ConfigVars  []string     `json:"config_variables"` // names only; values stay server-side
-	StartCmd    string       `json:"start_command,omitempty"`
-	PreDeploy   string       `json:"pre_deploy,omitempty"`
-	Container   string       `json:"-"` // first replica's
-	HostPort    int          `json:"-"`
-	Instances   []Instance   `json:"-"`
-	Error       string       `json:"error,omitempty"`
-	CreatedAt   time.Time    `json:"created_at"`
-	UpdatedAt   time.Time    `json:"updated_at"`
-	Project     string       `json:"project"`
-	Environment string       `json:"environment"`
-	Service     string       `json:"service"`
-	ServiceType string       `json:"service_type"`
-	URL         string       `json:"url,omitempty"`
+	ID           string       `json:"id"`
+	ServiceID    string       `json:"service_id"`
+	Status       string       `json:"status"`
+	Trigger      string       `json:"trigger"` // upload, redeploy, rollback, config
+	Reason       string       `json:"reason,omitempty"`
+	RollbackOf   string       `json:"rollback_of,omitempty"`
+	Image        string       `json:"image,omitempty"`
+	Config       DeployConfig `json:"-"`
+	ConfigVars   []string     `json:"config_variables"` // names only; values stay server-side
+	StartCmd     string       `json:"start_command,omitempty"`
+	PreDeploy    string       `json:"pre_deploy,omitempty"`
+	Container    string       `json:"-"` // first replica's
+	HostPort     int          `json:"-"`
+	Instances    []Instance   `json:"-"`
+	SourceKey    string       `json:"-"`
+	HasSource    bool         `json:"has_source"` // can be rebuilt or promoted
+	PromotedFrom string       `json:"promoted_from,omitempty"`
+	ApprovedAt   *time.Time   `json:"approved_at,omitempty"`
+	Error        string       `json:"error,omitempty"`
+	CreatedAt    time.Time    `json:"created_at"`
+	UpdatedAt    time.Time    `json:"updated_at"`
+	Project      string       `json:"project"`
+	Environment  string       `json:"environment"`
+	Service      string       `json:"service"`
+	ServiceType  string       `json:"service_type"`
+	URL          string       `json:"url,omitempty"`
 }
 
 // Instance is one replica of a deployment.

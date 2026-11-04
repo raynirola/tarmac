@@ -109,6 +109,11 @@ func follow(d deployment) error {
 			return fmt.Errorf("deployment failed; full log at %s/deployments/%s", apiURL, d.ID)
 		case "cancelled":
 			return fmt.Errorf("deployment %s was cancelled", d.ID)
+		case "rejected":
+			return fmt.Errorf("deployment %s was rejected", d.ID)
+		case "awaiting_approval":
+			fmt.Printf("\n⏸ %s/%s is protected; %s waits for approval: neo approve %s (or the dashboard)\n", d.Project, d.Environment, d.ID, d.ID)
+			return nil
 		}
 		time.Sleep(700 * time.Millisecond)
 	}

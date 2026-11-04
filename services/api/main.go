@@ -37,6 +37,7 @@ type server struct {
 	deployLocks  sync.Map // service ID → chan struct{}: one deploy per service at a time
 	inFlight     sync.Map // deployment ID → inFlightDeploy
 	consoleOut   sync.Map // token → consoleResult, shown once on the dashboard
+	store        objectStore
 }
 
 func main() {
@@ -74,6 +75,7 @@ func main() {
 		appsDomain:   env("APPS_DOMAIN", "localhost"),
 		chURL:        env("CLICKHOUSE_URL", "http://neo:neo@localhost:8123/?database=neo"),
 		caFile:       filepath.Join(env("EDGE_CA_DIR", "var/edge-ca"), "ca.crt"),
+		store:        objectStore{endpoint: env("S3_ENDPOINT", "http://localhost:8333")},
 		temporalAddr: env("TEMPORAL_ADDRESS", "localhost:7233"),
 		railpack:     env("RAILPACK_BIN", ".tools/bin/railpack"),
 	}
@@ -81,6 +83,9 @@ func main() {
 		if err := os.MkdirAll(filepath.Join(s.dataDir, dir), 0o755); err != nil {
 			fatal("data dir", err)
 		}
+	}
+	if err := s.store.ensureBuckets(ctx); err != nil {
+		slog.Warn("object storage unavailable; source archives and backups are off", "err", err)
 	}
 	if err := s.recoverInterrupted(ctx); err != nil {
 		fatal("recover interrupted work", err)
@@ -91,6 +96,7 @@ func main() {
 	go s.runScheduler()
 	s.startTelemetry(ctx)
 	go s.runAlerts()
+	go s.runReaper()
 
 	mux := http.NewServeMux()
 	const (
@@ -127,6 +133,11 @@ func main() {
 	mux.HandleFunc("POST "+svcPath+"/deployments", s.handleUpload)
 	mux.HandleFunc("GET "+svcPath+"/deployments", s.handleListDeployments)
 	mux.HandleFunc("POST "+svcPath+"/redeploy", s.handleRedeploy)
+	mux.HandleFunc("POST "+svcPath+"/rebuild", s.handleRebuild)
+	mux.HandleFunc("GET "+svcPath+"/backups", s.handleListBackups)
+	mux.HandleFunc("POST "+svcPath+"/backups", s.handleStartBackup)
+	mux.HandleFunc("GET /v1/backups/{id}", s.handleGetBackup)
+	mux.HandleFunc("POST /v1/backups/{id}/restore", s.handleRestore)
 	mux.HandleFunc("GET "+svcPath+"/logs", s.handleServiceLogs)
 	mux.HandleFunc("POST "+svcPath+"/runs", s.handleStartRun)
 	mux.HandleFunc("GET "+svcPath+"/runs", s.handleListRuns)
@@ -147,6 +158,10 @@ func main() {
 	mux.HandleFunc("GET /v1/deployments/{id}/runtime-logs", s.handleRuntimeLogs)
 	mux.HandleFunc("POST /v1/deployments/{id}/cancel", s.handleCancel)
 	mux.HandleFunc("POST /v1/deployments/{id}/rollback", s.handleRollback)
+	mux.HandleFunc("POST /v1/deployments/{id}/approve", s.handleApprove)
+	mux.HandleFunc("POST /v1/deployments/{id}/reject", s.handleReject)
+	mux.HandleFunc("POST /v1/deployments/{id}/promote", s.handlePromote)
+	mux.HandleFunc("GET "+project+"/approvals", s.handleListApprovals)
 	mux.HandleFunc("GET /v1/runs/{id}", s.handleGetRun)
 	mux.HandleFunc("GET /v1/runs/{id}/logs", s.handleRunLogs)
 
@@ -208,6 +223,9 @@ func (s *server) recoverInterrupted(ctx context.Context) error {
 	}
 	var containers []string
 	if err := s.failInterruptedRuns(ctx); err != nil {
+		return err
+	}
+	if err := s.failInterruptedBackups(ctx); err != nil {
 		return err
 	}
 	if out, err := dockerOutput(ctx, "ps", "-aq", "--filter", "label=neo.run"); err == nil && out != "" {

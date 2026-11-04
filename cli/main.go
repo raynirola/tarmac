@@ -36,6 +36,9 @@ projects and environments (name environments whatever you like)
   neo env rename <name> <new-name>        its apps' URLs follow
   neo env default <name>                  short URLs, and used when -e is omitted
   neo env delete <name> [--yes]
+  neo env protect|unprotect <name>        protected: deployments wait for approval, deletes refused
+  neo env ttl <name> <48h|7d|"">          a preview environment, deleted later ("" = permanent)
+  neo preview <name> [--from env] [--ttl 48h]   clone an environment as a self-deleting preview
 
 services
   neo services                            list services in the environment
@@ -62,6 +65,10 @@ databases, caches, queues and storage
   neo db info <name>                      connection details
   neo db link <name> [--to service] [--prefix P]   give a service its variables, and redeploy
   neo db unlink <name> [--from service]
+  neo db backup <name>                    back up now (Postgres, MySQL)
+  neo db backups <name>                   list backups
+  neo db restore <backup> [-e env --into database] [--yes]   replace a database's data
+  neo db backup-schedule <name> "0 3 * * *" [--keep 7]       scheduled backups (UTC)
 
 operations
   neo shell [--replica n] [-- command]    a shell (or one command) inside the service
@@ -79,6 +86,9 @@ deployments
   neo redeploy                            run the live image again with the current config
   neo rollback <deployment>               restore an earlier image and its exact config
   neo cancel <deployment>
+  neo rebuild                             build the live deployment's source again
+  neo promote <deployment> --to <env>     rebuild its source in another environment
+  neo approvals / neo approve <deployment> / neo reject <deployment>
 
   neo health                              platform health
 `
@@ -104,6 +114,8 @@ func main() {
 		"runs": runs, "run": runNow,
 		"shell": shell, "domain": domainCmd, "domains": domainCmd, "scale": scale,
 		"requests": requests, "metrics": metrics, "alert": alertCmd, "alerts": alertCmd, "ca": caCmd,
+		"approve": approve, "reject": reject, "approvals": approvals, "promote": promoteCmd, "rebuild": rebuild,
+		"preview":     preview,
 		"deployments": deployments, "logs": logs, "redeploy": redeploy, "rollback": rollback, "cancel": cancelCmd,
 		"health": health,
 	}

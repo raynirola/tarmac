@@ -42,6 +42,17 @@ func (mysql) BuildHints() map[string]string {
 	return map[string]string{"RAILPACK_PHP_EXTENSIONS": "pdo_mysql,mysqli"}
 }
 
+// The root password comes from the container's environment, so it isn't in the command line.
+func (mysql) BackupCommand(c Credentials) []string {
+	return []string{"sh", "-c", `exec mysqldump --single-transaction --routines --triggers -u root -p"$MYSQL_ROOT_PASSWORD" ` + c["database"]}
+}
+
+func (mysql) RestoreCommand(c Credentials) []string {
+	return []string{"sh", "-c", `exec mysql -u root -p"$MYSQL_ROOT_PASSWORD" ` + c["database"]}
+}
+
+func (mysql) BackupExtension() string { return "sql" }
+
 func (mysql) ReadyCheck(c Credentials) []string {
 	// Over TCP: the image's temporary init server runs with networking off.
 	return []string{"mysqladmin", "ping", "-h", "127.0.0.1", "-u", c["user"], "-p" + c["password"], "--silent"}

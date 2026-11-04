@@ -1,0 +1,328 @@
+package main
+
+// Database backups. Engines that implement engines.Backuper can be backed up on demand
+// or on a schedule (UTC cron), to the neo-backups bucket in the platform's object
+// storage, and restored into the same database or another of the same engine, e.g. a
+// production backup into a preview environment. Scheduled backups beyond the service's
+// retention are deleted, oldest first.
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"neocloud/api/engines"
+)
+
+const (
+	backupRunning   = "running"
+	backupCompleted = "completed"
+	backupFailed    = "failed"
+	restoreTimeout  = 15 * time.Minute
+)
+
+type Backup struct {
+	ID         string     `json:"id"`
+	ServiceID  string     `json:"service_id"`
+	Trigger    string     `json:"trigger"`
+	Status     string     `json:"status"`
+	ObjectKey  string     `json:"-"`
+	SizeBytes  int64      `json:"size_bytes"`
+	Error      string     `json:"error,omitempty"`
+	StartedAt  time.Time  `json:"started_at"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+}
+
+const backupCols = `id, service_id, trigger, status, object_key, size_bytes, error, started_at, finished_at`
+
+func scanBackup(row pgx.Row) (Backup, error) {
+	var b Backup
+	err := row.Scan(&b.ID, &b.ServiceID, &b.Trigger, &b.Status, &b.ObjectKey, &b.SizeBytes, &b.Error, &b.StartedAt, &b.FinishedAt)
+	return b, notFound(err)
+}
+
+func (s *server) getBackup(ctx context.Context, id string) (Backup, error) {
+	return scanBackup(s.db.QueryRow(ctx, `SELECT `+backupCols+` FROM backups WHERE id = $1`, id))
+}
+
+func (s *server) listBackups(ctx context.Context, serviceID string) ([]Backup, error) {
+	rows, err := s.db.Query(ctx, `SELECT `+backupCols+` FROM backups WHERE service_id = $1 ORDER BY started_at DESC LIMIT 50`, serviceID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Backup, error) { return scanBackup(row) })
+}
+
+func backuper(svc Service) (engines.Backuper, error) {
+	e, ok := engines.Get(svc.Engine)
+	if !ok {
+		return nil, badRequestf("%s is a %s; only databases have backups", svc.Name, svc.Type)
+	}
+	b, ok := e.(engines.Backuper)
+	if !ok {
+		return nil, badRequestf("%s (%s) doesn't support backups yet", svc.Name, svc.Engine)
+	}
+	return b, nil
+}
+
+// checkBackupSettings validates the settings an engine-backed service accepts: its backups.
+func checkBackupSettings(svc Service, set serviceSettings) error {
+	if set.StartCommand != nil || set.PreDeploy != nil || set.Schedule != nil || set.HealthcheckPath != nil || set.Replicas != nil {
+		return badRequestf("%s is a %s; only its backup settings can change", svc.Name, svc.Type)
+	}
+	if _, err := backuper(svc); err != nil {
+		return err
+	}
+	if set.BackupSchedule != nil && *set.BackupSchedule != "" {
+		if err := checkSchedule(*set.BackupSchedule); err != nil {
+			return err
+		}
+	}
+	if n := set.BackupRetention; n != nil && (*n < 1 || *n > 100) {
+		return badRequestf("backup retention: 1 to 100 scheduled backups")
+	}
+	return nil
+}
+
+// startBackup backs a database up in the background. Backups of one database don't overlap.
+func (s *server) startBackup(ctx context.Context, svc Service, trigger string) (Backup, error) {
+	if _, err := backuper(svc); err != nil {
+		return Backup{}, err
+	}
+	if svc.Status != svcReady {
+		return Backup{}, conflictf("%s is %s", svc.Name, svc.Status)
+	}
+	id := "bak_" + newID()
+	tag, err := s.db.Exec(ctx,
+		`INSERT INTO backups (id, service_id, trigger, status) SELECT $1, $2, $3, 'running'
+		 WHERE NOT EXISTS (SELECT 1 FROM backups WHERE service_id = $2 AND status = 'running')`, id, svc.ID, trigger)
+	if err == nil && tag.RowsAffected() == 0 {
+		err = conflictf("a backup of %s is already running", svc.Name)
+	}
+	if err != nil {
+		return Backup{}, err
+	}
+	go s.runBackup(id, svc)
+	return s.getBackup(ctx, id)
+}
+
+func (s *server) runBackup(id string, svc Service) {
+	ctx, cancel := context.WithTimeout(context.Background(), restoreTimeout)
+	defer cancel()
+	b, _ := backuper(svc)
+	key := fmt.Sprintf("%s/%s.%s", svc.ID, id, b.BackupExtension())
+	size, err := s.dumpTo(ctx, svc, b, key)
+	status, msg := backupCompleted, ""
+	if err != nil {
+		status, msg, key = backupFailed, err.Error(), ""
+		slog.Warn("backup failed", "service", svc.Name, "err", err)
+	}
+	if _, err := s.db.Exec(context.Background(),
+		`UPDATE backups SET status = $2, error = $3, object_key = $4, size_bytes = $5, finished_at = now() WHERE id = $1`,
+		id, status, msg, key, size); err != nil {
+		slog.Error("recording backup", "backup", id, "err", err)
+	}
+	if status == backupCompleted {
+		s.pruneBackups(context.Background(), svc)
+	}
+}
+
+// dumpTo runs the engine's backup command and uploads its output.
+func (s *server) dumpTo(ctx context.Context, svc Service, b engines.Backuper, key string) (int64, error) {
+	f, err := os.CreateTemp(filepath.Join(s.dataDir, "builds"), "backup-*")
+	if err != nil {
+		return 0, err
+	}
+	defer os.Remove(f.Name())
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, "docker", append([]string{"exec", svc.Container}, b.BackupCommand(svc.Credentials)...)...)
+	cmd.Stdout, cmd.Stderr = f, &stderr
+	err = cmd.Run()
+	if err := errors.Join(err, f.Close()); err != nil {
+		return 0, fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return s.store.putFile(ctx, backupsBucket, key, f.Name())
+}
+
+// restoreBackup replaces target's data with backup b. It's synchronous.
+func (s *server) restoreBackup(ctx context.Context, b Backup, target Service) error {
+	src, err := s.serviceByID(ctx, b.ServiceID)
+	if err != nil {
+		return err
+	}
+	switch {
+	case b.Status != backupCompleted:
+		return conflictf("backup %s is %s", b.ID, b.Status)
+	case target.Engine != src.Engine:
+		return badRequestf("%s is %s and the backup is %s; restore into a database of the same engine", target.Name, target.Engine, src.Engine)
+	case target.Status != svcReady:
+		return conflictf("%s is %s", target.Name, target.Status)
+	}
+	if err := refuseIfProtected(target.env, "restore over its data"); err != nil {
+		return err
+	}
+	eng, _ := backuper(target)
+	ctx, cancel := context.WithTimeout(ctx, restoreTimeout)
+	defer cancel()
+	rc, err := s.store.get(ctx, backupsBucket, b.ObjectKey)
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	var out bytes.Buffer
+	cmd := exec.CommandContext(ctx, "docker", append([]string{"exec", "-i", target.Container}, eng.RestoreCommand(target.Credentials)...)...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = rc, io.Discard, &out
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("restoring: %w: %s", err, strings.TrimSpace(out.String()))
+	}
+	slog.Info("restored backup", "backup", b.ID, "into", target.ID)
+	return nil
+}
+
+// pruneBackups keeps the newest BackupRetention scheduled backups. Manual ones stay.
+func (s *server) pruneBackups(ctx context.Context, svc Service) {
+	rows, err := s.db.Query(ctx,
+		`SELECT id, object_key FROM backups WHERE service_id = $1 AND trigger = 'schedule' AND status = 'completed'
+		 ORDER BY started_at DESC OFFSET $2`, svc.ID, max(svc.BackupRetention, 1))
+	if err != nil {
+		return
+	}
+	var id, key string
+	pgx.ForEachRow(rows, []any{&id, &key}, func() error {
+		if err := s.store.delete(ctx, backupsBucket, key); err == nil {
+			s.db.Exec(ctx, `DELETE FROM backups WHERE id = $1`, id)
+		}
+		return nil
+	})
+}
+
+// deleteServiceBackups removes a database's backup files when the database goes.
+func (s *server) deleteServiceBackups(ctx context.Context, svc Service) {
+	backups, _ := s.listBackups(ctx, svc.ID)
+	for _, b := range backups {
+		if b.ObjectKey != "" {
+			s.store.delete(ctx, backupsBucket, b.ObjectKey)
+		}
+	}
+}
+
+// startDueBackups starts the scheduled backups due at minute `at`.
+func (s *server) startDueBackups(ctx context.Context, at time.Time) {
+	rows, err := s.db.Query(ctx, `SELECT id FROM services WHERE backup_schedule <> '' AND status = 'ready'`)
+	if err != nil {
+		slog.Error("listing scheduled backups", "err", err)
+		return
+	}
+	ids, _ := pgx.CollectRows(rows, pgx.RowTo[string])
+	for _, id := range ids {
+		svc, err := s.serviceByID(ctx, id)
+		if err != nil {
+			continue
+		}
+		if next := nextRun(svc.BackupSchedule, at.Add(-time.Second)); next != nil && next.Equal(at) {
+			if _, err := s.startBackup(ctx, svc, "schedule"); err != nil {
+				slog.Warn("skipping scheduled backup", "service", svc.Name, "err", err)
+			}
+		}
+	}
+}
+
+func (s *server) failInterruptedBackups(ctx context.Context) error {
+	_, err := s.db.Exec(ctx, `UPDATE backups SET status = 'failed', error = 'interrupted: the API restarted mid-backup', finished_at = now()
+		WHERE status = 'running'`)
+	return err
+}
+
+// --- handlers
+
+func (s *server) handleListBackups(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.pathService(r)
+	var bs []Backup
+	if err == nil {
+		bs, err = s.listBackups(r.Context(), svc.ID)
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, bs)
+}
+
+func (s *server) handleStartBackup(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.pathService(r)
+	var b Backup
+	if err == nil {
+		b, err = s.startBackup(context.WithoutCancel(r.Context()), svc, "manual")
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, b)
+}
+
+func (s *server) handleGetBackup(w http.ResponseWriter, r *http.Request) {
+	b, err := s.getBackup(r.Context(), r.PathValue("id"))
+	if errors.Is(err, errNotFound) {
+		err = notFoundf("no backup %s", r.PathValue("id"))
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, b)
+}
+
+// handleRestore restores a backup into {"environment"?, "service"?} of the same project,
+// by default the database it came from.
+func (s *server) handleRestore(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Environment, Service string }
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	ctx := context.WithoutCancel(r.Context())
+	b, err := s.getBackup(ctx, r.PathValue("id"))
+	if errors.Is(err, errNotFound) {
+		err = notFoundf("no backup %s", r.PathValue("id"))
+	}
+	var target Service
+	if err == nil {
+		target, err = s.serviceByID(ctx, b.ServiceID)
+	}
+	if err == nil && (req.Environment != "" || req.Service != "") {
+		env, name := target.env, target.Name
+		if req.Environment != "" {
+			if env, err = s.getEnvironment(ctx, target.env.project, req.Environment); errors.Is(err, errNotFound) {
+				err = notFoundf("%s has no environment named %s", target.env.project.Name, req.Environment)
+			}
+		}
+		if req.Service != "" {
+			name = req.Service
+		}
+		if err == nil {
+			if target, err = s.getService(ctx, env, name); errors.Is(err, errNotFound) {
+				err = notFoundf("%s has no service named %s", env.Name, name)
+			}
+		}
+	}
+	if err == nil {
+		err = s.restoreBackup(ctx, b, target)
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"restored": b.ID, "into": target.env.Name + "/" + target.Name})
+}

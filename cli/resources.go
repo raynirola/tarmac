@@ -35,16 +35,20 @@ type service struct {
 	Links  []struct {
 		Target, Engine, Prefix string
 	} `json:"links"`
-	LinkedBy []string `json:"linked_by"`
-	Domains  []string `json:"domains"`
-	Replicas int      `json:"replicas"`
-	ConnURL  string   `json:"connection_url"`
+	LinkedBy        []string `json:"linked_by"`
+	Domains         []string `json:"domains"`
+	Replicas        int      `json:"replicas"`
+	BackupSchedule  string   `json:"backup_schedule"`
+	BackupRetention int      `json:"backup_retention"`
+	ConnURL         string   `json:"connection_url"`
 }
 
 type environment struct {
-	Name     string    `json:"name"`
-	Default  bool      `json:"default"`
-	Services []service `json:"services"`
+	Name      string    `json:"name"`
+	Default   bool      `json:"default"`
+	Protected bool      `json:"protected"`
+	ExpiresAt string    `json:"expires_at"`
+	Services  []service `json:"services"`
 }
 
 type project struct {
@@ -164,13 +168,16 @@ const envUsage = `usage:
   neo env clone <from> <name> [--default]  copy services, variables and links; fresh databases
   neo env rename <name> <new-name>         its apps' URLs follow
   neo env default <name>                   make it the default (short URLs, used when -e is omitted)
-  neo env delete <name> [--yes]`
+  neo env delete <name> [--yes]
+  neo env protect|unprotect <name>         protected: deployments wait for approval, deletes refused
+  neo env ttl <name> <48h|7d|"">           make it a preview that's deleted later ("" = permanent)`
 
 func envCmd(args []string) error {
 	flags := flag.NewFlagSet("env", flag.ExitOnError)
 	tf := addTargetFlags(flags)
 	from := flags.String("from", "", "environment to clone services, variables and links from")
 	makeDefault := flags.Bool("default", false, "make the new environment the project's default")
+	ttl := flags.String("ttl", "", "make it a preview environment, deleted after this long (e.g. 48h, 7d)")
 	yes := flags.Bool("yes", false, "don't ask for confirmation")
 	pos := parseFlags(flags, args)
 	t := tf.resolve(".")
@@ -187,13 +194,16 @@ func envCmd(args []string) error {
 			return err
 		}
 		tw := table()
-		fmt.Fprintln(tw, "ENVIRONMENT\tDEFAULT\tSERVICES")
+		fmt.Fprintln(tw, "ENVIRONMENT\tDEFAULT\tPROTECTED\tEXPIRES\tSERVICES")
 		for _, e := range p.Environments {
-			def := ""
+			def, prot := "", ""
 			if e.Default {
 				def = "★"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%d\n", e.Name, def, len(e.Services))
+			if e.Protected {
+				prot = "🔒"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\n", e.Name, def, prot, orDash(e.ExpiresAt), len(e.Services))
 		}
 		return tw.Flush()
 
@@ -204,12 +214,15 @@ func envCmd(args []string) error {
 		}
 		var e environment
 		if err := sendJSON(http.MethodPost, t.projectPath()+"/environments",
-			map[string]any{"name": name, "from": src, "default": *makeDefault}, &e); err != nil {
+			map[string]any{"name": name, "from": src, "default": *makeDefault, "ttl": *ttl}, &e); err != nil {
 			return err
 		}
 		note := ""
 		if e.Default {
 			note = " (now the default)"
+		}
+		if e.ExpiresAt != "" {
+			note += " (a preview: deleted " + e.ExpiresAt + ")"
 		}
 		fmt.Printf("Created environment %s in %s%s.\n", e.Name, t.Project, note)
 		if src != "" {
@@ -235,6 +248,29 @@ func envCmd(args []string) error {
 			return err
 		}
 		fmt.Printf("Renamed %s/%s to %s; its apps' URLs moved with it.\n", t.Project, old, name)
+		return nil
+
+	case (verb == "protect" || verb == "unprotect") && len(pos) == 2:
+		if err := sendJSON(http.MethodPatch, envPath(pos[1]), map[string]bool{"protected": verb == "protect"}, nil); err != nil {
+			return err
+		}
+		if verb == "protect" {
+			fmt.Printf("%s/%s is protected: deployments wait for approval (neo approve), and deletes are refused.\n", t.Project, pos[1])
+		} else {
+			fmt.Printf("%s/%s is no longer protected.\n", t.Project, pos[1])
+		}
+		return nil
+
+	case verb == "ttl" && len(pos) == 3:
+		var e environment
+		if err := sendJSON(http.MethodPatch, envPath(pos[1]), map[string]string{"ttl": pos[2]}, &e); err != nil {
+			return err
+		}
+		if e.ExpiresAt == "" {
+			fmt.Printf("%s/%s is now permanent.\n", t.Project, pos[1])
+		} else {
+			fmt.Printf("%s/%s will be deleted %s.\n", t.Project, pos[1], e.ExpiresAt)
+		}
 		return nil
 
 	case verb == "default" && len(pos) == 2:

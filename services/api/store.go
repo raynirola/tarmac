@@ -104,24 +104,26 @@ func (s *server) createEnvironment(ctx context.Context, p Project, name string) 
 	return s.getEnvironment(ctx, p, name)
 }
 
+const envCols = `id, slug, is_default, protected, expires_at, created_at`
+
 // The default environment first, then oldest first.
 const envOrder = `ORDER BY is_default DESC, created_at`
 
 func (s *server) getEnvironment(ctx context.Context, p Project, name string) (Environment, error) {
 	e := Environment{project: p}
-	err := s.db.QueryRow(ctx, `SELECT id, slug, is_default, created_at FROM environments WHERE project_id = $1 AND slug = $2`,
-		p.ID, name).Scan(&e.ID, &e.Name, &e.IsDefault, &e.CreatedAt)
+	err := s.db.QueryRow(ctx, `SELECT `+envCols+` FROM environments WHERE project_id = $1 AND slug = $2`,
+		p.ID, name).Scan(&e.ID, &e.Name, &e.IsDefault, &e.Protected, &e.ExpiresAt, &e.CreatedAt)
 	return e, notFound(err)
 }
 
 func (s *server) listEnvironments(ctx context.Context, p Project) ([]Environment, error) {
-	rows, err := s.db.Query(ctx, `SELECT id, slug, is_default, created_at FROM environments WHERE project_id = $1 `+envOrder, p.ID)
+	rows, err := s.db.Query(ctx, `SELECT `+envCols+` FROM environments WHERE project_id = $1 `+envOrder, p.ID)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Environment, error) {
 		e := Environment{project: p}
-		return e, row.Scan(&e.ID, &e.Name, &e.IsDefault, &e.CreatedAt)
+		return e, row.Scan(&e.ID, &e.Name, &e.IsDefault, &e.Protected, &e.ExpiresAt, &e.CreatedAt)
 	})
 }
 
@@ -152,13 +154,13 @@ func (s *server) deleteEnvironmentRow(ctx context.Context, id string) error {
 // --- services
 
 const serviceCols = `s.id, s.slug, s.type, s.engine, s.version, s.domain, s.start_command, s.pre_deploy,
-	s.schedule, s.healthcheck_path, s.replicas, s.status, s.credentials, s.container, s.host_port, s.error, s.created_at`
+	s.schedule, s.healthcheck_path, s.replicas, s.backup_schedule, s.backup_retention, s.status, s.credentials, s.container, s.host_port, s.error, s.created_at`
 
 func scanService(row pgx.Row, extra ...any) (Service, error) {
 	var svc Service
 	var domain *string
 	err := row.Scan(append([]any{&svc.ID, &svc.Name, &svc.Type, &svc.Engine, &svc.Version, &domain, &svc.StartCommand,
-		&svc.PreDeploy, &svc.Schedule, &svc.HealthcheckPath, &svc.Replicas, &svc.Status, &svc.Credentials, &svc.Container, &svc.HostPort, &svc.Error, &svc.CreatedAt}, extra...)...)
+		&svc.PreDeploy, &svc.Schedule, &svc.HealthcheckPath, &svc.Replicas, &svc.BackupSchedule, &svc.BackupRetention, &svc.Status, &svc.Credentials, &svc.Container, &svc.HostPort, &svc.Error, &svc.CreatedAt}, extra...)...)
 	if domain != nil {
 		svc.Domain = *domain
 	}
@@ -174,6 +176,9 @@ func (s *server) createService(ctx context.Context, env Environment, svc Service
 	if svc.Replicas == 0 {
 		svc.Replicas = 1
 	}
+	if svc.BackupRetention == 0 {
+		svc.BackupRetention = 7
+	}
 	for attempt := 0; ; attempt++ {
 		var domain *string
 		if svc.Type == typeApp {
@@ -185,10 +190,10 @@ func (s *server) createService(ctx context.Context, env Environment, svc Service
 		}
 		tag, err := s.db.Exec(ctx,
 			`INSERT INTO services (id, environment_id, slug, type, engine, version, domain, start_command, pre_deploy,
-				schedule, healthcheck_path, replicas, status, credentials)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) ON CONFLICT (environment_id, slug) DO NOTHING`,
+				schedule, healthcheck_path, replicas, backup_schedule, backup_retention, status, credentials)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) ON CONFLICT (environment_id, slug) DO NOTHING`,
 			svc.ID, env.ID, svc.Name, svc.Type, svc.Engine, svc.Version, domain, svc.StartCommand, svc.PreDeploy,
-			svc.Schedule, svc.HealthcheckPath, svc.Replicas, svc.Status, svc.Credentials)
+			svc.Schedule, svc.HealthcheckPath, svc.Replicas, svc.BackupSchedule, svc.BackupRetention, svc.Status, svc.Credentials)
 		if uniqueViolation(err, "services_domain_key") && attempt < 3 {
 			continue
 		}
@@ -239,10 +244,10 @@ func (s *server) serviceByID(ctx context.Context, id string) (Service, error) {
 	var e Environment
 	var p Project
 	svc, err := scanService(s.db.QueryRow(ctx,
-		`SELECT `+serviceCols+`, e.id, e.slug, e.is_default, e.created_at, p.id, p.slug, p.created_at
+		`SELECT `+serviceCols+`, e.id, e.slug, e.is_default, e.protected, e.expires_at, e.created_at, p.id, p.slug, p.created_at
 		 FROM services s JOIN environments e ON e.id = s.environment_id JOIN projects p ON p.id = e.project_id
 		 WHERE s.id = $1`, id),
-		&e.ID, &e.Name, &e.IsDefault, &e.CreatedAt, &p.ID, &p.Name, &p.CreatedAt)
+		&e.ID, &e.Name, &e.IsDefault, &e.Protected, &e.ExpiresAt, &e.CreatedAt, &p.ID, &p.Name, &p.CreatedAt)
 	e.project = p
 	svc.env = e
 	return svc, err
@@ -267,14 +272,17 @@ type serviceSettings struct {
 	Schedule        *string `json:"schedule"`
 	HealthcheckPath *string `json:"healthcheck_path"`
 	Replicas        *int    `json:"replicas"`
+	BackupSchedule  *string `json:"backup_schedule"`  // engine-backed services
+	BackupRetention *int    `json:"backup_retention"` // engine-backed services
 }
 
 func (s *server) updateServiceSettings(ctx context.Context, id string, set serviceSettings) error {
 	_, err := s.db.Exec(ctx,
 		`UPDATE services SET start_command = COALESCE($2, start_command), pre_deploy = COALESCE($3, pre_deploy),
 			schedule = COALESCE($4, schedule), healthcheck_path = COALESCE($5, healthcheck_path),
-			replicas = COALESCE($6, replicas) WHERE id = $1`,
-		id, set.StartCommand, set.PreDeploy, set.Schedule, set.HealthcheckPath, set.Replicas)
+			replicas = COALESCE($6, replicas), backup_schedule = COALESCE($7, backup_schedule),
+			backup_retention = COALESCE($8, backup_retention) WHERE id = $1`,
+		id, set.StartCommand, set.PreDeploy, set.Schedule, set.HealthcheckPath, set.Replicas, set.BackupSchedule, set.BackupRetention)
 	return err
 }
 
@@ -410,7 +418,7 @@ func (s *server) updateVariables(ctx context.Context, scope, id string, set map[
 // --- deployments
 
 const deploymentCols = `d.id, d.service_id, d.status, d.trigger, d.reason, d.rollback_of, d.image, d.config,
-	d.container, d.host_port, d.instances, d.error, d.created_at, d.updated_at, s.slug, s.type, s.domain, e.slug, p.slug`
+	d.container, d.host_port, d.instances, d.source_key, d.promoted_from, d.approved_at, d.error, d.created_at, d.updated_at, s.slug, s.type, s.domain, e.slug, p.slug`
 
 const deploymentFrom = ` FROM deployments d JOIN services s ON s.id = d.service_id
 	JOIN environments e ON e.id = s.environment_id JOIN projects p ON p.id = e.project_id`
@@ -419,11 +427,12 @@ func (s *server) scanDeployment(row pgx.Row) (Deployment, error) {
 	var d Deployment
 	var domain *string
 	err := row.Scan(&d.ID, &d.ServiceID, &d.Status, &d.Trigger, &d.Reason, &d.RollbackOf, &d.Image, &d.Config,
-		&d.Container, &d.HostPort, &d.Instances, &d.Error, &d.CreatedAt, &d.UpdatedAt, &d.Service, &d.ServiceType, &domain, &d.Environment, &d.Project)
+		&d.Container, &d.HostPort, &d.Instances, &d.SourceKey, &d.PromotedFrom, &d.ApprovedAt, &d.Error, &d.CreatedAt, &d.UpdatedAt, &d.Service, &d.ServiceType, &domain, &d.Environment, &d.Project)
 	if domain != nil {
 		d.URL = s.appURL(*domain)
 	}
 	d.ConfigVars = slices.Sorted(maps.Keys(d.Config.Variables))
+	d.HasSource = d.SourceKey != ""
 	d.StartCmd, d.PreDeploy = d.Config.StartCommand, d.Config.PreDeploy
 	return d, notFound(err)
 }
@@ -464,9 +473,9 @@ func (s *server) setStatus(ctx context.Context, id, status, errMsg string) error
 	return err
 }
 
-// promote marks a deployment live and the previous one superseded, atomically, so
+// makeLive marks a deployment live and the previous one superseded, atomically, so
 // readers never see two live deployments.
-func (s *server) promote(ctx context.Context, id, previous string) error {
+func (s *server) makeLive(ctx context.Context, id, previous string) error {
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		if previous != "" {
 			if _, err := tx.Exec(ctx, `UPDATE deployments SET status = 'superseded', updated_at = now() WHERE id = $1`, previous); err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -39,13 +40,30 @@ func (s *server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Keep the archive, so the deployment can be rebuilt or promoted later, then unpack it.
+	archive, err := os.CreateTemp(filepath.Join(s.dataDir, "builds"), "upload-*.tar.gz")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	defer os.Remove(archive.Name())
+	_, err = io.Copy(archive, http.MaxBytesReader(w, r.Body, maxUpload))
+	if err := errors.Join(err, archive.Close()); err != nil {
+		writeErr(w, badRequestf("reading upload: %v", err))
+		return
+	}
 	src := filepath.Join(s.dataDir, "builds", newID())
-	if err := extractTarGz(http.MaxBytesReader(w, r.Body, maxUpload), src); err != nil {
+	if err := extractArchive(archive.Name(), src); err != nil {
 		os.RemoveAll(src)
 		writeErr(w, badRequestf("reading upload: %v", err))
 		return
 	}
-	d, err := s.startDeployment(ctx, svc, "upload", "", deployPlan{src: src})
+	key := "sources/" + newID() + ".tar.gz"
+	if _, err := s.store.putFile(ctx, sourcesBucket, key, archive.Name()); err != nil {
+		slog.Warn("keeping source archive; this deployment can't be rebuilt or promoted", "err", err)
+		key = ""
+	}
+	d, err := s.startDeployment(ctx, svc, "upload", "", deployPlan{Src: src, SourceKey: key})
 	if err != nil {
 		os.RemoveAll(src)
 		writeErr(w, err)
@@ -90,7 +108,7 @@ func (s *server) redeploy(ctx context.Context, svc Service) (*Deployment, error)
 	} else if err != nil {
 		return nil, err
 	}
-	return s.startDeployment(ctx, svc, "redeploy", "", deployPlan{reason: "redeploying with the current configuration"})
+	return s.startDeployment(ctx, svc, "redeploy", "", deployPlan{Reason: "redeploying with the current configuration"})
 }
 
 // rollback deploys an earlier deployment's image with the exact configuration it ran with.
@@ -114,7 +132,7 @@ func (s *server) rollback(ctx context.Context, id string) (*Deployment, error) {
 	}
 	cfg := d.Config
 	return s.startDeployment(ctx, svc, "rollback", d.ID,
-		deployPlan{image: d.Image, config: &cfg, reason: "rolling back to deployment " + d.ID})
+		deployPlan{Image: d.Image, Config: &cfg, Reason: "rolling back to deployment " + d.ID})
 }
 
 func (s *server) cancelDeployment(ctx context.Context, id string) error {

@@ -231,6 +231,12 @@ func (s *server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := context.WithoutCancel(r.Context())
 	for _, e := range p.Environments {
+		if err := refuseIfProtected(e, "delete the project"); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	for _, e := range p.Environments {
 		if err := s.teardownEnvironment(ctx, e); err != nil {
 			writeErr(w, err)
 			return
@@ -250,8 +256,8 @@ func (s *server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 // workers need a deploy, since images can carry their build environment's config.
 func (s *server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name, From string
-		Default    bool
+		Name, From, TTL string // ttl makes it a preview environment, deleted once it passes
+		Default         bool
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, err)
@@ -277,9 +283,23 @@ func (s *server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
+	expires, err := parseTTL(req.TTL)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if expires != nil && req.Default {
+		writeErr(w, badRequestf("a preview environment (with a lifetime) can't be the default"))
+		return
+	}
 	e, err := s.createEnvironment(ctx, p, req.Name)
 	if errors.Is(err, errExists) {
 		err = conflictf("%s already has an environment named %s", p.Name, req.Name)
+	}
+	if err == nil && expires != nil {
+		if _, err = s.db.Exec(ctx, `UPDATE environments SET expires_at = $2 WHERE id = $1`, e.ID, expires); err == nil {
+			e.ExpiresAt = expires
+		}
 	}
 	if err == nil && req.From != "" {
 		err = s.cloneEnvironment(ctx, src, e)
@@ -299,8 +319,10 @@ func (s *server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request)
 // web-shop-test.localhost, or web-shop.localhost once it's the default.
 func (s *server) handleUpdateEnvironment(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name    *string `json:"name"`
-		Default *bool   `json:"default"`
+		Name      *string `json:"name"`
+		Default   *bool   `json:"default"`
+		Protected *bool   `json:"protected"`
+		TTL       *string `json:"ttl"` // a new lifetime from now; "" makes it permanent
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, err)
@@ -334,7 +356,32 @@ func (s *server) handleUpdateEnvironment(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
+	if req.TTL != nil {
+		expires, err := parseTTL(*req.TTL)
+		if err == nil && expires != nil && e.IsDefault {
+			err = badRequestf("the default environment can't expire")
+		}
+		if err == nil {
+			_, err = s.db.Exec(ctx, `UPDATE environments SET expires_at = $2 WHERE id = $1`, e.ID, expires)
+		}
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		e.ExpiresAt = expires
+	}
+	if req.Protected != nil {
+		if _, err := s.db.Exec(ctx, `UPDATE environments SET protected = $2 WHERE id = $1`, e.ID, *req.Protected); err != nil {
+			writeErr(w, err)
+			return
+		}
+		e.Protected = *req.Protected
+	}
 	if req.Default != nil && !e.IsDefault {
+		if e.ExpiresAt != nil {
+			writeErr(w, badRequestf("%s is a preview environment; make it permanent first (ttl \"\")", e.Name))
+			return
+		}
 		if e, err = s.makeDefault(ctx, e.project, e); err != nil {
 			writeErr(w, err)
 			return
@@ -420,7 +467,7 @@ func (s *server) cloneEnvironment(ctx context.Context, src, dst Environment) err
 	for _, svc := range svcs {
 		c := Service{Name: svc.Name, Type: svc.Type, Engine: svc.Engine, Version: svc.Version,
 			StartCommand: svc.StartCommand, PreDeploy: svc.PreDeploy, Schedule: svc.Schedule, HealthcheckPath: svc.HealthcheckPath,
-			Replicas: svc.Replicas}
+			Replicas: svc.Replicas, BackupSchedule: svc.BackupSchedule, BackupRetention: svc.BackupRetention}
 		if svc.engineBacked() {
 			e, ok := engines.Get(svc.Engine)
 			if !ok {
@@ -496,6 +543,10 @@ func (s *server) handleDeleteEnvironment(w http.ResponseWriter, r *http.Request)
 	}
 	if len(envs) == 1 {
 		writeErr(w, conflictf("%s is %s's only environment; delete the project instead", e.Name, e.project.Name))
+		return
+	}
+	if err := refuseIfProtected(e, "delete it"); err != nil {
+		writeErr(w, err)
 		return
 	}
 	if err := s.teardownEnvironment(ctx, e); err != nil {
@@ -596,9 +647,8 @@ func (s *server) handleUpdateService(w http.ResponseWriter, r *http.Request) {
 	}
 	svc, err := s.pathService(r)
 	if err == nil && svc.engineBacked() {
-		err = badRequestf("%s is a %s; its settings come from its engine", svc.Name, svc.Type)
-	}
-	if err == nil {
+		err = checkBackupSettings(svc, req)
+	} else if err == nil {
 		err = checkSettings(svc.Type, req)
 	}
 	if err == nil && req.Replicas != nil && *req.Replicas > 1 {
@@ -662,6 +712,9 @@ func checkSettings(typ string, set serviceSettings) error {
 
 func (s *server) handleDeleteService(w http.ResponseWriter, r *http.Request) {
 	svc, err := s.pathService(r)
+	if err == nil {
+		err = refuseIfProtected(svc.env, "delete services in it")
+	}
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -703,6 +756,7 @@ func (s *server) teardownService(ctx context.Context, svc Service) error {
 	if svc.engineBacked() {
 		docker(ctx, io.Discard, "rm", "-f", engineContainer(svc))
 		docker(ctx, io.Discard, "volume", "rm", engineVolume(svc))
+		s.deleteServiceBackups(ctx, svc)
 		return nil
 	}
 	s.cancelServiceDeploys(svc.ID)

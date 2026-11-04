@@ -22,6 +22,9 @@ func dbCmd(args []string) error {
 	to := flags.String("to", "", "service to link to (default: this folder's service)")
 	from := flags.String("from", "", "service to unlink from (default: this folder's service)")
 	prefix := flags.String("prefix", "", "prefix for the injected variables, e.g. CACHE")
+	into := flags.String("into", "", "restore into this database instead (same engine; -e for another environment)")
+	keep := flags.Int("keep", 0, "scheduled backups to keep")
+	yes := flags.Bool("yes", false, "don't ask for confirmation")
 	pos := parseFlags(flags, args)
 	t := tf.resolve(".")
 
@@ -122,8 +125,99 @@ func dbCmd(args []string) error {
 			return followAll(nil, user.Service)
 		}
 		return follow(*resp.Deployment)
+
+	case "backup":
+		if len(pos) != 1 {
+			return errors.New("usage: neo db backup <name>")
+		}
+		db := target{t.Project, t.Environment, pos[0]}
+		var b backup
+		if err := sendJSON(http.MethodPost, db.servicePath()+"/backups", nil, &b); err != nil {
+			return err
+		}
+		fmt.Printf("Backing up %s (%s)", pos[0], b.ID)
+		for b.Status == "running" {
+			time.Sleep(time.Second)
+			fmt.Print(".")
+			if err := getJSON("/v1/backups/"+b.ID, &b); err != nil {
+				return err
+			}
+		}
+		fmt.Println()
+		if b.Status != "completed" {
+			return fmt.Errorf("backup failed: %s", b.Error)
+		}
+		fmt.Printf("✓ %s: %d bytes. Restore with: neo db restore %s\n", b.ID, b.SizeBytes, b.ID)
+		return nil
+
+	case "backups":
+		if len(pos) != 1 {
+			return errors.New("usage: neo db backups <name>")
+		}
+		var bs []backup
+		if err := getJSON(target{t.Project, t.Environment, pos[0]}.servicePath()+"/backups", &bs); err != nil {
+			return err
+		}
+		if len(bs) == 0 {
+			fmt.Printf("%s has no backups. Make one: neo db backup %s\n", pos[0], pos[0])
+			return nil
+		}
+		tw := table()
+		fmt.Fprintln(tw, "BACKUP\tSTATUS\tTRIGGER\tSIZE\tSTARTED\tERROR")
+		for _, b := range bs {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\n", b.ID, b.Status, b.Trigger, b.SizeBytes, ago(b.StartedAt), b.Error)
+		}
+		return tw.Flush()
+
+	case "restore":
+		if len(pos) != 1 {
+			return errors.New("usage: neo db restore <backup> [-e env --into database] [--yes]")
+		}
+		req := map[string]string{"service": *into}
+		where := "the database it came from"
+		if *into != "" {
+			req["environment"] = t.Environment
+			where = t.Environment + "/" + *into
+		}
+		if err := confirm("This replaces all data in "+where+" with backup "+pos[0]+".", pos[0], *yes); err != nil {
+			return err
+		}
+		var res struct{ Restored, Into string }
+		if err := sendJSON(http.MethodPost, "/v1/backups/"+url.PathEscape(pos[0])+"/restore", req, &res); err != nil {
+			return err
+		}
+		fmt.Printf("✓ Restored %s into %s\n", res.Restored, res.Into)
+		return nil
+
+	case "backup-schedule":
+		if len(pos) != 2 {
+			return errors.New(`usage: neo db backup-schedule <name> "<cron, UTC>" [--keep 7]   ("" turns it off)`)
+		}
+		set := map[string]any{"backup_schedule": pos[1]}
+		if *keep > 0 {
+			set["backup_retention"] = *keep
+		}
+		var svc service
+		if err := sendJSON(http.MethodPatch, target{t.Project, t.Environment, pos[0]}.servicePath(), set, &svc); err != nil {
+			return err
+		}
+		if svc.BackupSchedule == "" {
+			fmt.Printf("Scheduled backups of %s are off.\n", pos[0])
+		} else {
+			fmt.Printf("%s is backed up on %q (UTC), keeping the newest %d.\n", pos[0], svc.BackupSchedule, svc.BackupRetention)
+		}
+		return nil
 	}
 	return fmt.Errorf("unknown command: neo db %s (see neo help)", sub)
+}
+
+type backup struct {
+	ID        string `json:"id"`
+	Status    string `json:"status"`
+	Trigger   string `json:"trigger"`
+	SizeBytes int64  `json:"size_bytes"`
+	Error     string `json:"error"`
+	StartedAt string `json:"started_at"`
 }
 
 // followLatest follows a service's newest deployment if it's still in progress.

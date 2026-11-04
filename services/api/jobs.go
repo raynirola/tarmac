@@ -113,6 +113,7 @@ func (s *server) runScheduler() {
 		at := time.Now().UTC().Truncate(time.Minute).Add(time.Minute)
 		time.Sleep(time.Until(at))
 		s.startDueJobs(context.Background(), at)
+		s.startDueBackups(context.Background(), at)
 	}
 }
 

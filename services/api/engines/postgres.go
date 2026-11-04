@@ -37,6 +37,17 @@ func (postgres) BuildHints() map[string]string {
 	return map[string]string{"RAILPACK_PHP_EXTENSIONS": "pdo_pgsql,pgsql"}
 }
 
+// Backups are pg_dump's custom format: compressed, and restorable object by object.
+func (postgres) BackupCommand(c Credentials) []string {
+	return []string{"pg_dump", "-Fc", "-U", c["user"], "-d", c["database"]}
+}
+
+func (postgres) RestoreCommand(c Credentials) []string {
+	return []string{"pg_restore", "--clean", "--if-exists", "--no-owner", "--single-transaction", "-U", c["user"], "-d", c["database"]}
+}
+
+func (postgres) BackupExtension() string { return "pgdump" }
+
 func (postgres) ReadyCheck(c Credentials) []string {
 	// Over TCP, so it fails while the init scripts' socket-only server is running.
 	return []string{"pg_isready", "-h", "127.0.0.1", "-U", c["user"], "-d", c["database"]}

@@ -55,20 +55,25 @@ The product's spine. Everything later hangs off it.
 - **Console**: `neo shell` (an interactive TTY, or one command, on any replica or a database), and a run-a-command console on the dashboard.
 - **Hardening** until auth lands: the API listens on 127.0.0.1 only, and refuses non-localhost Host headers (DNS rebinding) and cross-site writes (CSRF).
 
-## Phase 3: Environment workflows and data safety
+## Phase 3a: Environment workflows and data safety ✓
 
-- **Preview environments**: one per pull request, auto-deleted (needs the Git integration from Phase 4, or CLI-driven before then).
-- **Protection & approvals**: protected environments need an approval to deploy or change variables.
-- **Database backups, restore and replicas**: scheduled snapshots and WAL archiving to object storage, point-in-time restore, read replicas.
-- **Cache** persistence and eviction policies, **queue** retries and dead letters, **bucket** lifecycle rules, all as engine settings.
-- Promote a deployment from staging to production (same image).
+- **Protected environments**: every deployment (uploads, redeploys, rollbacks, promotions, and the redeploys variable changes trigger) waits as `awaiting_approval` until approved or rejected, from the CLI or the dashboard. Its plan is saved, so it survives API restarts. Deleting services, the environment or the project, and restoring over a database, are refused until it's unprotected. Without auth anyone can approve; roles (phase 4) will decide who may.
+- **Preview environments**: an environment with a lifetime (`neo preview pr-42 --from staging --ttl 48h`) is deleted with everything in it once it expires. Previews can't be the default.
+- **Promotion and rebuilds**: every upload's source is archived in the platform's object storage. `neo promote <deployment> --to production` rebuilds that exact source with the target environment's config (images aren't copied, since builds can bake in config). `neo rebuild` does the same in place.
+- **Database backups and restore**: Postgres (`pg_dump`) and MySQL (`mysqldump`) through an optional `Backuper` engine interface. Backups go to object storage, on demand or on a UTC schedule with retention, and restore into the same database or another of the same engine, e.g. production data into a preview.
+
+## Phase 3b: Data and engine depth (next)
+
+- **Read replicas** for databases (Postgres streaming replication), injected as read URLs.
+- **Engine settings**: cache persistence and eviction policy, queue retries and dead letters, bucket lifecycle rules (including expiring old source archives).
+- Point-in-time restore (WAL archiving) for Postgres.
 
 ## Phase 4: Workspace, access and business (deferred)
 
 - **Authentication**: users, sessions, API tokens, SSO later.
 - **Workspaces, members & roles**, project access and defaults.
 - **Audit log** of every change, by actor.
-- **Integrations**: GitHub app (push-to-deploy, PR previews), Slack and webhooks.
+- **Integrations**: GitHub app (push-to-deploy, and a preview environment per pull request, built on phase 3a's previews), Slack and webhooks.
 - **Billing & usage**: per-second metering of CPU, memory, storage and egress; plans; spend limits.
 
 ## Phase 5: Production runtime

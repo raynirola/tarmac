@@ -97,3 +97,91 @@ func cancelCmd(args []string) error {
 	fmt.Println("Cancelling", args[0])
 	return nil
 }
+
+func approve(args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: neo approve <deployment> (see neo approvals)")
+	}
+	var d deployment
+	if err := sendJSON(http.MethodPost, "/v1/deployments/"+url.PathEscape(args[0])+"/approve", nil, &d); err != nil {
+		return err
+	}
+	fmt.Printf("Approved %s.\n", d.ID)
+	return follow(d)
+}
+
+func reject(args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: neo reject <deployment>")
+	}
+	if err := sendJSON(http.MethodPost, "/v1/deployments/"+url.PathEscape(args[0])+"/reject", nil, nil); err != nil {
+		return err
+	}
+	fmt.Println("Rejected", args[0])
+	return nil
+}
+
+func approvals(args []string) error {
+	flags := flag.NewFlagSet("approvals", flag.ExitOnError)
+	tf := addTargetFlags(flags)
+	parseFlags(flags, args)
+	t := tf.resolve(".")
+	var ds []deployment
+	if err := getJSON(t.projectPath()+"/approvals", &ds); err != nil {
+		return err
+	}
+	if len(ds) == 0 {
+		fmt.Printf("Nothing in %s is awaiting approval.\n", t.Project)
+		return nil
+	}
+	tw := table()
+	fmt.Fprintln(tw, "DEPLOYMENT\tENVIRONMENT\tSERVICE\tTRIGGER\tREQUESTED")
+	for _, d := range ds {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", d.ID, d.Environment, d.Service, d.Trigger, ago(d.CreatedAt))
+	}
+	return tw.Flush()
+}
+
+// promoteCmd rebuilds a deployment's source in another environment.
+func promoteCmd(args []string) error {
+	flags := flag.NewFlagSet("promote", flag.ExitOnError)
+	to := flags.String("to", "", "environment to promote to")
+	pos := parseFlags(flags, args)
+	if len(pos) != 1 || *to == "" {
+		return errors.New("usage: neo promote <deployment> --to <environment>")
+	}
+	var d deployment
+	if err := sendJSON(http.MethodPost, "/v1/deployments/"+url.PathEscape(pos[0])+"/promote", map[string]string{"environment": *to}, &d); err != nil {
+		return err
+	}
+	return follow(d)
+}
+
+func rebuild(args []string) error {
+	flags := flag.NewFlagSet("rebuild", flag.ExitOnError)
+	tf := addTargetFlags(flags)
+	parseFlags(flags, args)
+	var d deployment
+	if err := sendJSON(http.MethodPost, tf.resolve(".").servicePath()+"/rebuild", nil, &d); err != nil {
+		return err
+	}
+	return follow(d)
+}
+
+// preview clones an environment as a preview that deletes itself.
+func preview(args []string) error {
+	flags := flag.NewFlagSet("preview", flag.ExitOnError)
+	tf := addTargetFlags(flags)
+	from := flags.String("from", "", "environment to clone (default: the project's default)")
+	ttl := flags.String("ttl", "48h", "how long it lives")
+	pos := parseFlags(flags, args)
+	if len(pos) != 1 {
+		return errors.New("usage: neo preview <name> [--from env] [--ttl 48h]")
+	}
+	t := tf.resolve(".")
+	src := *from
+	if src == "" {
+		src = defaultEnv(t.Project)
+	}
+	return envCmd([]string{"clone", src, pos[0], "--ttl", *ttl, "-p", t.Project})
+}

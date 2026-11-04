@@ -1,0 +1,200 @@
+package main
+
+// Protected environments and preview environments.
+//
+// In a protected environment, every deployment (uploads, redeploys, rollbacks,
+// promotions, and the redeploys that variable changes trigger) waits as
+// awaiting_approval until someone approves it, and nothing in it can be deleted until
+// it's unprotected. Without auth (roadmap phase 4) anyone can approve; it's a guard
+// against accidents, and roles will decide who may approve later.
+//
+// Preview environments expire: a reaper deletes them, with everything in them, once
+// their expiry passes.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// awaitApproval parks a deployment until it's approved, saving what it would run.
+func (s *server) awaitApproval(ctx context.Context, d Deployment, svc Service, plan deployPlan) error {
+	if _, err := s.db.Exec(ctx, `UPDATE deployments SET status = $2, plan = $3, updated_at = now() WHERE id = $1`,
+		d.ID, statusAwaiting, plan); err != nil {
+		return err
+	}
+	return s.appendLog(d.ID, fmt.Sprintf("==> %s is protected: waiting for approval (neo approve %s, or the dashboard)\n", svc.env.Name, d.ID))
+}
+
+func (s *server) appendLog(id, line string) error {
+	f, err := os.OpenFile(s.logPath(id), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(line)
+	return errors.Join(err, f.Close())
+}
+
+// approve starts an awaiting deployment. The status update is conditional, so a
+// deployment can't be approved (or rejected) twice.
+func (s *server) approve(ctx context.Context, id string) (Deployment, error) {
+	var raw []byte
+	err := s.db.QueryRow(ctx,
+		`UPDATE deployments d SET status = $2, approved_at = now(), plan = NULL, updated_at = now()
+		 FROM (SELECT id, plan FROM deployments WHERE id = $1 AND status = $3 FOR UPDATE) old
+		 WHERE d.id = old.id RETURNING old.plan`, id, statusQueued, statusAwaiting).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Deployment{}, conflictf("%s isn't awaiting approval", id)
+	}
+	if err != nil {
+		return Deployment{}, err
+	}
+	var plan deployPlan
+	if err := json.Unmarshal(raw, &plan); err != nil {
+		return Deployment{}, err
+	}
+	d, err := s.getDeployment(ctx, id)
+	if err != nil {
+		return d, err
+	}
+	s.appendLog(id, "==> approved\n")
+	s.launch(d, d.ServiceID, plan)
+	return d, nil
+}
+
+func (s *server) reject(ctx context.Context, id string) error {
+	var raw []byte
+	err := s.db.QueryRow(ctx,
+		`UPDATE deployments d SET status = $2, error = 'rejected', plan = NULL, updated_at = now()
+		 FROM (SELECT id, plan FROM deployments WHERE id = $1 AND status = $3 FOR UPDATE) old
+		 WHERE d.id = old.id RETURNING old.plan`, id, statusRejected, statusAwaiting).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return conflictf("%s isn't awaiting approval", id)
+	}
+	if err != nil {
+		return err
+	}
+	var plan deployPlan
+	if json.Unmarshal(raw, &plan) == nil && plan.Src != "" {
+		os.RemoveAll(plan.Src)
+	}
+	return s.appendLog(id, "==> rejected\n")
+}
+
+// awaitingApprovals lists a project's deployments waiting for approval.
+func (s *server) awaitingApprovals(ctx context.Context, projectID string) ([]Deployment, error) {
+	return s.collectDeployments(s.db.Query(ctx,
+		`SELECT `+deploymentCols+deploymentFrom+` WHERE p.id = $1 AND d.status = $2 ORDER BY d.created_at`, projectID, statusAwaiting))
+}
+
+func (s *server) handleApprove(w http.ResponseWriter, r *http.Request) {
+	d, err := s.approve(context.WithoutCancel(r.Context()), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
+}
+
+func (s *server) handleReject(w http.ResponseWriter, r *http.Request) {
+	if err := s.reject(r.Context(), r.PathValue("id")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) handleListApprovals(w http.ResponseWriter, r *http.Request) {
+	p, err := s.pathProject(r)
+	var ds []Deployment
+	if err == nil {
+		ds, err = s.awaitingApprovals(r.Context(), p.ID)
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ds)
+}
+
+// refuseIfProtected stops destructive changes in protected environments.
+func refuseIfProtected(e Environment, what string) error {
+	if e.Protected {
+		return conflictf("%s is protected; unprotect it first to %s (neo env unprotect %s)", e.Name, what, e.Name)
+	}
+	return nil
+}
+
+// parseTTL reads a preview lifetime like "48h" or "3d".
+func parseTTL(ttl string) (*time.Time, error) {
+	if ttl == "" {
+		return nil, nil
+	}
+	var d time.Duration
+	var err error
+	if n, ok := cutSuffixInt(ttl, "d"); ok {
+		d = time.Duration(n) * 24 * time.Hour
+	} else if d, err = time.ParseDuration(ttl); err != nil {
+		return nil, badRequestf("lifetimes look like 30m, 48h or 7d (got %q)", ttl)
+	}
+	if d < time.Minute || d > 90*24*time.Hour {
+		return nil, badRequestf("lifetimes are 1 minute to 90 days")
+	}
+	t := time.Now().Add(d).UTC()
+	return &t, nil
+}
+
+func cutSuffixInt(s, suffix string) (int, bool) {
+	if len(s) <= len(suffix) || s[len(s)-len(suffix):] != suffix {
+		return 0, false
+	}
+	var n int
+	_, err := fmt.Sscanf(s[:len(s)-len(suffix)], "%d", &n)
+	return n, err == nil && n > 0
+}
+
+// runReaper deletes expired preview environments every minute. Protected ones are kept.
+func (s *server) runReaper() {
+	for range time.Tick(time.Minute) {
+		ctx := context.Background()
+		rows, err := s.db.Query(ctx,
+			`SELECT p.slug, e.slug FROM environments e JOIN projects p ON p.id = e.project_id
+			 WHERE e.expires_at < now() AND NOT e.protected AND NOT e.is_default`)
+		if err != nil {
+			slog.Error("listing expired environments", "err", err)
+			continue
+		}
+		type pe struct{ project, env string }
+		expired, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (pe, error) {
+			var x pe
+			return x, row.Scan(&x.project, &x.env)
+		})
+		if err != nil {
+			slog.Error("listing expired environments", "err", err)
+			continue
+		}
+		for _, x := range expired {
+			p, err := s.getProject(ctx, x.project)
+			if err == nil {
+				var e Environment
+				if e, err = s.getEnvironment(ctx, p, x.env); err == nil {
+					if err = s.teardownEnvironment(ctx, e); err == nil {
+						err = s.deleteEnvironmentRow(ctx, e.ID)
+					}
+				}
+			}
+			if err != nil {
+				slog.Error("deleting expired environment", "project", x.project, "env", x.env, "err", err)
+				continue
+			}
+			slog.Info("deleted expired preview environment", "project", x.project, "env", x.env)
+		}
+	}
+}
