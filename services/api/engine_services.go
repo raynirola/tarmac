@@ -173,6 +173,14 @@ func (s *server) startEngine(ctx context.Context, svc Service) error {
 	if configurable {
 		conf.Configure(&spec, svc.Credentials, settings)
 	}
+	recovering, err := s.archiveSpec(ctx, svc, &spec) // point-in-time restore (pitr.go)
+	if err != nil {
+		return err
+	}
+	ready := engineReadyTimeout
+	if recovering != nil { // fetching a base backup and replaying the log can take a while
+		ready = recoveryTimeout
+	}
 	used, err := s.usedEnginePorts(ctx)
 	if err != nil {
 		return err
@@ -201,13 +209,21 @@ func (s *server) startEngine(ctx context.Context, svc Service) error {
 		if spec.Entrypoint != "" {
 			args = append(args, "--entrypoint", spec.Entrypoint)
 		}
+		for _, h := range spec.ExtraHosts {
+			args = append(args, "--add-host", h)
+		}
 		var out bytes.Buffer
 		if runErr = docker(ctx, &out, append(append(args, spec.Image), spec.Args...)...); runErr == nil {
 			if err := s.setServiceContainer(ctx, svc.ID, container, port); err != nil {
 				return err
 			}
-			if err := waitEngineReady(ctx, container, e.ReadyCheck(svc.Credentials)); err != nil {
+			if err := waitFor(ctx, container, e.ReadyCheck(svc.Credentials), ready); err != nil {
 				return err
+			}
+			if recovering != nil {
+				if err := s.finishRecovery(ctx, svc, container); err != nil {
+					return err
+				}
 			}
 			if init, ok := e.(engines.Initializer); ok {
 				for _, cmd := range init.InitCommands(svc.Credentials) {
@@ -230,7 +246,12 @@ func (s *server) startEngine(ctx context.Context, svc Service) error {
 }
 
 func waitEngineReady(ctx context.Context, container string, check []string) error {
-	deadline := time.Now().Add(engineReadyTimeout)
+	return waitFor(ctx, container, check, engineReadyTimeout)
+}
+
+// waitFor runs check in the container until it succeeds, the container stops, or timeout.
+func waitFor(ctx context.Context, container string, check []string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if docker(ctx, io.Discard, append([]string{"exec", container}, check...)...) == nil {
 			return nil
@@ -245,7 +266,7 @@ func waitEngineReady(ctx context.Context, container string, check []string) erro
 		}
 		time.Sleep(time.Second)
 	}
-	return fmt.Errorf("not ready after %s", engineReadyTimeout)
+	return fmt.Errorf("not ready after %s", timeout)
 }
 
 // handleLink links {"target", "prefix"?} to the service and redeploys it.

@@ -92,6 +92,9 @@ databases, caches, queues and storage
   neo db settings <name>                  engine settings: eviction, persistence, dead letters, TTLs
   neo db set <name> key=value ...         change them (e.g. maxmemory-policy=allkeys-lru)
   neo db replicas <name> <count>          Postgres read replicas, at <name>-replica
+  neo db pitr <name> [on | off]           point-in-time restore: archive the log continuously (Postgres)
+  neo db restore <name> --to-time "2026-11-04 08:39:09" [--into name] [--to-env env]
+                                          a new database with the data as it was then (UTC)
 
 operations
   neo shell [--replica n] [-- command]    a shell (or one command) inside the service

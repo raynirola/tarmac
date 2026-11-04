@@ -794,6 +794,11 @@ func (s *server) teardownService(ctx context.Context, svc Service) error {
 		docker(ctx, io.Discard, "rm", "-f", engineContainer(svc))
 		docker(ctx, io.Discard, "volume", "rm", engineVolume(svc))
 		s.deleteServiceBackups(ctx, svc)
+		if svc.PITR {
+			if err := s.deleteArchive(ctx, svc); err != nil {
+				slog.Warn("deleting a point-in-time archive", "service", svc.Name, "err", err)
+			}
+		}
 		return nil
 	}
 	s.cancelServiceDeploys(svc.ID)

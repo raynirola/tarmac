@@ -34,6 +34,8 @@ func (s *server) dashboardRoutes(mux *router) {
 	mux.HandleFunc("POST /deployments/{id}/promote", s.actionPromote)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/rebuild", s.actionRebuild)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/backup", s.actionBackup)
+	mux.HandleFunc("POST /p/{project}/{env}/{service}/pitr", s.actionSetPITR)
+	mux.HandleFunc("POST /p/{project}/{env}/{service}/pitr/restore", s.actionRestorePITR)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/github", s.actionLinkRepo)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/github/unlink", s.actionUnlinkRepo)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/github/deploy", s.actionDeployRef)
@@ -149,6 +151,19 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		data["MaskedURL"] = maskPassword(svc.ConnURL, svc.Credentials["password"])
+		if _, ok := pointInTime(svc); ok {
+			data["CanPITR"] = true
+			if svc.PITR {
+				ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+				if st, err := s.pitrStatus(ctx, svc); err == nil {
+					data["PITR"] = st
+				} else {
+					data["PITRErr"] = err.Error()
+				}
+				cancel()
+				data["RestoreDefault"] = time.Now().UTC().Add(-10 * time.Minute).Format("2006-01-02T15:04")
+			}
+		}
 		if e, ok := engines.Get(svc.Engine); ok {
 			data["Injects"] = sortedKeys(e.AppEnv(svc.Credentials, svc.Name, 0))
 		}
@@ -524,6 +539,39 @@ func (s *server) actionUnlinkRepo(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, fmt.Sprintf("/p/%s/%s/%s", svc.env.project.Name, svc.env.Name, svc.Name), http.StatusSeeOther)
 }
 
+func (s *server) actionSetPITR(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.pathService(r)
+	on := r.FormValue("enabled") == "1"
+	if err == nil {
+		err = s.setPITR(context.WithoutCancel(r.Context()), svc, on)
+	}
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	auditNote(r.Context(), "enabled", on)
+	http.Redirect(w, r, fmt.Sprintf("/p/%s/%s/%s#pitr", svc.env.project.Name, svc.env.Name, svc.Name), http.StatusSeeOther)
+}
+
+func (s *server) actionRestorePITR(w http.ResponseWriter, r *http.Request) {
+	src, err := s.pathService(r)
+	target, terr := parseRestoreTime(r.FormValue("time"))
+	if err == nil {
+		err = terr
+	}
+	var svc Service
+	if err == nil {
+		svc, err = s.restorePITR(context.WithoutCancel(r.Context()), src, target, src.env, strings.TrimSpace(r.FormValue("name")))
+	}
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	auditNote(r.Context(), "to", target.Format(time.RFC3339))
+	auditNote(r.Context(), "into", svc.Name)
+	http.Redirect(w, r, fmt.Sprintf("/p/%s/%s/%s", src.env.project.Name, src.env.Name, svc.Name), http.StatusSeeOther)
+}
+
 func (s *server) actionCancel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := s.cancelDeployment(r.Context(), id); err != nil {
@@ -796,6 +844,22 @@ const serviceHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{
   {{if .Svc.Links}}<dt>Linked to</dt><dd>{{range $i, $l := .Svc.Links}}{{if $i}}, {{end}}<a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$l.Target}}">{{$l.Target}}</a>{{if $l.Prefix}} <span class="muted">({{$l.Prefix}}_*)</span>{{end}}{{end}}</dd>{{end}}
   {{if .Svc.Engine}}<dt>Used by</dt><dd>{{range $i, $u := .Svc.LinkedBy}}{{if $i}}, {{end}}<a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$u}}">{{$u}}</a>{{else}}<span class="muted">nothing linked yet</span>{{end}}</dd>{{end}}
 </dl></div>
+{{if .CanPITR}}<h2 id="pitr">Point-in-time restore</h2>
+<div class="card">{{if .Svc.PITR}}{{with .PITR}}<dl>
+  <dt>Archiving</dt><dd>{{if .Provisioning}}restarting to archive the log…{{else}}{{.Archived}} log segments shipped{{with .Latest}}, the last {{ago .}}{{end}}{{if .Failed}} <span class="err">· {{.Failed}} failed</span>{{end}}{{end}}</dd>
+  <dt>Restorable</dt><dd>{{with .Earliest}}any moment from {{utc .}} to now{{else}}not yet: waiting for the first base backup{{end}}</dd>
+  <dt>Base backups</dt><dd>{{len .BaseBackups}} <span class="muted">(daily; a week is kept)</span></dd>
+</dl>
+{{if .Earliest}}<form class="actions console" method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}/pitr/restore" style="margin:.6rem 0 0">
+  <input type="datetime-local" name="time" value="{{$.RestoreDefault}}" step="1" required style="max-width:15rem"><span class="muted">UTC</span>
+  <input name="name" placeholder="new database name (default {{$.Svc.Name}}-MMDD-HHMM)" style="max-width:18rem"><button class="primary">Restore into a new database</button></form>
+<p class="muted">The restore is a new database in this environment; {{$.Svc.Name}} keeps running unchanged. Link it to a service once it looks right.</p>{{end}}
+{{else}}<p class="err">{{.PITRErr}}</p>{{end}}
+<form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/pitr" style="margin:.4rem 0 0" onsubmit="return confirm('Turn off point-in-time restore? Its archive is deleted.')"><input type="hidden" name="enabled" value="0"><button class="link">Turn off</button></form>
+{{else}}<p>Archive the log continuously, so this database can be restored to any moment of the last week (to within a minute), not just its backups.</p>
+<form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/pitr" style="margin:0"><input type="hidden" name="enabled" value="1"><button class="primary">Turn on point-in-time restore</button></form>
+<p class="muted">The database restarts once (a few seconds) to start archiving.</p>{{end}}</div>
+{{end}}
 {{if .GitHub}}<h2>GitHub</h2>
 {{with .Svc.Repo}}<div class="card"><dl>
   <dt>Repository</dt><dd><a href="https://github.com/{{.Repo}}" target="_blank">{{.Repo}}</a>{{with .RootDir}} <span class="muted">/{{.}}</span>{{end}}</dd>

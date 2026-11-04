@@ -152,17 +152,38 @@ func (s *server) deleteEnvironmentRow(ctx context.Context, id string) error {
 // --- services
 
 const serviceCols = `s.id, s.slug, s.type, s.engine, s.version, s.domain, s.start_command, s.pre_deploy,
-	s.schedule, s.healthcheck_path, s.replicas, s.backup_schedule, s.backup_retention, s.settings, s.read_replicas, s.status, s.credentials, s.container, s.host_port, s.error, s.created_at`
+	s.schedule, s.healthcheck_path, s.replicas, s.backup_schedule, s.backup_retention, s.settings, s.read_replicas, s.status, s.credentials, s.container, s.host_port, s.error, s.created_at,
+	s.pitr, s.pitr_since, s.pitr_base_backup_at`
+
+// vault decrypts credentials as services are read (scanService is used everywhere,
+// without the server at hand). It's set once at start-up.
+var vault *keyring
 
 func scanService(row pgx.Row, extra ...any) (Service, error) {
 	var svc Service
 	var domain *string
+	var creds []byte
 	err := row.Scan(append([]any{&svc.ID, &svc.Name, &svc.Type, &svc.Engine, &svc.Version, &domain, &svc.StartCommand,
-		&svc.PreDeploy, &svc.Schedule, &svc.HealthcheckPath, &svc.Replicas, &svc.BackupSchedule, &svc.BackupRetention, &svc.SettingOverrides, &svc.ReadReplicas, &svc.Status, &svc.Credentials, &svc.Container, &svc.HostPort, &svc.Error, &svc.CreatedAt}, extra...)...)
+		&svc.PreDeploy, &svc.Schedule, &svc.HealthcheckPath, &svc.Replicas, &svc.BackupSchedule, &svc.BackupRetention, &svc.SettingOverrides, &svc.ReadReplicas, &svc.Status, &creds, &svc.Container, &svc.HostPort, &svc.Error, &svc.CreatedAt,
+		&svc.PITR, &svc.PITRSince, &svc.PITRBaseBackupAt}, extra...)...)
+	if err != nil {
+		return svc, notFound(err)
+	}
 	if domain != nil {
 		svc.Domain = *domain
 	}
-	return svc, notFound(err)
+	svc.Credentials = engines.Credentials{}
+	if len(creds) > 2 { // more than {}
+		ctx := context.Background()
+		ws, err := vault.workspaceOf(ctx, scopeService, svc.ID)
+		if err == nil {
+			err = vault.openJSON(ctx, ws, kindCredentials, creds, &svc.Credentials)
+		}
+		if err != nil {
+			return svc, err
+		}
+	}
+	return svc, nil
 }
 
 // createService inserts svc into env. An app gets a generated domain, made unique if taken.
@@ -180,6 +201,10 @@ func (s *server) createService(ctx context.Context, env Environment, svc Service
 	if svc.SettingOverrides == nil {
 		svc.SettingOverrides = map[string]string{}
 	}
+	creds, err := s.keys.sealJSON(ctx, env.project.WorkspaceID, kindCredentials, svc.Credentials)
+	if err != nil {
+		return svc, err
+	}
 	for attempt := 0; ; attempt++ {
 		var domain *string
 		if svc.Type == typeApp {
@@ -195,7 +220,7 @@ func (s *server) createService(ctx context.Context, env Environment, svc Service
 			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) ON CONFLICT (environment_id, slug) DO NOTHING`,
 			svc.ID, env.ID, svc.Name, svc.Type, svc.Engine, svc.Version, domain, svc.StartCommand, svc.PreDeploy,
 			svc.Schedule, svc.HealthcheckPath, svc.Replicas, svc.BackupSchedule, svc.BackupRetention, svc.SettingOverrides,
-			svc.ReadReplicas, svc.Status, svc.Credentials)
+			svc.ReadReplicas, svc.Status, creds)
 		if uniqueViolation(err, "services_domain_key") && attempt < 3 {
 			continue
 		}
@@ -398,20 +423,39 @@ const (
 	scopeService     = "service_id"
 )
 
+// variables reads a scope's variables. Values are encrypted at rest (crypto.go).
 func (s *server) variables(ctx context.Context, scope, id string) (map[string]string, error) {
+	ws, err := s.keys.workspaceOf(ctx, scope, id)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := s.db.Query(ctx, fmt.Sprintf(`SELECT key, value FROM variables WHERE %s = $1`, scope), id)
 	if err != nil {
 		return nil, err
 	}
 	vars := map[string]string{}
 	var k, v string
-	_, err = pgx.ForEachRow(rows, []any{&k, &v}, func() error { vars[k] = v; return nil })
+	_, err = pgx.ForEachRow(rows, []any{&k, &v}, func() error {
+		plain, err := s.keys.openString(ctx, ws, kindVariable, v)
+		vars[k] = plain
+		return err
+	})
 	return vars, err
 }
 
 func (s *server) updateVariables(ctx context.Context, scope, id string, set map[string]string, unset []string) error {
+	ws, err := s.keys.workspaceOf(ctx, scope, id)
+	if err != nil {
+		return err
+	}
+	sealed := make(map[string]string, len(set))
+	for k, v := range set {
+		if sealed[k], err = s.keys.sealString(ctx, ws, kindVariable, v); err != nil {
+			return err
+		}
+	}
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		for k, v := range set {
+		for k, v := range sealed {
 			if _, err := tx.Exec(ctx, fmt.Sprintf(`DELETE FROM variables WHERE %s = $1 AND key = $2`, scope), id, k); err != nil {
 				return err
 			}
@@ -435,10 +479,17 @@ const deploymentFrom = ` FROM deployments d JOIN services s ON s.id = d.service_
 func (s *server) scanDeployment(row pgx.Row) (Deployment, error) {
 	var d Deployment
 	var domain *string
-	err := row.Scan(&d.ID, &d.ServiceID, &d.Status, &d.Trigger, &d.Reason, &d.RollbackOf, &d.Image, &d.Config,
+	var config []byte
+	err := row.Scan(&d.ID, &d.ServiceID, &d.Status, &d.Trigger, &d.Reason, &d.RollbackOf, &d.Image, &config,
 		&d.Container, &d.HostPort, &d.Instances, &d.SourceKey, &d.PromotedFrom, &d.ApprovedAt, &d.Error, &d.CreatedAt, &d.UpdatedAt, &d.Service, &d.ServiceType, &domain, &d.Environment, &d.Project, &d.WorkspaceID, &d.Git, &d.ImagePruned)
+	if err != nil {
+		return d, notFound(err)
+	}
 	if domain != nil {
 		d.URL = s.appURL(*domain)
+	}
+	if err := s.keys.openJSON(context.Background(), d.WorkspaceID, kindConfig, config, &d.Config); err != nil {
+		return d, err
 	}
 	d.ConfigVars = slices.Sorted(maps.Keys(d.Config.Variables))
 	d.HasSource = d.SourceKey != ""
@@ -506,8 +557,12 @@ func (s *server) setImage(ctx context.Context, id, image string) error {
 	return err
 }
 
-func (s *server) setConfig(ctx context.Context, id string, cfg DeployConfig) error {
-	_, err := s.db.Exec(ctx, `UPDATE deployments SET config = $2, updated_at = now() WHERE id = $1`, id, cfg)
+func (s *server) setConfig(ctx context.Context, d Deployment, cfg DeployConfig) error {
+	sealed, err := s.keys.sealJSON(ctx, d.WorkspaceID, kindConfig, cfg)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(ctx, `UPDATE deployments SET config = $2, updated_at = now() WHERE id = $1`, d.ID, sealed)
 	return err
 }
 

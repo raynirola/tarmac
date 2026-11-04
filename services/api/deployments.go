@@ -59,7 +59,7 @@ func (s *server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := "sources/" + newID() + ".tar.gz"
-	if _, err := s.store.putFile(ctx, sourcesBucket, key, archive.Name()); err != nil {
+	if _, err := s.putSealed(ctx, svc.env.project.WorkspaceID, sourcesBucket, key, archive.Name()); err != nil {
 		slog.Warn("keeping source archive; this deployment can't be rebuilt or promoted", "err", err)
 		key = ""
 	}

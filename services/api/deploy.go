@@ -182,7 +182,7 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 			return err
 		}
 	}
-	if err := s.setConfig(ctx, d.ID, *cfg); err != nil {
+	if err := s.setConfig(ctx, d, *cfg); err != nil {
 		return err
 	}
 

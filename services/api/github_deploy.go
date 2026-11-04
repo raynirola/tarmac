@@ -101,7 +101,7 @@ func (s *server) repoLink(ctx context.Context, serviceID string) (*RepoLink, err
 
 // prepareSource downloads a commit, keeps it as the deployment's source archive and
 // unpacks rootDir of it for the build. It returns the build directory and archive key.
-func (s *server) prepareSource(ctx context.Context, c GitCommit, rootDir string) (src, key string, err error) {
+func (s *server) prepareSource(ctx context.Context, wsID string, c GitCommit, rootDir string) (src, key string, err error) {
 	builds := filepath.Join(s.dataDir, "builds")
 	download := filepath.Join(builds, "github-"+newID()+".tar.gz")
 	defer os.Remove(download)
@@ -135,7 +135,7 @@ func (s *server) prepareSource(ctx context.Context, c GitCommit, rootDir string)
 		return "", "", err
 	}
 	key = "sources/" + newID() + ".tar.gz"
-	if _, err := s.store.putFile(ctx, sourcesBucket, key, archive); err != nil {
+	if _, err := s.putSealed(ctx, wsID, sourcesBucket, key, archive); err != nil {
 		slog.Warn("keeping source archive; this deployment can't be rebuilt or promoted", "err", err)
 		key = ""
 	}
@@ -217,7 +217,7 @@ func (s *server) deployCommit(ctx context.Context, svc Service, c GitCommit, roo
 		slog.Warn("creating a GitHub deployment; deploying without one", "repo", c.Repo, "err", err)
 	}
 	c.Deployment = id
-	src, key, err := s.prepareSource(ctx, c, rootDir)
+	src, key, err := s.prepareSource(ctx, svc.env.project.WorkspaceID, c, rootDir)
 	if err != nil {
 		s.failedCommit(ctx, svc, c, err)
 		return nil, err

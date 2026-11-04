@@ -40,6 +40,7 @@ type service struct {
 	Replicas       int               `json:"replicas"`
 	BackupSchedule string            `json:"backup_schedule"`
 	ReadReplicas   int               `json:"read_replicas"`
+	PITR           bool              `json:"pitr"`
 	Settings       map[string]string `json:"settings"`
 	SettingDefs    []struct {
 		Key, Description, Default string

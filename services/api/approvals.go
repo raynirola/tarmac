@@ -13,7 +13,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -26,8 +25,12 @@ import (
 
 // awaitApproval parks a deployment until it's approved, saving what it would run.
 func (s *server) awaitApproval(ctx context.Context, d Deployment, svc Service, plan deployPlan) error {
+	sealed, err := s.keys.sealJSON(ctx, d.WorkspaceID, kindPlan, plan)
+	if err != nil {
+		return err
+	}
 	if _, err := s.db.Exec(ctx, `UPDATE deployments SET status = $2, plan = $3, updated_at = now() WHERE id = $1`,
-		d.ID, statusAwaiting, plan); err != nil {
+		d.ID, statusAwaiting, sealed); err != nil {
 		return err
 	}
 	s.notifyDeployment(ctx, d, "deploy.awaiting_approval",
@@ -61,12 +64,12 @@ func (s *server) approve(ctx context.Context, id string) (Deployment, error) {
 	if err != nil {
 		return Deployment{}, err
 	}
-	var plan deployPlan
-	if err := json.Unmarshal(raw, &plan); err != nil {
-		return Deployment{}, err
-	}
 	d, err := s.getDeployment(ctx, id)
 	if err != nil {
+		return d, err
+	}
+	var plan deployPlan
+	if err := s.keys.openJSON(ctx, d.WorkspaceID, kindPlan, raw, &plan); err != nil {
 		return d, err
 	}
 	s.appendLog(id, "==> approved\n")
@@ -90,11 +93,11 @@ func (s *server) reject(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	var plan deployPlan
-	if json.Unmarshal(raw, &plan) == nil && plan.Src != "" {
-		os.RemoveAll(plan.Src)
-	}
 	if d, err := s.getDeployment(ctx, id); err == nil {
+		var plan deployPlan
+		if s.keys.openJSON(ctx, d.WorkspaceID, kindPlan, raw, &plan) == nil && plan.Src != "" {
+			os.RemoveAll(plan.Src)
+		}
 		s.notifyDeployment(ctx, d, "deploy.rejected", fmt.Sprintf("%s rejected deployment %s", actor(ctx), id), map[string]any{"by": actor(ctx)})
 	}
 	return s.appendLog(id, "==> rejected\n")

@@ -80,6 +80,9 @@ type Service struct {
 	ReadReplicas     int                 `json:"read_replicas,omitempty"`
 	SettingOverrides map[string]string   `json:"-"` // engine settings changed from their defaults
 	HealthcheckPath  string              `json:"healthcheck_path,omitempty"`
+	PITR             bool                `json:"pitr,omitempty"`                  // point-in-time restore: the log is archived continuously
+	PITRSince        *time.Time          `json:"pitr_since,omitempty"`            // archiving started
+	PITRBaseBackupAt *time.Time          `json:"pitr_base_backup_at,omitempty"`   // the latest base backup
 	Status           string              `json:"status"`
 	Error            string              `json:"error,omitempty"`
 	CreatedAt        time.Time           `json:"created_at"`

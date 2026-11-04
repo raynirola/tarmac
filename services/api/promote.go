@@ -29,7 +29,7 @@ func (s *server) rebuildFrom(ctx context.Context, d Deployment, svc Service, tri
 	if d.SourceKey == "" {
 		return nil, conflictf("deployment %s has no saved source (it wasn't an upload, or predates source archives)", d.ID)
 	}
-	rc, err := s.store.get(ctx, sourcesBucket, d.SourceKey)
+	rc, err := s.getOpened(ctx, d.WorkspaceID, sourcesBucket, d.SourceKey)
 	if err != nil {
 		return nil, err
 	}

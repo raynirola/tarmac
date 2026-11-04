@@ -199,7 +199,23 @@ func (s *server) alertRules(ctx context.Context, serviceID string) ([]AlertRule,
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, scanAlert)
+	rules, err := pgx.CollectRows(rows, scanAlert)
+	if err != nil {
+		return nil, err
+	}
+	for i := range rules {
+		if rules[i].WebhookURL == "" {
+			continue
+		}
+		ws, err := s.keys.workspaceOf(ctx, scopeService, rules[i].serviceID)
+		if err == nil {
+			rules[i].WebhookURL, err = s.keys.openString(ctx, ws, kindAlert, rules[i].WebhookURL)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return rules, nil
 }
 
 func (s *server) alertEvents(ctx context.Context, ruleID string) ([]AlertEvt, error) {
@@ -362,8 +378,15 @@ func (s *server) handleAddAlert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := "alr_" + newID()
+	hook := req.WebhookURL
+	if hook != "" {
+		if hook, err = s.keys.sealString(r.Context(), svc.env.project.WorkspaceID, kindAlert, hook); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
 	if _, err := s.db.Exec(r.Context(), `INSERT INTO alert_rules (id, service_id, metric, threshold, window_minutes, webhook_url)
-		VALUES ($1, $2, $3, $4, $5, $6)`, id, svc.ID, req.Metric, req.Threshold, req.WindowMinutes, req.WebhookURL); err != nil {
+		VALUES ($1, $2, $3, $4, $5, $6)`, id, svc.ID, req.Metric, req.Threshold, req.WindowMinutes, hook); err != nil {
 		writeErr(w, err)
 		return
 	}

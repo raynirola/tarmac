@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"sort"
+	"time"
 )
 
 // Credentials are whatever an engine needs to connect: user, password, database name...
@@ -27,6 +28,8 @@ type Container struct {
 
 	// Entrypoint, if set, replaces the image's; e.g. /bin/sh -c to write a config file first.
 	Entrypoint string
+	// ExtraHosts are added to the container's /etc/hosts, e.g. host.docker.internal:host-gateway.
+	ExtraHosts []string
 }
 
 // Initializer is optionally implemented by engines that need setup once the server is
@@ -137,6 +140,41 @@ type Replicable interface {
 	ReplicaReadyCheck(c Credentials) []string
 	// ReplicaEnv returns the variables for reaching the replicas at host:port.
 	ReplicaEnv(c Credentials, host string, port int) map[string]string
+}
+
+// PointInTime is optionally implemented by engines that can be restored to any moment:
+// they ship their write-ahead log continuously to an archive in object storage, plus
+// periodic base backups. Restores always go to a new database, recovered from a base
+// backup and the log up to the moment asked for. archive is the archiver's environment
+// (where the archive is, its encryption key), set by the platform.
+type PointInTime interface {
+	// ArchiverImage is the image (and the Dockerfile that builds it) with the archiver.
+	ArchiverImage(version string) (image, dockerfile string)
+	// Archive configures spec to archive continuously.
+	Archive(spec *Container, c Credentials, archive map[string]string)
+	// BaseBackup, run inside the container, takes a base backup.
+	BaseBackup() []string
+	// Retain, run inside the container, deletes all but the newest keep base backups and
+	// the log before them.
+	Retain(keep int) []string
+	// ListBackups, run with the archive's environment, prints the base backups as JSON:
+	// [{"backup_name": ..., "finish_time": ...}].
+	ListBackups() []string
+	// DeleteArchive, run with the archive's environment, deletes the whole archive.
+	DeleteArchive() []string
+	// SwitchLog, run inside the container, sends the current log segment to the archive.
+	SwitchLog(c Credentials) []string
+	// ArchiverStatus, run inside the container, prints "archived failed last-archived-time".
+	ArchiverStatus(c Credentials) []string
+	// Recover configures spec's first start to restore base backup backup from the
+	// archive described by from, replay the log to target, then promote and archive to
+	// its own archive. Later starts are normal starts.
+	Recover(spec *Container, from map[string]string, backup string, target time.Time)
+	// Recovered, run inside the container, exits 0 once recovery finished and the
+	// database accepts writes.
+	Recovered(c Credentials) []string
+	// FinishRecovery, run inside the container, removes the recovery settings.
+	FinishRecovery(c Credentials) [][]string
 }
 
 var registry = map[string]Engine{}

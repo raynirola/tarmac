@@ -48,7 +48,7 @@ func (o objectStore) do(ctx context.Context, method, url string, body io.Reader,
 
 // ensureBuckets creates the platform's buckets if they don't exist.
 func (o objectStore) ensureBuckets(ctx context.Context) error {
-	for _, b := range []string{sourcesBucket, backupsBucket} {
+	for _, b := range []string{sourcesBucket, backupsBucket, walBucket} {
 		resp, err := o.do(ctx, http.MethodPut, strings.TrimRight(o.endpoint, "/")+"/"+b, nil, 0)
 		if err != nil && !strings.Contains(err.Error(), "BucketAlreadyExists") && !strings.Contains(err.Error(), "BucketAlreadyOwnedByYou") {
 			return err

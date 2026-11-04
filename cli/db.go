@@ -26,6 +26,8 @@ func dbCmd(args []string) error {
 	into := flags.String("into", "", "restore into this database instead (same engine; -e for another environment)")
 	keep := flags.Int("keep", 0, "scheduled backups to keep")
 	yes := flags.Bool("yes", false, "don't ask for confirmation")
+	toTime := flags.String("to-time", "", `point-in-time restore: the moment, e.g. "2026-11-04 08:39:09" (UTC)`)
+	toEnv := flags.String("to-env", "", "point-in-time restore: the environment for the restored database (default: the same)")
 	pos := parseFlags(flags, args)
 	t := tf.resolve(".")
 
@@ -114,6 +116,9 @@ func dbCmd(args []string) error {
 		if svc.ReadReplicas > 0 {
 			fmt.Fprintf(tw, "Read replicas:\t%d, at %s-replica\n", svc.ReadReplicas, svc.Name)
 		}
+		if svc.Engine == "postgres" {
+			fmt.Fprintf(tw, "Point-in-time restore:\t%s\n", map[bool]string{true: "on (neo db pitr " + svc.Name + ")", false: "off"}[svc.PITR])
+		}
 		for _, d := range svc.SettingDefs {
 			fmt.Fprintf(tw, "%s:\t%s\n", d.Key, orQuote(svc.Settings[d.Key]))
 		}
@@ -190,8 +195,14 @@ func dbCmd(args []string) error {
 		return tw.Flush()
 
 	case "restore":
+		if *toTime != "" {
+			if len(pos) != 1 {
+				return errors.New(`usage: neo db restore <database> --to-time "2026-11-04 08:39:09" [--into new-name] [--to-env env]`)
+			}
+			return restorePointInTime(target{t.Project, t.Environment, pos[0]}, *toTime, *into, *toEnv)
+		}
 		if len(pos) != 1 {
-			return errors.New("usage: neo db restore <backup> [-e env --into database] [--yes]")
+			return errors.New("usage: neo db restore <backup> [-e env --into database] [--yes], or neo db restore <database> --to-time <time>")
 		}
 		req := map[string]string{"service": *into}
 		where := "the database it came from"
@@ -266,6 +277,28 @@ func dbCmd(args []string) error {
 		}
 		return nil
 
+	case "pitr":
+		if len(pos) == 2 && (pos[1] == "on" || pos[1] == "off") {
+			if pos[1] == "off" {
+				if err := confirm("This turns off point-in-time restore for "+pos[0]+" and deletes its archive.", pos[0], *yes); err != nil {
+					return err
+				}
+			}
+			if err := sendJSON(http.MethodPut, target{t.Project, t.Environment, pos[0]}.servicePath()+"/pitr", map[string]bool{"enabled": pos[1] == "on"}, nil); err != nil {
+				return err
+			}
+			if pos[1] == "on" {
+				fmt.Printf("Turning on point-in-time restore for %s: it restarts (a few seconds) to archive its log continuously,\nthen takes its first base backup. Check with: neo db pitr %s\n", pos[0], pos[0])
+			} else {
+				fmt.Printf("Point-in-time restore is off for %s, and its archive is being deleted.\n", pos[0])
+			}
+			return nil
+		}
+		if len(pos) != 1 {
+			return errors.New("usage: neo db pitr <name> [on | off]")
+		}
+		return pitrStatus(target{t.Project, t.Environment, pos[0]})
+
 	case "backup-schedule":
 		if len(pos) != 2 {
 			return errors.New(`usage: neo db backup-schedule <name> "<cron, UTC>" [--keep 7]   ("" turns it off)`)
@@ -321,4 +354,84 @@ func orDash(s string) string {
 		return "-"
 	}
 	return s
+}
+
+type pitrState struct {
+	Enabled, Provisioning bool
+	Since, Earliest       *time.Time
+	Latest                *time.Time
+	LastBaseAt            *time.Time `json:"last_base_backup_at"`
+	Archived, Failed      int
+	BaseBackups           []struct {
+		Name     string
+		Finished time.Time
+	} `json:"base_backups"`
+}
+
+func pitrStatus(t target) error {
+	var st pitrState
+	if err := getJSON(t.servicePath()+"/pitr", &st); err != nil {
+		return err
+	}
+	if !st.Enabled {
+		fmt.Printf("Point-in-time restore is off for %s. Turn it on: neo db pitr %s on\n", t.Service, t.Service)
+		return nil
+	}
+	tw := table()
+	fmt.Fprintf(tw, "Point-in-time restore:\ton since %s\n", local(st.Since))
+	switch {
+	case st.Earliest == nil && st.Provisioning:
+		fmt.Fprintf(tw, "Restorable:\tnot yet: restarting to archive, then the first base backup\n")
+	case st.Earliest == nil:
+		fmt.Fprintf(tw, "Restorable:\tnot yet: waiting for the first base backup\n")
+	default:
+		fmt.Fprintf(tw, "Restorable:\tany moment from %s to now\n", local(st.Earliest))
+	}
+	fmt.Fprintf(tw, "Log archived:\t%d segments, last %s\n", st.Archived, local(st.Latest))
+	if st.Failed > 0 {
+		fmt.Fprintf(tw, "Archive failures:\t%d (check the database's logs)\n", st.Failed)
+	}
+	fmt.Fprintf(tw, "Base backups:\t%d (daily; a week is kept)\n", len(st.BaseBackups))
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	fmt.Printf("\nRestore into a new database: neo db restore %s --to-time \"%s\"\n", t.Service, time.Now().UTC().Add(-10*time.Minute).Format("2006-01-02 15:04:05"))
+	return nil
+}
+
+func local(t *time.Time) string {
+	if t == nil {
+		return "-"
+	}
+	return t.Local().Format("Jan 02 15:04:05 MST")
+}
+
+// restorePointInTime makes a new database from t as it was at when, and waits for it.
+func restorePointInTime(t target, when, name, toEnv string) error {
+	var svc service
+	if err := sendJSON(http.MethodPost, t.servicePath()+"/pitr/restore", map[string]string{"time": when, "name": name, "environment": toEnv}, &svc); err != nil {
+		return err
+	}
+	env := t.Environment
+	if toEnv != "" {
+		env = toEnv
+	}
+	fmt.Printf("Restoring %s as it was at %s into a new database, %s/%s.\nFetching a base backup and replaying the log", t.Service, when, env, svc.Name)
+	dst := target{t.Project, env, svc.Name}
+	for {
+		time.Sleep(2 * time.Second)
+		if err := getJSON(dst.servicePath(), &svc); err != nil {
+			return err
+		}
+		switch svc.Status {
+		case "ready":
+			fmt.Printf("\n✓ %s is ready, with %s's data as of %s. %s keeps running unchanged.\n", svc.Name, t.Service, when, t.Service)
+			fmt.Printf("  Point a service at it: neo db unlink %s --from <service> && neo db link %s --to <service>\n", t.Service, svc.Name)
+			return nil
+		case "failed":
+			fmt.Println()
+			return fmt.Errorf("restoring failed: %s", svc.Error)
+		}
+		fmt.Print(".")
+	}
 }

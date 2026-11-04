@@ -147,7 +147,11 @@ func (s *server) channels(ctx context.Context, wsID string) ([]Channel, error) {
 		return nil, err
 	}
 	for i := range chans {
-		chans[i].URL = maskURL(chans[i].URL)
+		plain, err := s.keys.openString(ctx, wsID, kindChannel, chans[i].URL)
+		if err != nil {
+			return nil, err
+		}
+		chans[i].URL = maskURL(plain)
 		if chans[i].Deliveries, err = s.deliveries(ctx, chans[i].ID, 5); err != nil {
 			return nil, err
 		}
@@ -218,8 +222,18 @@ func (s *server) addChannel(ctx context.Context, req channelRequest) (Channel, e
 	if c.Kind == "webhook" {
 		c.Secret, _ = newSecret("neows_")
 	}
-	_, err := s.db.Exec(ctx, `INSERT INTO notification_channels (id, workspace_id, name, kind, url, secret, events, project_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, c.ID, wsFrom(ctx), c.Name, c.Kind, req.URL, c.Secret, events, projectID)
+	sealedURL, err := s.keys.sealString(ctx, wsFrom(ctx), kindChannel, req.URL)
+	if err != nil {
+		return c, err
+	}
+	sealedSecret := ""
+	if c.Secret != "" {
+		if sealedSecret, err = s.keys.sealString(ctx, wsFrom(ctx), kindChannel, c.Secret); err != nil {
+			return c, err
+		}
+	}
+	_, err = s.db.Exec(ctx, `INSERT INTO notification_channels (id, workspace_id, name, kind, url, secret, events, project_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, c.ID, wsFrom(ctx), c.Name, c.Kind, sealedURL, sealedSecret, events, projectID)
 	if uniqueViolation(err, "notification_channels_workspace_id_name_key") {
 		return c, conflictf("there's already a channel named %s", c.Name)
 	}
@@ -260,7 +274,10 @@ func (s *server) emit(ev event) {
 		type target struct{ id, kind, url, secret string }
 		targets, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (target, error) {
 			var t target
-			return t, row.Scan(&t.id, &t.kind, &t.url, &t.secret)
+			if err := row.Scan(&t.id, &t.kind, &t.url, &t.secret); err != nil {
+				return t, err
+			}
+			return t, s.openChannel(ctx, ev.workspaceID, &t.url, &t.secret)
 		})
 		if err != nil {
 			slog.Warn("loading notification channels", "err", err)
@@ -443,6 +460,9 @@ func (s *server) testChannel(ctx context.Context, id string) (Delivery, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Delivery{}, notFoundf("no notification channel %s", id)
 	}
+	if err == nil {
+		err = s.openChannel(ctx, wsFrom(ctx), &target, &secret)
+	}
 	if err != nil {
 		return Delivery{}, err
 	}
@@ -458,4 +478,16 @@ func (s *server) handleTestChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, d)
+}
+
+// openChannel decrypts a channel's URL and signing secret in place.
+func (s *server) openChannel(ctx context.Context, wsID string, url, secret *string) error {
+	var err error
+	if *url, err = s.keys.openString(ctx, wsID, kindChannel, *url); err != nil {
+		return err
+	}
+	if *secret != "" {
+		*secret, err = s.keys.openString(ctx, wsID, kindChannel, *secret)
+	}
+	return err
 }

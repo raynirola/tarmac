@@ -38,8 +38,10 @@ type server struct {
 	store           objectStore
 	logins          *loginLimiter
 	mail            mailer
+	keys            *keyring   // encryption at rest (crypto.go)
 	github          *githubApp // nil unless the GitHub App is configured
 	oauthStates     sync.Map   // nonce → oauthState, for GitHub sign-in and connection flows
+	recoveries      sync.Map   // service ID → recovery: databases being restored to a point in time
 	dashboardURL    string        // where invitation links point
 	sourceRetention time.Duration // source archives older than this are deleted
 }
@@ -85,6 +87,16 @@ func main() {
 		mail:         newMailer(),
 		dashboardURL: env("DASHBOARD_URL", "http://localhost:8080"),
 	}
+	if s.keys, err = loadKeyring(db, s.dataDir); err != nil {
+		fatal("encryption keys", err)
+	}
+	vault = s.keys
+	if err := s.keys.rewrap(ctx); err != nil {
+		fatal("rewrapping workspace keys", err)
+	}
+	if err := s.encryptLegacy(ctx); err != nil {
+		fatal("encrypting existing secrets", err)
+	}
 	if s.github, err = loadGitHubApp(); err != nil {
 		fatal("GitHub App", err)
 	}
@@ -98,6 +110,8 @@ func main() {
 	}
 	if err := s.store.ensureBuckets(ctx); err != nil {
 		slog.Warn("object storage unavailable; source archives and backups are off", "err", err)
+	} else {
+		go s.encryptLegacyObjects()
 	}
 	if err := s.recoverInterrupted(ctx); err != nil {
 		fatal("recover interrupted work", err)
@@ -110,6 +124,7 @@ func main() {
 	go s.runAlerts()
 	go s.runReaper()
 	go s.runBuildCleanup()
+	go s.runPITRBackups()
 
 	rt := &router{mux: http.NewServeMux(), s: s}
 	const (
@@ -150,6 +165,9 @@ func main() {
 	rt.HandleFunc("GET "+svcPath+"/backups", s.handleListBackups)
 	rt.HandleFunc("POST "+svcPath+"/backups", s.handleStartBackup)
 	rt.HandleFunc("GET /v1/backups/{id}", s.handleGetBackup)
+	rt.HandleFunc("GET "+svcPath+"/pitr", s.handlePITR)
+	rt.HandleFunc("PUT "+svcPath+"/pitr", s.handleSetPITR)
+	rt.HandleFunc("POST "+svcPath+"/pitr/restore", s.handleRestorePITR)
 	rt.HandleFunc("POST /v1/backups/{id}/restore", s.handleRestore)
 	rt.HandleFunc("GET "+svcPath+"/logs", s.handleServiceLogs)
 	rt.HandleFunc("GET "+svcPath+"/logs/search", s.handleSearchServiceLogs)

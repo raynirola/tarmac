@@ -112,8 +112,15 @@ Needs Stripe (test-mode keys to start).
 
 - **Plans, prices and spend limits** on top of 4a's usage, invoiced through Stripe, with usage alerts through 4b's channels.
 
+## Phase 5a: Encryption at rest and point-in-time restore ✓
+
+- **Envelope encryption**: a master key (`NEO_MASTER_KEYS`, else `var/keys/master.key`, made on first start) wraps a data key per workspace. Those keys encrypt, with AES-256-GCM bound to the workspace and the kind of value: variable values, database credentials, deployment config snapshots and saved approval plans, notification and alert webhook URLs and signing secrets. Backups and source archives in object storage are encrypted in 64KiB authenticated chunks. Existing plaintext was encrypted on upgrade.
+- **Rotation**: list a new master key first and keep the old one; on start, workspace keys are rewrapped (data isn't re-encrypted). Once rewrapped, the old key can go.
+- **Crypto-shredding**: deleting a workspace deletes its key, so its data left in database backups or object storage can't be decrypted.
+- **Point-in-time restore for Postgres** (`neo db pitr db on`), through an optional `PointInTime` engine interface: WAL-G (pinned, checksum-verified) in the database's image ships the write-ahead log to object storage continuously (at most a minute behind, `archive_timeout`), encrypted with a key derived from the workspace's; base backups are taken daily and a week is kept. `neo db restore db --to-time "2026-11-04 08:39:09" [--into name] [--to-env env]` (or the database page) makes a new database recovered to that moment, which archives on its own from then on; the original keeps running. Turning it off, or deleting the database, deletes the archive.
+
+Not covered yet: object storage itself has no per-workspace credentials locally (encryption keeps other workspaces from reading, not from deleting), cache mounts declared in users' own Dockerfiles are shared, and the master key lives on disk rather than in a KMS. These belong with the production runtime.
+
 ## Phase 5: Production runtime
 
-Also: point-in-time restore for Postgres (continuous WAL archiving).
-
-From the [system design](../../neocloud-paas-system-design.md): Firecracker microVMs, a multi-host scheduler, anycast edge, regional cells, and encryption of secrets at rest.
+From the [system design](../../neocloud-paas-system-design.md): Firecracker microVMs, a multi-host scheduler, anycast edge with real TLS, regional cells, a KMS for the master key, and per-workspace storage credentials and builders.

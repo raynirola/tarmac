@@ -118,10 +118,10 @@ func TestPrepareSource(t *testing.T) {
 
 	data := t.TempDir()
 	os.MkdirAll(filepath.Join(data, "builds"), 0o755)
-	s := &server{dataDir: data, github: testApp(t, api.URL), store: objectStore{endpoint: "http://127.0.0.1:1"}}
+	s := &server{dataDir: data, github: testApp(t, api.URL), store: objectStore{endpoint: "http://127.0.0.1:1"}, keys: testKeyring("ws_test")}
 	c := GitCommit{Repo: "acme/shop", SHA: "abc1234", Installation: 42}
 
-	src, _, err := s.prepareSource(context.Background(), c, "apps/web")
+	src, _, err := s.prepareSource(context.Background(), "ws_test", c, "apps/web")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestPrepareSource(t *testing.T) {
 	}
 
 	// A whole-repository build, and its source archive round-trips through the extractor.
-	src, _, err = s.prepareSource(context.Background(), c, "")
+	src, _, err = s.prepareSource(context.Background(), "ws_test", c, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestPrepareSource(t *testing.T) {
 		}
 	}
 
-	if _, _, err := s.prepareSource(context.Background(), c, "nope"); err == nil || !strings.Contains(err.Error(), "no directory nope") {
+	if _, _, err := s.prepareSource(context.Background(), "ws_test", c, "nope"); err == nil || !strings.Contains(err.Error(), "no directory nope") {
 		t.Errorf("missing subdirectory: got %v", err)
 	}
 }

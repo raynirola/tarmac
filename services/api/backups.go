@@ -141,7 +141,7 @@ func (s *server) dumpTo(ctx context.Context, svc Service, b engines.Backuper, ke
 	if err := errors.Join(err, f.Close()); err != nil {
 		return 0, fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
 	}
-	return s.store.putFile(ctx, backupsBucket, key, f.Name())
+	return s.putSealed(ctx, svc.env.project.WorkspaceID, backupsBucket, key, f.Name())
 }
 
 // restoreBackup replaces target's data with backup b. It's synchronous.
@@ -167,7 +167,7 @@ func (s *server) restoreBackup(ctx context.Context, b Backup, target Service) er
 	eng, _ := backuper(target)
 	ctx, cancel := context.WithTimeout(ctx, restoreTimeout)
 	defer cancel()
-	rc, err := s.store.get(ctx, backupsBucket, b.ObjectKey)
+	rc, err := s.getOpened(ctx, src.env.project.WorkspaceID, backupsBucket, b.ObjectKey)
 	if err != nil {
 		return err
 	}

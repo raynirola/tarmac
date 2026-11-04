@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func init() { Register(postgres{}) }
@@ -117,4 +118,104 @@ func (p postgres) ReplicaEnv(c Credentials, host string, port int) map[string]st
 		"PGHOST_READ":       host,
 		"DB_READ_HOST":      host, // Laravel: 'read' => ['host' => env('DB_READ_HOST')]
 	}
+}
+
+// --- point-in-time restore, with WAL-G (https://github.com/wal-g/wal-g)
+
+const (
+	walgVersion = "v3.0.9"
+	// sha256 of wal-g-pg-24.04-<arch>.tar.gz, from the release's .sha256 files
+	walgSHA256Arm64 = "cb37c5f8391bd8ef2efceeb9c6995059c0abf2fa74b9b717b42a16a7c93cfde1"
+	walgSHA256Amd64 = "444ce216230c254edef803e098a59a1746806da3e0d55671d7b0f0082db14ef4"
+)
+
+func (postgres) ArchiverImage(version string) (string, string) {
+	return "neo/postgres-walg:" + version + "-" + walgVersion, `FROM postgres:` + version + `
+ARG TARGETARCH
+RUN set -eu; \
+  case "$TARGETARCH" in \
+    arm64) arch=aarch64; sum=` + walgSHA256Arm64 + ` ;; \
+    amd64) arch=amd64; sum=` + walgSHA256Amd64 + ` ;; \
+    *) echo "no WAL-G build for $TARGETARCH" >&2; exit 1 ;; \
+  esac; \
+  apt-get update; apt-get install -y --no-install-recommends ca-certificates curl; \
+  curl -fsSL -o /tmp/walg.tar.gz "https://github.com/wal-g/wal-g/releases/download/` + walgVersion + `/wal-g-pg-24.04-$arch.tar.gz"; \
+  echo "$sum  /tmp/walg.tar.gz" | sha256sum -c -; \
+  tar -xzf /tmp/walg.tar.gz -C /tmp; \
+  install -m 0755 "/tmp/wal-g-pg-24.04-$arch" /usr/local/bin/wal-g; \
+  rm -rf /tmp/walg.tar.gz "/tmp/wal-g-pg-24.04-$arch"; \
+  apt-get purge -y curl; apt-get autoremove -y; rm -rf /var/lib/apt/lists/*; \
+  wal-g --version
+`
+}
+
+// archive_timeout bounds how much can be lost: at most a minute of changes.
+var archiveArgs = []string{"postgres", "-c", "archive_mode=on", "-c", "archive_command=wal-g wal-push %p", "-c", "archive_timeout=60"}
+
+func (postgres) Archive(spec *Container, c Credentials, archive map[string]string) {
+	for k, v := range archive {
+		spec.Env[k] = v
+	}
+	// For wal-g backup-push, which connects over the local socket.
+	spec.Env["PGHOST"], spec.Env["PGUSER"], spec.Env["PGDATABASE"] = "/var/run/postgresql", c["user"], c["database"]
+	spec.Args = archiveArgs
+}
+
+func (postgres) BaseBackup() []string { return []string{"sh", "-c", `exec wal-g backup-push "$PGDATA"`} }
+
+func (postgres) Retain(keep int) []string {
+	return []string{"wal-g", "delete", "retain", "FULL", strconv.Itoa(keep), "--confirm"}
+}
+
+func (postgres) ListBackups() []string { return []string{"wal-g", "backup-list", "--json", "--detail"} }
+
+func (postgres) DeleteArchive() []string {
+	return []string{"wal-g", "delete", "everything", "FORCE", "--confirm"}
+}
+
+func (postgres) SwitchLog(c Credentials) []string {
+	return []string{"psql", "-U", c["user"], "-d", c["database"], "-qtAc", "select pg_switch_wal()"}
+}
+
+func (postgres) ArchiverStatus(c Credentials) []string {
+	return []string{"psql", "-U", c["user"], "-d", c["database"], "-tAc",
+		`select archived_count, failed_count, coalesce(to_char(last_archived_time at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), '-') from pg_stat_archiver`}
+}
+
+// The recovering container's first start: fetch the base backup into the empty data
+// directory, then let Postgres replay the log from the source archive up to the target
+// and promote. The source archive's settings are passed as NEO_FROM_* variables.
+const postgresRecoverScript = `set -e
+if [ ! -s "$PGDATA/PG_VERSION" ]; then
+  mkdir -p "$PGDATA" && chown postgres:postgres "$PGDATA" && chmod 700 "$PGDATA"
+  gosu postgres env WALG_S3_PREFIX="$NEO_FROM_PREFIX" WALG_LIBSODIUM_KEY="$NEO_FROM_KEY" wal-g backup-fetch "$PGDATA" "$NEO_FROM_BACKUP"
+  gosu postgres touch "$PGDATA/recovery.signal"
+  {
+    echo "restore_command = 'env WALG_S3_PREFIX=$NEO_FROM_PREFIX WALG_LIBSODIUM_KEY=$NEO_FROM_KEY wal-g wal-fetch %f %p'"
+    echo "recovery_target_time = '$NEO_TARGET_TIME'"
+    echo "recovery_target_action = 'promote'"
+  } >> "$PGDATA/postgresql.auto.conf"
+fi
+exec docker-entrypoint.sh "$@"`
+
+func (postgres) Recover(spec *Container, from map[string]string, backup string, target time.Time) {
+	spec.Env["NEO_FROM_PREFIX"], spec.Env["NEO_FROM_KEY"] = from["WALG_S3_PREFIX"], from["WALG_LIBSODIUM_KEY"]
+	spec.Env["NEO_FROM_BACKUP"], spec.Env["NEO_TARGET_TIME"] = backup, target.UTC().Format("2006-01-02 15:04:05.999999-07")
+	spec.Entrypoint = "/bin/sh"
+	spec.Args = append([]string{"-c", postgresRecoverScript, "recover"}, spec.Args...)
+}
+
+func (postgres) Recovered(c Credentials) []string {
+	return []string{"sh", "-c", `[ "$(psql -U ` + c["user"] + ` -d ` + c["database"] + ` -tAc 'select pg_is_in_recovery()')" = f ]`}
+}
+
+// FinishRecovery drops the recovery settings (ALTER SYSTEM can't share a transaction, so
+// each runs on its own).
+func (postgres) FinishRecovery(c Credentials) [][]string {
+	var cmds [][]string
+	for _, sql := range []string{"alter system reset restore_command", "alter system reset recovery_target_time",
+		"alter system reset recovery_target_action", "select pg_reload_conf()"} {
+		cmds = append(cmds, []string{"psql", "-U", c["user"], "-d", c["database"], "-qtAc", sql})
+	}
+	return cmds
 }
