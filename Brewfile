@@ -1,0 +1,8 @@
+brew "go"
+brew "just"
+brew "colima"
+brew "lima"
+brew "docker"
+brew "docker-compose"
+brew "docker-buildx"
+brew "temporal"

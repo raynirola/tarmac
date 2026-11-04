@@ -1,0 +1,8 @@
+.env
+bin/
+dist/
+node_modules/
+target/
+*.log
+.DS_Store
+.docker/contexts/

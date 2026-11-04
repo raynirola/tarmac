@@ -1,0 +1,78 @@
+# Local backing services for the neocloud control plane.
+# Runs inside the Colima VM (see `just vm-up`); ports are forwarded to the Mac.
+name: neocloud
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: neo
+      POSTGRES_PASSWORD: neo
+      POSTGRES_DB: neo
+    ports: ["5432:5432"]
+    volumes: [postgres:/var/lib/postgresql]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U neo -d neo"]
+      interval: 2s
+      retries: 30
+
+  nats:
+    image: nats:2.11-alpine
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    ports: ["4222:4222", "8222:8222"]
+    volumes: [nats:/data]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8222/healthz"]
+      interval: 2s
+      retries: 30
+
+  temporal:
+    image: temporalio/temporal:latest
+    user: root # the image's default user can't write to the named volume
+    command: ["server", "start-dev", "--ip", "0.0.0.0", "--db-filename", "/data/temporal.db"]
+    ports: ["7233:7233", "8233:8233"]
+    volumes: [temporal:/data]
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    environment:
+      CLICKHOUSE_USER: neo
+      CLICKHOUSE_PASSWORD: neo
+      CLICKHOUSE_DB: neo
+    ports: ["8123:8123", "9000:9000"]
+    volumes: [clickhouse:/var/lib/clickhouse]
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8123/ping"]
+      interval: 2s
+      retries: 30
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  # OCI registry for built app images. Host port 5050 because macOS AirPlay holds 5000.
+  registry:
+    image: registry:3
+    ports: ["5050:5000"]
+    volumes: [registry:/var/lib/registry]
+
+  # S3-compatible object storage (source tarballs, backups, WAL archive).
+  s3:
+    image: chrislusf/seaweedfs:latest
+    command: ["server", "-s3", "-dir=/data", "-ip.bind=0.0.0.0"]
+    ports: ["8333:8333", "9333:9333"]
+    volumes: [s3:/data]
+
+volumes:
+  postgres:
+  nats:
+  temporal:
+  clickhouse:
+  registry:
+  s3:
