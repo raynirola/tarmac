@@ -39,6 +39,8 @@ func (s *server) dashboardRoutes(mux *router) {
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/backup", s.actionBackup)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/pitr", s.actionSetPITR)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/vacuum", s.actionVacuum)
+	mux.HandleFunc("POST /p/{project}/{env}/{service}/keys", s.actionSetKey)
+	mux.HandleFunc("POST /p/{project}/{env}/{service}/keys/delete", s.actionDeleteKey)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/upgrade", s.actionUpgrade)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/old-data/delete", s.actionDeleteOldData)
 	mux.HandleFunc("POST /p/{project}/{env}/{service}/extensions", s.actionExtension)
@@ -211,6 +213,32 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 		data["Majors"], data["OldData"] = newerMajors(svc), oldDataVolumes(r.Context(), svc)
 		if e, ok := engines.Get(svc.Engine); ok {
 			data["EngineName"] = e.Name()
+		}
+		if e, ok := engines.Get(svc.Engine); ok && e.Category() == "cache" && svc.Status == svcReady {
+			if _, ok := e.(engines.CommandLine); ok {
+				ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+				if st, err := s.keyValueStats(ctx, svc); err == nil {
+					data["KV"] = st
+				} else {
+					data["KVErr"] = err.Error()
+				}
+				data["KVEngine"] = true
+				if need(r.Context(), roleDeveloper) == nil { // keys and values are data
+					q := r.URL.Query()
+					data["KVMatch"], data["KVCursor"] = q.Get("match"), q.Get("cursor")
+					if page, err := s.scanKeys(ctx, svc, q.Get("match"), q.Get("cursor"), 100); err == nil {
+						data["KVKeys"] = page
+					}
+					if key := q.Get("key"); key != "" {
+						if v, err := s.readKey(ctx, svc, key); err == nil {
+							data["KVValue"] = v
+						} else {
+							data["FormErr"] = err.Error()
+						}
+					}
+				}
+				cancel()
+			}
 		}
 		if svc.Engine == "postgres" && svc.Status == svcReady {
 			ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
@@ -1217,6 +1245,10 @@ if (bar && tabs.length) {
   addEventListener("hashchange", () => show(location.hash.slice(1)));
   show(location.hash.slice(1));
 }
+for (const d of document.querySelectorAll("dialog[data-autoshow]")) { // e.g. a key's value
+  d.showModal();
+  d.addEventListener("close", () => { const u = new URL(location.href); u.searchParams.delete("key"); history.replaceState(null, "", u); });
+}
 for (const d of document.querySelectorAll("dialog.modal")) {
   d.addEventListener("close", () => { if (location.hash === "#" + d.id) history.replaceState(null, "", location.pathname + location.search); });
   d.addEventListener("click", (e) => { if (e.target === d) d.close(); }); // the backdrop
@@ -1400,7 +1432,7 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
   {{if .Svc.Live}}<form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/redeploy"><button{{if ne .Svc.Type "cron"}} class="primary"{{end}}>Redeploy</button></form>{{end}}
   {{if and .Svc.Live .Svc.Live.HasSource}}<form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/rebuild"><button>Rebuild</button></form>{{end}}
 </div>{{end}}
-<nav class="tabbar" aria-label="Sections"><a href="#overview">Overview</a>{{if eq .Svc.Engine "postgres"}}<a href="#stats">Stats</a>{{end}}{{if not .Svc.Engine}}<a href="#vars">Variables</a>{{end}}{{if or .CanPITR .CanBackup}}<a href="#data">Backups</a>{{end}}<a href="#config">Settings</a><a href="#output">Logs</a></nav>
+<nav class="tabbar" aria-label="Sections"><a href="#overview">Overview</a>{{if .KVKeys}}<a href="#keys">Data</a>{{end}}{{if or (eq .Svc.Engine "postgres") .KV .KVErr}}<a href="#stats">Stats</a>{{end}}{{if not .Svc.Engine}}<a href="#vars">Variables</a>{{end}}{{if or .CanPITR .CanBackup}}<a href="#data">Backups</a>{{end}}<a href="#config">Settings</a><a href="#output">Logs</a></nav>
 {{if .Svc.Engine}}<dialog class="modal wide" id="connect" aria-labelledby="connect-title"><h2 id="connect-title">Connect to {{.Svc.Name}}</h2>
 <div class="form"><div class="full"><strong>From a service in {{.Svc.Environment}}</strong>
   <p class="hint">Link them, under Used by, to give a service every variable{{with .Injects}} ({{len .}}){{end}}; or reference one in its variables:</p>
@@ -1486,6 +1518,59 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
   <p class="hint">It redeploys with the connection variables if it's live.</p>
   {{template "modal-actions" "Link"}}</form></dialog>{{end}}{{end}}
 </section>
+{{if or .KV .KVErr}}<section class="tab" data-tab="stats">
+{{with .KVErr}}<p class="err">{{.}}</p>{{end}}
+{{with .KV}}
+<div class="tiles stats">
+  <div class="tile"><div class="label">Memory</div><div class="value">{{bytes .UsedMemory}}{{with .MemoryPct}} <span class="of">{{.}} of {{bytes $.KV.MaxMemory}}</span>{{end}}</div>
+    <div class="sub">peak {{bytes .PeakMemory}} · {{bytes .RSS}} resident{{if not .MaxMemory}} · no limit{{end}}</div></div>
+  <div class="tile"><div class="label">Keys</div><div class="value">{{.Keys}}</div><div class="sub">{{.Expired}} expired · <span{{if .Evicted}} class="bad"{{end}}>{{.Evicted}} evicted</span></div></div>
+  <div class="tile"><div class="label">Hit rate</div><div class="value">{{.HitRate}}</div><div class="sub">{{.Hits}} hits · {{.Misses}} misses</div></div>
+  <div class="tile"><div class="label">Throughput</div><div class="value">{{.OpsPerSec}} <span class="of">ops/s</span></div><div class="sub">{{.Commands}} commands since it started</div></div>
+</div>
+<div class="tiles stats">
+  <div class="tile"><div class="label">Clients</div><div class="value">{{.Clients}}</div><div class="sub">{{.Blocked}} blocked · <span{{if .Rejected}} class="bad"{{end}}>{{.Rejected}} rejected</span> · {{.Conns}} total</div></div>
+  <div class="tile"><div class="label">Slow log</div><div class="value">{{.SlowLog}}</div><div class="sub">commands slower than 10 ms</div></div>
+  <div class="tile"><div class="label">At the memory limit</div><div class="value" style="font-size:1rem;padding:.25rem 0">{{.Policy}}</div><div class="sub">fragmentation {{printf "%.2f" .Fragmentation}}</div></div>
+  <div class="tile"><div class="label">Persistence</div><div class="value{{if or (not .LastSaveOK) (and .AOF (not .LastAOFWrite))}} bad{{end}}" style="font-size:1rem;padding:.25rem 0">{{if .AOF}}append-only log{{else}}snapshots{{end}}</div>
+    <div class="sub">{{if not .LastSave.IsZero}}last snapshot {{ago .LastSave}}{{end}}{{if .ChangesSinceSave}} · {{.ChangesSinceSave}} changes since{{end}}{{if not .LastSaveOK}} · last snapshot failed{{end}}</div></div>
+</div>
+{{with .Keyspaces}}<h2>Keyspace</h2><div class="card"><table><tr><th>Database</th><th class="num">Keys</th><th class="num">Expiring</th><th class="num">Average TTL</th></tr>
+{{range .}}<tr><td><code>{{.Name}}</code></td><td class="num">{{.Keys}}</td><td class="num muted">{{.Expiring}}</td><td class="num muted">{{if .AvgTTL}}{{.AvgTTL.Round 1000000000}}{{else}}–{{end}}</td></tr>{{end}}</table></div>{{end}}
+{{with .CommandStats}}<h2>Commands</h2><div class="card scroll"><table><tr><th>Command</th><th class="num">Calls</th><th class="num">Average</th><th class="num">Total time</th></tr>
+{{range .}}<tr><td><code>{{.Name}}</code></td><td class="num">{{.Calls}}</td><td class="num muted">{{printf "%.1f" .PerCall}} µs</td><td class="num muted">{{.Total}}</td></tr>{{end}}</table></div>
+<p class="muted">Since {{$.EngineName}} {{$.KV.Version}} started, {{$.KV.UptimeText}} ago; most total time first.</p>{{end}}
+{{end}}
+</section>{{end}}
+{{with .KVKeys}}<section class="tab" data-tab="keys">
+<form class="actions console" method="get" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}#keys">
+  <input name="match" value="{{$.KVMatch}}" placeholder="keys matching a pattern, e.g. user:* or *session*" autocomplete="off" spellcheck="false"><button>Filter</button></form>
+<div class="section-head"><h2>Keys{{with $.KVMatch}} matching <code>{{.}}</code>{{end}}</h2>{{if $.CanEdit}}<button type="button" data-modal="add-key">Add key</button>{{end}}</div>
+{{if .Keys}}<div class="card"><table><tr><th>Key</th><th>Type</th><th class="num">Size</th><th class="num">TTL</th><th></th></tr>
+{{range .Keys}}<tr><td class="wrap"><a href="?match={{$.KVMatch}}&key={{.Key}}#keys"><code>{{.Key}}</code></a></td><td><span class="type">{{.Type}}</span></td>
+  <td class="num muted">{{.SizeText}}</td><td class="num muted">{{if lt .TTL 0}}–{{else}}{{.TTL}}s{{end}}</td>
+  <td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions for {{.Key}}">⋯</summary><div class="menu-body">
+    <a href="?match={{$.KVMatch}}&key={{.Key}}#keys">View</a>
+    {{if $.CanEdit}}<form method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}/keys/delete" onsubmit="return confirm('Delete ' + {{.Key}} + '?')"><input type="hidden" name="key" value="{{.Key}}"><button class="link bad">Delete</button></form>{{end}}</div></details></td></tr>{{end}}
+</table></div>{{else}}<div class="card"><p class="pad muted">No keys{{with $.KVMatch}} match <code>{{.}}</code>{{end}}.</p></div>{{end}}
+<p class="muted">{{len .Keys}} key{{if ne (len .Keys) 1}}s{{end}} shown, scanned without blocking the server.
+  {{if $.KVCursor}}<a href="?match={{$.KVMatch}}#keys">First page</a>{{end}}{{if ne .Cursor "0"}} <a href="?match={{$.KVMatch}}&cursor={{.Cursor}}#keys">Next page</a>{{end}}</p>
+{{if $.CanEdit}}<dialog class="modal wide" id="add-key" aria-labelledby="add-key-title"><form class="form" method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}/keys">
+  <h2 id="add-key-title">Add or replace a key</h2>
+  <label>Key<input name="key" required autocomplete="off" spellcheck="false" placeholder="e.g. feature:checkout"></label>
+  <label>Value<textarea name="value" rows="4" spellcheck="false"></textarea></label>
+  <label>Expires after (seconds, optional)<input name="ttl" type="number" min="0" placeholder="never"></label>
+  <p class="hint">A string value; an existing key of any type is replaced.</p>
+  {{template "modal-actions" "Save"}}</form></dialog>{{end}}
+{{with $.KVValue}}<dialog class="modal wide" id="key-value" data-autoshow aria-labelledby="key-value-title"><h2 id="key-value-title"><code>{{.Key}}</code></h2>
+<div class="form"><p class="hint full">{{.Type}}{{if ge .TTL 0}} · expires in {{.TTL}}s{{else}} · no expiry{{end}}</p>
+{{if eq .Type "string"}}<pre class="log full" style="max-height:20rem;margin:0">{{.Value}}</pre>
+{{else if .Pairs}}<div class="card full scroll" style="max-height:20rem"><table class="kv">{{range .Pairs}}<tr><td><code>{{index . 0}}</code></td><td class="wrap muted">{{index . 1}}</td></tr>{{end}}</table></div>
+{{else}}<div class="card full scroll" style="max-height:20rem"><table>{{range .Items}}<tr><td class="wrap"><code>{{.}}</code></td></tr>{{else}}<tr><td class="muted">empty</td></tr>{{end}}</table></div>{{end}}
+<p class="hint full">Large values show their first part (64 KB, or 200 items).</p></div>
+<div class="modal-actions">{{if $.CanEdit}}<form method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}/keys/delete" onsubmit="return confirm('Delete this key?')" style="margin:0 auto 0 0"><input type="hidden" name="key" value="{{.Key}}"><button class="danger">Delete</button></form>{{end}}
+  <button type="button" data-close>Close</button></div></dialog>{{end}}
+</section>{{end}}
 {{if eq .Svc.Engine "postgres"}}<section class="tab" data-tab="stats">
 {{with .PGErr}}<p class="err">{{.}}</p>{{end}}
 {{if not .PG}}{{if not .PGErr}}<p class="muted">Stats appear once {{.Svc.Name}} is ready.</p>{{end}}{{end}}
@@ -1608,11 +1693,14 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
   <span>Minor updates, with bug and security fixes, restart it on the newest {{.Svc.Version}} image with the same data: a few seconds' outage.</span></div>
   {{if .CanAdmin}}<form class="how" method="post" action="{{$svc}}/upgrade"><input type="hidden" name="version" value="{{.EngineName}} {{.Svc.Version}}"><button>Check for an update</button></form>{{end}}</div>
 {{range .Majors}}<div class="row"><div class="what"><strong>Upgrade to {{$.EngineName}} {{.}}</strong>
-  <span>Copies everything into a new {{.}} server and switches to it. Writes pause during the copy (reads keep working); the {{$.Svc.Version}} data is kept until you delete it.{{if $.Svc.PITR}} Turn off point-in-time restore first.{{end}}</span></div>
-  {{if $.CanAdmin}}<form class="how" method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}/upgrade" onsubmit="return confirm('Upgrade ' + {{$.Svc.Name}} + ' to ' + {{$.EngineName}} + ' ' + {{.}} + '? Writes pause while the data is copied.')"><input type="hidden" name="to" value="{{.}}"><button{{if $.Svc.PITR}} disabled{{end}}>Upgrade</button></form>{{end}}</div>{{end}}
+  <span>{{if eq $.Svc.Engine "postgres"}}Copies everything into a new {{.}} server and switches to it. Writes pause during the copy (reads keep working); the {{$.Svc.Version}} data is kept until you delete it.{{if $.Svc.PITR}} Turn off point-in-time restore first.{{end}}{{else}}Restarts it on {{.}} with the same data, which {{.}} reads as is: a few seconds' outage. There's no going back to {{$.Svc.Version}}.{{end}}</span></div>
+  {{if $.CanAdmin}}<form class="how" method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}/upgrade" onsubmit="return confirm('Upgrade ' + {{$.Svc.Name}} + ' to ' + {{$.EngineName}} + ' ' + {{.}} + '? Writes pause while the data is copied.')"><input type="hidden" name="to" value="{{.}}"><input type="hidden" name="engine" value="{{$.EngineName}}"><button{{if $.Svc.PITR}} disabled{{end}}>Upgrade</button></form>{{end}}</div>{{end}}
 {{with .OldData}}<div class="row"><div class="what"><strong>Previous data</strong><span>Left by an upgrade or a failover, in case you need it back: <code>{{join . ", "}}</code>.</span></div>
   {{if $.CanAdmin}}<form class="how" method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}/old-data/delete" onsubmit="return confirm('Delete the previous data for good?')"><button class="danger">Delete</button></form>{{end}}</div>{{end}}
 </div>{{end}}
+{{if .KVEngine}}<h2 id="credentials">Credentials</h2>
+<div class="card rows"><div class="row"><div class="what"><strong>Password</strong><span>Regenerating it restarts {{.Svc.Name}} with the new one (a few seconds) and redeploys linked services with it.</span></div>
+  {{if .CanAdmin}}<form class="how" method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/password/rotate" onsubmit="return confirm('Give ' + {{.Svc.Name}} + ' a new password? It restarts, and linked services redeploy.')"><button>Regenerate</button></form>{{end}}</div></div>{{end}}
 {{if eq .Svc.Engine "postgres"}}<h2 id="credentials">Credentials</h2>
 <div class="card rows">
 <div class="row"><div class="what"><strong>User</strong><span><code>{{index .Svc.Credentials "user"}}</code> on database <code>{{index .Svc.Credentials "database"}}</code></span></div></div>

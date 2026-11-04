@@ -79,7 +79,7 @@ variables (values can reference others: ${{postgres.DATABASE_URL}}, ${{shared.KE
   neo vars unset [--shared | --env-wide] KEY ...
 
 databases, caches, queues and storage
-  neo db types                            engines: postgres, mysql, valkey, rabbitmq, seaweedfs (S3)
+  neo db types                            engines: postgres, mysql, redis, valkey, rabbitmq, seaweedfs (S3)
   neo add <engine> [name] [--link service] [--prefix P] [--version v]
                                           same as neo db create
   neo db info <name>                      connection details

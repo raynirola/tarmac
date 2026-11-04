@@ -1,0 +1,90 @@
+package engines
+
+import (
+	"fmt"
+	"strconv"
+)
+
+func init() {
+	Register(keyValue{typ: "valkey", name: "Valkey (Redis-compatible)", image: "valkey/valkey", server: "valkey-server", cli: "valkey-cli", versions: []string{"8"}})
+	Register(keyValue{typ: "redis", name: "Redis", image: "redis", server: "redis-server", cli: "redis-cli", versions: []string{"8", "7"}})
+}
+
+// keyValue is Redis, or Valkey, its open-source fork: the same server, protocol and
+// settings under other names. Apps use either through any Redis client.
+type keyValue struct {
+	typ, name, image, server, cli string
+	versions                      []string
+}
+
+func (k keyValue) Type() string       { return k.typ }
+func (keyValue) Category() string     { return "cache" }
+func (k keyValue) Name() string       { return k.name }
+func (k keyValue) Versions() []string { return k.versions }
+
+// CLI is the server's command-line client, inside its container.
+func (k keyValue) CLI() string { return k.cli }
+
+func (keyValue) NewCredentials(string) Credentials {
+	return Credentials{"password": Password()}
+}
+
+func (k keyValue) Container(version string, c Credentials) Container {
+	return Container{
+		Image:   k.image + ":" + version + "-alpine",
+		Port:    6379,
+		DataDir: "/data",
+		Args:    []string{k.server, "--requirepass", c["password"], "--appendonly", "yes"},
+	}
+}
+
+func (keyValue) BuildHints() map[string]string {
+	return map[string]string{"RAILPACK_PHP_EXTENSIONS": "redis"}
+}
+
+func (k keyValue) ReadyCheck(c Credentials) []string {
+	return []string{k.cli, "--no-auth-warning", "-a", c["password"], "ping"}
+}
+
+func (keyValue) URL(c Credentials, host string, port int) string {
+	return fmt.Sprintf("redis://default:%s@%s", c["password"], hostPort(host, port))
+}
+
+func (k keyValue) AppEnv(c Credentials, host string, port int) map[string]string {
+	return map[string]string{
+		"REDIS_URL":      k.URL(c, host, port),
+		"REDIS_HOST":     host,
+		"REDIS_PORT":     strconv.Itoa(port),
+		"REDIS_PASSWORD": c["password"],
+	}
+}
+
+func (keyValue) Settings() []Setting {
+	return []Setting{
+		{Key: "maxmemory", Description: "memory limit before eviction, e.g. 256mb (0 = no limit)", Default: "0", Pattern: `^(0|[0-9]+(kb|mb|gb))$`},
+		{Key: "maxmemory-policy", Description: "what to evict at the limit", Default: "noeviction",
+			Choices: []string{"noeviction", "allkeys-lru", "allkeys-lfu", "allkeys-random", "volatile-lru", "volatile-lfu", "volatile-random", "volatile-ttl"}},
+		{Key: "persistence", Description: "aof: every write is logged; rdb: periodic snapshots; none: memory only", Default: "aof",
+			Choices: []string{"aof", "rdb", "none"}},
+	}
+}
+
+func (keyValue) Configure(spec *Container, _ Credentials, s map[string]string) {
+	spec.Args = append(spec.Args[:3:3], "--maxmemory", s["maxmemory"], "--maxmemory-policy", s["maxmemory-policy"])
+	switch s["persistence"] {
+	case "aof":
+		spec.Args = append(spec.Args, "--appendonly", "yes")
+	case "rdb":
+		spec.Args = append(spec.Args, "--appendonly", "no", "--save", "3600 1 300 100 60 10000")
+	default:
+		spec.Args = append(spec.Args, "--appendonly", "no", "--save", "")
+	}
+}
+
+// ApplyCommands is nil: settings live in the server's arguments, so changing them
+// recreates the container (with its data) to keep them across restarts.
+func (keyValue) ApplyCommands(Credentials, map[string]string) [][]string { return nil }
+
+// UpgradesInPlace: a newer server reads an older one's data files, so a major upgrade
+// is a restart on the new version.
+func (keyValue) UpgradesInPlace() bool { return true }

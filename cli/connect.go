@@ -2,7 +2,7 @@ package main
 
 // neo db connect: a local port that tunnels to a database through the API (POST .../tunnel),
 // so it's reachable from this machine wherever it runs, with no public port. It opens
-// the database's client (psql, mysql, valkey-cli), or with --tunnel stays open for GUI
+// the database's client (psql, mysql, redis-cli), or with --tunnel stays open for GUI
 // clients like TablePlus or DBeaver.
 
 import (
@@ -47,10 +47,19 @@ func dbConnect(t target, tunnelOnly bool, port int) error {
 		<-stop
 		return nil
 	}
+	if _, err := exec.LookPath(client[0]); err != nil && info.Engine == "valkey" {
+		client[0] = "redis-cli" // speaks to Valkey just as well
+	}
 	if _, err := exec.LookPath(client[0]); err != nil {
-		if info.Engine == "postgres" { // no psql here: run the database's own, inside its container
+		// No client here: run the database's own, inside its container.
+		inside := map[string][]string{"postgres": {"psql", "-U", info.User, "-d", info.Database}}
+		if u, err := url.Parse(info.URL); err == nil && (info.Engine == "redis" || info.Engine == "valkey") {
+			pass, _ := u.User.Password()
+			inside[info.Engine] = []string{info.Engine + "-cli", "--no-auth-warning", "-a", pass}
+		}
+		if cmd, ok := inside[info.Engine]; ok {
 			fmt.Fprintf(os.Stderr, "%s isn't installed here; using the database's own.\n", client[0])
-			return shell([]string{"-p", t.Project, "-e", t.Environment, "-s", t.Service, "--", "psql", "-U", info.User, "-d", info.Database})
+			return shell(append([]string{"-p", t.Project, "-e", t.Environment, "-s", t.Service, "--"}, cmd...))
 		}
 		return fmt.Errorf("%s isn't installed; use --tunnel and connect to the URL it prints", client[0])
 	}
@@ -74,6 +83,8 @@ func databaseClient(engine, raw string) []string {
 		return []string{"mysql", "--host", u.Hostname(), "--port", u.Port(), "--user", u.User.Username(), "--password=" + pass, u.Path[1:]}
 	case "valkey":
 		return []string{"valkey-cli", "-u", raw}
+	case "redis":
+		return []string{"redis-cli", "-u", raw}
 	}
 	return nil
 }

@@ -70,10 +70,10 @@ func (s *server) updateMinor(ctx context.Context, svc Service) (bool, error) {
 
 // newerMajors are the versions a database can be upgraded to.
 func newerMajors(svc Service) []string {
-	if svc.Engine != "postgres" {
+	e, ok := engines.Get(svc.Engine)
+	if _, inPlace := e.(engines.InPlaceUpgrader); !ok || (svc.Engine != "postgres" && !inPlace) {
 		return nil
 	}
-	e, _ := engines.Get(svc.Engine)
 	cur, _ := strconv.Atoi(svc.Version)
 	var out []string
 	for _, v := range e.Versions() {
@@ -86,9 +86,6 @@ func newerMajors(svc Service) []string {
 }
 
 func checkMajorUpgrade(svc Service, to string) error {
-	if svc.Engine != "postgres" {
-		return badRequestf("major upgrades are for Postgres databases")
-	}
 	if svc.Status != svcReady || svc.Container == "" {
 		return conflictf("%s is %s; upgrade it once it's ready", svc.Name, svc.Status)
 	}
@@ -98,7 +95,20 @@ func checkMajorUpgrade(svc Service, to string) error {
 	if svc.PITR {
 		return conflictf("turn off point-in-time restore first (its archive is for this version); turn it on again after")
 	}
+	if svc.Engine != "postgres" && svc.ReadReplicas > 0 {
+		return conflictf("remove the read replicas first; add them again after")
+	}
 	return nil
+}
+
+// upgradeInPlace restarts a database on a newer version that reads its data as is.
+func (s *server) upgradeInPlace(ctx context.Context, svc Service, to string) error {
+	if _, err := s.db.Exec(ctx, `UPDATE services SET version = $2 WHERE id = $1`, svc.ID, to); err != nil {
+		return err
+	}
+	svc.Version = to
+	_, err := s.restartService(ctx, svc)
+	return err
 }
 
 // upgradeMajor moves a Postgres database to a newer major version. It runs in the
@@ -292,6 +302,14 @@ func (s *server) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auditNote(r.Context(), "to", req.To)
+	if svc.Engine != "postgres" {
+		if err := s.upgradeInPlace(ctx, svc, req.To); err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"upgrading_to": req.To})
+		return
+	}
 	s.setServiceState(ctx, svc.ID, svcProvisioning, "upgrading to PostgreSQL "+req.To)
 	go func() {
 		if err := s.upgradeMajor(ctx, svc, req.To); err != nil {
@@ -335,7 +353,10 @@ func (s *server) actionUpgrade(w http.ResponseWriter, r *http.Request) {
 	msg := "Already on the newest " + r.FormValue("version") + "."
 	switch {
 	case to != "":
-		msg = "Upgrading to PostgreSQL " + to + ". Writes pause while the data is copied; this page updates when it's done."
+		msg = "Upgrading to " + r.FormValue("engine") + " " + to + "; this page updates when it's done."
+		if r.FormValue("engine") == "PostgreSQL" {
+			msg = "Upgrading to PostgreSQL " + to + ". Writes pause while the data is copied; this page updates when it's done."
+		}
 	case res.Updated:
 		msg = "Updated and restarted on the newest image."
 	}

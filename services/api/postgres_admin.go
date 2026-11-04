@@ -276,15 +276,21 @@ func (s *server) vacuum(ctx context.Context, svc Service, table string) error {
 
 var conninfoPassword = regexp.MustCompile(`password=('[^']*'|\S+)`)
 
-// rotatePassword gives the database user a new password, then everything that uses it:
-// read replicas (their streaming connection) and linked services (redeployed with the
-// new variables). Connections opened with the old password keep working until they close.
+// rotatePassword gives a database a new password, then everything that uses it: read
+// replicas (their streaming connection) and linked services (redeployed with the new
+// variables). Postgres changes it live, so connections opened with the old one keep
+// working until they close; Redis and Valkey, whose password is in the server's
+// arguments, restart with the new one (a few seconds).
 func (s *server) rotatePassword(ctx context.Context, svc Service) error {
-	if err := needPostgres(svc); err != nil {
-		return err
-	}
 	password := engines.Password() // hex: safe inside SQL and conninfo quotes
-	if _, err := psql(ctx, svc, svc.Container, fmt.Sprintf(`ALTER USER "%s" PASSWORD '%s'`, svc.Credentials["user"], password)); err != nil {
+	if svc.Engine == "postgres" {
+		if err := needPostgres(svc); err != nil {
+			return err
+		}
+		if _, err := psql(ctx, svc, svc.Container, fmt.Sprintf(`ALTER USER "%s" PASSWORD '%s'`, svc.Credentials["user"], password)); err != nil {
+			return err
+		}
+	} else if _, err := keyValueCLI(svc); err != nil {
 		return err
 	}
 	creds := engines.Credentials{}
@@ -300,6 +306,11 @@ func (s *server) rotatePassword(ctx context.Context, svc Service) error {
 		return err
 	}
 	svc.Credentials = creds
+	if svc.Engine != "postgres" {
+		if _, err := s.restartService(ctx, svc); err != nil {
+			return err
+		}
+	}
 	for i := range runningReplicas(ctx, svc) {
 		replica := replicaContainer(svc, i)
 		info, err := psql(ctx, svc, replica, "SHOW primary_conninfo")
@@ -337,11 +348,14 @@ func (s *server) pathPostgres(r *http.Request) (Service, error) {
 	return svc, err
 }
 
-func (s *server) handlePostgresStats(w http.ResponseWriter, r *http.Request) {
-	svc, err := s.pathPostgres(r)
-	var st PGStats
-	if err == nil {
+// handleStats is a database's own statistics: Postgres's or Redis's (kv_admin.go).
+func (s *server) handleStats(w http.ResponseWriter, r *http.Request) {
+	svc, err := s.pathService(r)
+	var st any
+	if err == nil && svc.Engine == "postgres" {
 		st, err = s.postgresStats(r.Context(), svc)
+	} else if err == nil {
+		st, err = s.keyValueStats(r.Context(), svc)
 	}
 	if err != nil {
 		writeErr(w, err)
@@ -402,7 +416,7 @@ func (s *server) handleRotatePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	svc, err := s.pathPostgres(r)
+	svc, err := s.pathService(r)
 	if err == nil {
 		err = s.rotatePassword(context.WithoutCancel(r.Context()), svc)
 	}

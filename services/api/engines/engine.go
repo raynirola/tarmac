@@ -121,6 +121,18 @@ type Restarter interface {
 	PendingRestart(c Credentials) []string
 }
 
+// CommandLine is optionally implemented by engines with a command-line client in their
+// container, like redis-cli.
+type CommandLine interface {
+	CLI() string
+}
+
+// InPlaceUpgrader is optionally implemented by engines whose newer major versions read
+// older versions' data as is, so an upgrade is a restart on the new image.
+type InPlaceUpgrader interface {
+	UpgradesInPlace() bool
+}
+
 // Effective fills in defaults for settings the user hasn't changed.
 func Effective(e Engine, overrides map[string]string) map[string]string {
 	conf, ok := e.(Configurable)
