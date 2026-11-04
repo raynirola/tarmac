@@ -106,6 +106,7 @@ operations
 deployments
   neo deployments                         the service's deployments
   neo logs [-f] [--deployment id | --run id]   runtime output
+  neo logs --search <text> [--since 6h] [--stream stderr] [--all]   search 7 days of output (--all: whole environment)
   neo redeploy                            run the live image again with the current config
   neo rollback <deployment>               restore an earlier image and its exact config
   neo cancel <deployment>

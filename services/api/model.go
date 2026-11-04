@@ -146,6 +146,7 @@ type Deployment struct {
 	ApprovedAt   *time.Time   `json:"approved_at,omitempty"`
 	WorkspaceID  string       `json:"-"`
 	Git          *GitCommit   `json:"git,omitempty"` // deployments from GitHub
+	ImagePruned  bool         `json:"image_pruned,omitempty"` // its image was cleaned up: no rollback to it
 	Error        string       `json:"error,omitempty"`
 	CreatedAt    time.Time    `json:"created_at"`
 	UpdatedAt    time.Time    `json:"updated_at"`

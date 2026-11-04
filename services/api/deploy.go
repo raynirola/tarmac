@@ -197,7 +197,7 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 		if err != nil {
 			return err
 		}
-		if err := s.build(ctx, image, plan.Src, buildEnv, log); err != nil {
+		if err := s.build(ctx, image, plan.Src, buildEnv, svc.env.project.ID, log); err != nil {
 			return fmt.Errorf("build: %w", err)
 		}
 	case image == "":
@@ -396,10 +396,16 @@ func (s *server) buildConfig(ctx context.Context, svc Service, vars map[string]s
 
 // build turns src into an image: with the app's Dockerfile if it has one, otherwise
 // with a Railpack plan (language auto-detection) fed to BuildKit.
-func (s *server) build(ctx context.Context, image, src string, config []string, log deployLog) error {
+// build makes image from src. cacheScope (the project) names its Railpack caches.
+func (s *server) build(ctx context.Context, image, src string, config []string, cacheScope string, log deployLog) error {
 	if _, err := os.Stat(filepath.Join(src, "Dockerfile")); err == nil {
 		log.step("building with Dockerfile")
-		return docker(ctx, log, "build", "--progress=plain", "-t", image, src)
+		counter := newCacheCounter()
+		err := docker(ctx, deployLog{io.MultiWriter(log, counter)}, "build", "--progress=plain", "-t", image, src)
+		if line := cacheLine(counter); line != "" && err == nil {
+			log.step("%s", line)
+		}
+		return err
 	}
 
 	log.step("no Dockerfile found, detecting the app with Railpack")
@@ -418,6 +424,9 @@ func (s *server) build(ctx context.Context, image, src string, config []string, 
 		return fmt.Errorf("railpack: %w", err)
 	}
 
+	if err := scopeCaches(plan, cacheScope); err != nil {
+		return fmt.Errorf("railpack plan: %w", err)
+	}
 	log.step("building image")
 	// BuildKit leaves secrets out of its cache keys, so without secrets-hash a layer that
 	// baked in one environment's values (e.g. Laravel's config cache) would be reused in
@@ -435,8 +444,14 @@ func (s *server) build(ctx context.Context, image, src string, config []string, 
 		build.Env = append(build.Env, kv)
 	}
 	build.Args = append(build.Args, src)
-	build.Stdout, build.Stderr = log, log
-	return build.Run()
+	counter := newCacheCounter()
+	out := io.MultiWriter(log, counter)
+	build.Stdout, build.Stderr = out, out
+	err := build.Run()
+	if line := cacheLine(counter); line != "" && err == nil {
+		log.step("%s", line)
+	}
+	return err
 }
 
 // containerArgs are the docker run flags every container of a service gets: its

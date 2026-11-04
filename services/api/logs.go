@@ -1,0 +1,360 @@
+package main
+
+// App logs: every platform container's output (apps, workers, job runs, databases) is
+// collected into ClickHouse and kept 7 days, so it can be searched across deployments,
+// replicas and services, including containers that are long gone.
+//
+// A collector follows each running container labelled neo.service with docker logs,
+// resuming where it left off (by timestamp) after an API restart or a container restart.
+// Like the other telemetry, it's best effort: if ClickHouse is down, lines are dropped.
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	maxLogLine  = 8 << 10 // longer lines are cut
+	logBatchMax = 5000
+)
+
+var appLogsSchema = `CREATE TABLE IF NOT EXISTS app_logs (
+	ts DateTime64(9), service_id String, deployment_id String, run_id String, container String,
+	stream LowCardinality(String), line String,
+	INDEX line_tokens lower(line) TYPE tokenbf_v1(32768, 3, 0) GRANULARITY 4
+) ENGINE = MergeTree ORDER BY (service_id, ts) TTL toDateTime(ts) + INTERVAL 7 DAY`
+
+type logLine struct {
+	TS         time.Time `json:"ts"`
+	Service    string    `json:"service_id"`
+	Deployment string    `json:"deployment_id"`
+	Run        string    `json:"run_id"`
+	Container  string    `json:"container"`
+	Stream     string    `json:"stream"`
+	Line       string    `json:"line"`
+}
+
+type logCollector struct {
+	s     *server
+	lines chan logLine
+	mu    sync.Mutex
+	tails map[string]bool // containers being followed
+}
+
+func (s *server) collectLogs() {
+	c := &logCollector{s: s, lines: make(chan logLine, 20000), tails: map[string]bool{}}
+	go c.ship()
+	for {
+		c.scan()
+		time.Sleep(3 * time.Second)
+	}
+}
+
+// scan starts following containers that aren't followed yet.
+func (c *logCollector) scan() {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := dockerOutput(ctx, "ps", "--filter", "label=neo.service",
+		"--format", `{{.Names}}	{{.Label "neo.service"}}	{{.Label "neo.deployment"}}	{{.Label "neo.run"}}`)
+	if err != nil || out == "" {
+		return
+	}
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Split(line, "\t")
+		if len(f) != 4 {
+			continue
+		}
+		c.mu.Lock()
+		following := c.tails[f[0]]
+		if !following {
+			c.tails[f[0]] = true
+		}
+		c.mu.Unlock()
+		if !following {
+			go c.follow(logLine{Container: f[0], Service: f[1], Deployment: f[2], Run: f[3]})
+		}
+	}
+}
+
+// follow streams one container's output until it stops.
+func (c *logCollector) follow(meta logLine) {
+	defer func() {
+		c.mu.Lock()
+		delete(c.tails, meta.Container)
+		c.mu.Unlock()
+	}()
+	since := c.lastSeen(meta.Container)
+	args := []string{"logs", "--follow", "--timestamps"}
+	if !since.IsZero() {
+		args = append(args, "--since", since.Format(time.RFC3339Nano))
+	}
+	cmd := exec.Command("docker", append(args, meta.Container)...)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return
+	}
+	if err := cmd.Start(); err != nil {
+		return
+	}
+	var wg sync.WaitGroup
+	for stream, r := range map[string]io.Reader{"stdout": stdout, "stderr": stderr} {
+		wg.Go(func() { c.read(meta, stream, r, since) })
+	}
+	wg.Wait()
+	cmd.Wait()
+}
+
+func (c *logCollector) read(meta logLine, stream string, r io.Reader, since time.Time) {
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	for sc.Scan() {
+		ts, text, ok := strings.Cut(sc.Text(), " ")
+		t, err := time.Parse(time.RFC3339Nano, ts)
+		if !ok || err != nil {
+			continue
+		}
+		if !t.After(since) { // --since is inclusive; the last line seen is already stored
+			continue
+		}
+		if len(text) > maxLogLine {
+			text = text[:maxLogLine]
+		}
+		l := meta
+		l.TS, l.Stream, l.Line = t.UTC(), stream, text
+		select {
+		case c.lines <- l:
+		default: // falling behind: drop rather than block the container's output
+		}
+	}
+}
+
+// lastSeen is the newest stored line from a container, to resume after it. If that
+// can't be told, it's now: a gap is better than storing the container's history twice.
+func (c *logCollector) lastSeen(container string) time.Time {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var t time.Time
+	err := c.s.chQuery(ctx, `SELECT toString(max(ts)) AS last FROM app_logs WHERE container = {c:String} AND ts > now() - INTERVAL 7 DAY`,
+		map[string]string{"c": container}, func(line []byte) error {
+			var r struct {
+				Last string `json:"last"`
+			}
+			if err := json.Unmarshal(line, &r); err != nil {
+				return err
+			}
+			if !strings.HasPrefix(r.Last, "1970") {
+				var err error
+				t, err = time.Parse("2006-01-02 15:04:05.999999999", r.Last)
+				return err
+			}
+			return nil
+		})
+	if err != nil {
+		slog.Warn("finding where a container's logs left off; collecting from now", "container", container, "err", err)
+		return time.Now().UTC()
+	}
+	return t
+}
+
+// ship batches lines into ClickHouse every 2 seconds.
+func (c *logCollector) ship() {
+	tick := time.NewTicker(2 * time.Second)
+	var batch [][]byte
+	flush := func() {
+		if len(batch) == 0 {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := c.s.chInsert(ctx, "app_logs", batch); err != nil {
+			slog.Warn("dropping app logs", "count", len(batch), "err", err)
+		}
+		cancel()
+		batch = batch[:0]
+	}
+	for {
+		select {
+		case l := <-c.lines:
+			row, _ := json.Marshal(map[string]any{"ts": l.TS.Format("2006-01-02 15:04:05.000000000"), "service_id": l.Service,
+				"deployment_id": l.Deployment, "run_id": l.Run, "container": l.Container, "stream": l.Stream, "line": l.Line})
+			batch = append(batch, row)
+			if len(batch) >= logBatchMax {
+				flush()
+			}
+		case <-tick.C:
+			flush()
+		}
+	}
+}
+
+// --- search
+
+type LogEntry struct {
+	TS          time.Time `json:"ts"`
+	Service     string    `json:"service"`
+	Environment string    `json:"environment"`
+	Deployment  string    `json:"deployment,omitempty"`
+	Run         string    `json:"run,omitempty"`
+	Container   string    `json:"container"`
+	Stream      string    `json:"stream"`
+	Line        string    `json:"line"`
+}
+
+type logQuery struct {
+	Text       string        // case-insensitive substring; empty matches everything
+	Since      time.Duration // how far back
+	Stream     string        // stdout, stderr or empty
+	Deployment string
+	Limit      int
+}
+
+// searchLogs finds lines from the given services, newest first.
+func (s *server) searchLogs(ctx context.Context, svcs []Service, q logQuery) ([]LogEntry, error) {
+	if len(svcs) == 0 {
+		return nil, nil
+	}
+	byID := map[string]Service{}
+	var ids []string
+	for _, svc := range svcs {
+		byID[svc.ID] = svc
+		ids = append(ids, "'"+svc.ID+"'") // svc_<hex>: safe to quote
+	}
+	where := `service_id IN {ids:Array(String)} AND ts > now64() - INTERVAL {secs:UInt32} SECOND`
+	params := map[string]string{"ids": "[" + strings.Join(ids, ",") + "]", "secs": strconv.Itoa(int(q.Since.Seconds())),
+		"limit": strconv.Itoa(q.Limit)}
+	if q.Text != "" {
+		where += ` AND positionCaseInsensitiveUTF8(line, {q:String}) > 0`
+		params["q"] = q.Text
+	}
+	if q.Stream != "" {
+		where += ` AND stream = {stream:String}`
+		params["stream"] = q.Stream
+	}
+	if q.Deployment != "" {
+		where += ` AND deployment_id = {dep:String}`
+		params["dep"] = q.Deployment
+	}
+	var out []LogEntry
+	err := s.chQuery(ctx, `SELECT ts, service_id, deployment_id, run_id, container, stream, line FROM app_logs WHERE `+where+
+		` ORDER BY ts DESC LIMIT {limit:UInt32}`, params, func(line []byte) error {
+		var r struct {
+			TS         string `json:"ts"`
+			Service    string `json:"service_id"`
+			Deployment string `json:"deployment_id"`
+			Run        string `json:"run_id"`
+			Container  string `json:"container"`
+			Stream     string `json:"stream"`
+			Line       string `json:"line"`
+		}
+		if err := json.Unmarshal(line, &r); err != nil {
+			return err
+		}
+		t, _ := time.Parse("2006-01-02 15:04:05.999999999", r.TS)
+		svc := byID[r.Service]
+		out = append(out, LogEntry{TS: t.UTC(), Service: svc.Name, Environment: svc.env.Name, Deployment: r.Deployment, Run: r.Run,
+			Container: r.Container, Stream: r.Stream, Line: r.Line})
+		return nil
+	})
+	return out, err
+}
+
+// parseLogQuery reads ?q=&since=1h&stream=&deployment=&limit= with sane bounds.
+func parseLogQuery(r *http.Request) (logQuery, error) {
+	q := logQuery{Text: strings.TrimSpace(r.URL.Query().Get("q")), Stream: r.URL.Query().Get("stream"),
+		Deployment: r.URL.Query().Get("deployment"), Since: time.Hour, Limit: 200}
+	if v := r.URL.Query().Get("since"); v != "" {
+		d, err := parseSince(v)
+		if err != nil {
+			return q, err
+		}
+		q.Since = d
+	}
+	if q.Stream != "" && q.Stream != "stdout" && q.Stream != "stderr" {
+		return q, badRequestf("stream is stdout or stderr")
+	}
+	if n, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil {
+		q.Limit = n
+	}
+	q.Limit = min(max(q.Limit, 1), 2000)
+	return q, nil
+}
+
+// parseSince takes 30m, 6h, 2d (logs are kept 7 days).
+func parseSince(v string) (time.Duration, error) {
+	if n, ok := strings.CutSuffix(v, "d"); ok {
+		days, err := strconv.Atoi(n)
+		if err != nil || days < 1 {
+			return 0, badRequestf("since is like 30m, 6h or 2d")
+		}
+		return min(time.Duration(days)*24*time.Hour, 7*24*time.Hour), nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		return 0, badRequestf("since is like 30m, 6h or 2d")
+	}
+	return min(d, 7*24*time.Hour), nil
+}
+
+// handleSearchServiceLogs searches one service's logs.
+func (s *server) handleSearchServiceLogs(w http.ResponseWriter, r *http.Request) {
+	q, err := parseLogQuery(r)
+	var svc Service
+	if err == nil {
+		svc, err = s.pathService(r)
+	}
+	var entries []LogEntry
+	if err == nil {
+		entries, err = s.searchLogs(r.Context(), []Service{svc}, q)
+	}
+	if err != nil {
+		writeErr(w, logsErr(err))
+		return
+	}
+	writeJSON(w, http.StatusOK, entries)
+}
+
+// handleSearchEnvLogs searches every service in an environment.
+func (s *server) handleSearchEnvLogs(w http.ResponseWriter, r *http.Request) {
+	q, err := parseLogQuery(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	e, err := s.pathEnv(r)
+	var svcs []Service
+	if err == nil {
+		svcs, err = s.listServices(r.Context(), e)
+	}
+	var entries []LogEntry
+	if err == nil {
+		entries, err = s.searchLogs(r.Context(), svcs, q)
+	}
+	if err != nil {
+		writeErr(w, logsErr(err))
+		return
+	}
+	writeJSON(w, http.StatusOK, entries)
+}
+
+// logsErr explains ClickHouse being down; other errors pass through.
+func logsErr(err error) error {
+	var ae *apiError
+	if errors.As(err, &ae) || errors.Is(err, errNotFound) {
+		return err
+	}
+	return &apiError{http.StatusServiceUnavailable, fmt.Sprintf("log search needs ClickHouse: %v", err)}
+}

@@ -100,7 +100,13 @@ Through a GitHub App registered for the platform (`GITHUB_*` in `.env`). Its web
 - **Sign in with GitHub**, in the dashboard and from the CLI (`neo login --github`, GitHub's device flow; the platform holds the device code and returns a neocloud token). A linked GitHub account signs in; otherwise one with a verified primary email matching an account is linked to it; otherwise a new account without a password is made (it can set one with a password reset), joining the workspaces that invited that email. `NEO_SIGNUP=invite` applies.
 - Webhooks are verified against the webhook secret, and each delivery is acted on once.
 
-## Phase 4d: Billing (next)
+## Builds and logs ✓
+
+- **Build caching**: BuildKit reuses unchanged layers, and the deploy log reports how many steps came from the cache. Railpack's cache directories (npm, pip, composer, `.next/cache`, apt...) are named per project, so a project's environments and previews share warm caches and other projects and workspaces never do. (Cache mounts declared in a user's own Dockerfile keep their names until per-workspace builders arrive with the production runtime.)
+- **Retention**: hourly, deployment images are deleted except what's live, in flight or waiting for approval, and each service's latest 5 (older ones can't be rolled back to; their source can be rebuilt). Build cache older than a week goes, and it's capped at `BUILD_CACHE_MAX` (default 10GB).
+- **Log search**: every platform container's output (apps, workers, job runs, databases) is collected into ClickHouse and kept 7 days, surviving redeploys. `neo logs --search <text> [--since 6h] [--stream stderr] [--all]` and the service page's search box find lines across deployments and replicas, or a whole environment.
+
+## Phase 4d: Billing (paused)
 
 Needs Stripe (test-mode keys to start).
 

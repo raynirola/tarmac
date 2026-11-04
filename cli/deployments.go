@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
+	"time"
 )
 
 func deployments(args []string) error {
@@ -41,11 +43,19 @@ func logs(args []string) error {
 	followFlag := flags.Bool("f", false, "follow the output")
 	id := flags.String("deployment", "", "a specific deployment's output (default: the live one)")
 	runID := flags.String("run", "", "a scheduled job run's output")
+	search := flags.String("search", "", "search the last 7 days of output for this text (case-insensitive)")
+	since := flags.String("since", "", "with --search: how far back, e.g. 30m, 6h, 2d (default 1h)")
+	stream := flags.String("stream", "", "with --search: stdout or stderr")
+	limit := flags.Int("n", 200, "with --search: at most this many lines")
+	all := flags.Bool("all", false, "with --search: every service in the environment")
 	parseFlags(flags, args)
 	if *runID != "" {
 		return followRun(*runID)
 	}
 	t := tf.resolve(".")
+	if *search != "" || *since != "" || *all {
+		return searchLogs(t, *search, *since, *stream, *id, *limit, *all)
+	}
 	u := apiURL + t.servicePath() + "/logs"
 	if *id != "" {
 		u = apiURL + "/v1/deployments/" + url.PathEscape(*id) + "/runtime-logs"
@@ -184,4 +194,51 @@ func preview(args []string) error {
 		src = defaultEnv(t.Project)
 	}
 	return envCmd([]string{"clone", src, pos[0], "--ttl", *ttl, "-p", t.Project})
+}
+
+// searchLogs prints matching lines, oldest first, like a log file.
+func searchLogs(t target, text, since, stream, deployment string, limit int, all bool) error {
+	q := url.Values{"q": {text}, "since": {since}, "stream": {stream}, "deployment": {deployment}, "limit": {strconv.Itoa(limit)}}
+	for k, v := range q {
+		if v[0] == "" {
+			q.Del(k)
+		}
+	}
+	path := t.servicePath()
+	if all {
+		path = t.envPath()
+	}
+	var entries []struct {
+		TS                       time.Time
+		Service, Deployment, Run string
+		Container, Stream, Line  string
+	}
+	if err := getJSON(path+"/logs/search?"+q.Encode(), &entries); err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		fmt.Fprintln(os.Stderr, "No matching lines.")
+		return nil
+	}
+	for i := len(entries) - 1; i >= 0; i-- {
+		e := entries[i]
+		src := e.Deployment
+		if e.Run != "" {
+			src = "run " + e.Run
+		} else if src == "" {
+			src = e.Container
+		}
+		if all {
+			src = e.Service + " " + src
+		}
+		marker := " "
+		if e.Stream == "stderr" {
+			marker = "!"
+		}
+		fmt.Printf("%s %s %s %s\n", e.TS.Local().Format("Jan 02 15:04:05"), src, marker, e.Line)
+	}
+	if len(entries) == limit {
+		fmt.Fprintf(os.Stderr, "(showing the newest %d; -n for more, --since to look further back)\n", limit)
+	}
+	return nil
 }

@@ -6,8 +6,9 @@ package main
 // - access_logs: one row per request through the edge router, ingested from the NATS
 //   subject "edge.access".
 // - metrics: CPU, memory and network per container, sampled every 15s with docker stats.
+// - app_logs: every platform container's output (see logs.go).
 //
-// Both are best effort: if ClickHouse is down, rows are dropped and apps are unaffected.
+// All are best effort: if ClickHouse is down, rows are dropped and apps are unaffected.
 
 import (
 	"bufio"
@@ -99,7 +100,7 @@ func (s *server) chInsert(ctx context.Context, table string, rows [][]byte) erro
 
 // startTelemetry creates the ClickHouse tables and starts the log ingester and metrics collector.
 func (s *server) startTelemetry(ctx context.Context) {
-	for _, stmt := range clickhouseSchema {
+	for _, stmt := range append(clickhouseSchema, appLogsSchema) {
 		if _, err := s.chExec(ctx, stmt, nil, nil); err != nil {
 			slog.Warn("clickhouse unavailable; network logs and metrics are off", "err", err)
 			return
@@ -107,6 +108,7 @@ func (s *server) startTelemetry(ctx context.Context) {
 	}
 	go s.ingestAccessLogs()
 	go s.collectMetrics()
+	go s.collectLogs()
 }
 
 // ingestAccessLogs batches edge access logs into ClickHouse every 2s.

@@ -109,6 +109,7 @@ func main() {
 	s.startTelemetry(ctx)
 	go s.runAlerts()
 	go s.runReaper()
+	go s.runBuildCleanup()
 
 	rt := &router{mux: http.NewServeMux(), s: s}
 	const (
@@ -151,6 +152,8 @@ func main() {
 	rt.HandleFunc("GET /v1/backups/{id}", s.handleGetBackup)
 	rt.HandleFunc("POST /v1/backups/{id}/restore", s.handleRestore)
 	rt.HandleFunc("GET "+svcPath+"/logs", s.handleServiceLogs)
+	rt.HandleFunc("GET "+svcPath+"/logs/search", s.handleSearchServiceLogs)
+	rt.HandleFunc("GET "+envPath+"/logs/search", s.handleSearchEnvLogs)
 	rt.HandleFunc("POST "+svcPath+"/runs", s.handleStartRun)
 	rt.HandleFunc("GET "+svcPath+"/runs", s.handleListRuns)
 	rt.HandleFunc("GET "+svcPath+"/volumes", s.handleListVolumes)

@@ -125,6 +125,12 @@ func (s *server) rollback(ctx context.Context, id string) (*Deployment, error) {
 		return nil, conflictf("%s is already live", id)
 	case d.Image == "" || d.Config.Variables == nil:
 		return nil, conflictf("%s never got as far as building an image, so there's nothing to roll back to", id)
+	case d.ImagePruned:
+		hint := "redeploy that code instead"
+		if d.Git != nil {
+			hint = "deploy that commit again: neo github deploy " + d.Git.Short()
+		}
+		return nil, conflictf("%s's image was cleaned up (only each service's latest %d are kept); %s", id, keepImages, hint)
 	}
 	svc, err := s.serviceByID(ctx, d.ServiceID)
 	if err != nil {

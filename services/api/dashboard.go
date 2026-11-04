@@ -210,6 +210,17 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	data["Flash"] = r.URL.Query().Get("flash")
+	// Log search over ClickHouse: ?logs=1&q=...&since=6h&stream=stderr
+	if r.URL.Query().Get("logs") != "" {
+		q, err := parseLogQuery(r)
+		if err == nil {
+			data["LogResults"], err = s.searchLogs(r.Context(), []Service{svc}, q)
+		}
+		data["LogQuery"], data["LogSince"], data["LogStream"], data["Searched"] = q.Text, r.URL.Query().Get("since"), q.Stream, true
+		if err != nil {
+			data["LogErr"] = logsErr(err).Error()
+		}
+	}
 	if token := r.URL.Query().Get("console"); token != "" {
 		if out, ok := s.consoleOut.LoadAndDelete(token); ok {
 			data["Console"] = out
@@ -596,7 +607,7 @@ func ago(t time.Time) string {
 }
 
 func page(content string) *template.Template {
-	funcs := template.FuncMap{"ago": ago, "inProgress": inProgress, "duration": duration, "num": num, "bytes": humanBytes,
+	funcs := template.FuncMap{"list": func(v ...string) []string { return v }, "ago": ago, "inProgress": inProgress, "duration": duration, "num": num, "bytes": humanBytes,
 		"utc": func(t time.Time) string { return t.UTC().Format("Jan 2 15:04 UTC") }}
 	// Separate parses, so a page's "crumbs" can replace the layout's default.
 	layout := template.Must(template.New("").Funcs(funcs).Parse(layoutHTML))
@@ -876,7 +887,18 @@ const serviceHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{
 {{end}}{{.Output}}
 [exit {{.Exit}}]</pre>{{end}}
 <p class="muted">For an interactive shell: <code>neo shell -p {{.Svc.Project}} -e {{.Svc.Environment}} -s {{.Svc.Name}}</code></p>{{end}}
-{{if .Logs}}<h2>Runtime logs</h2><pre class="log">{{.Logs}}</pre>{{end}}
+<h2 id="logs">Logs</h2>
+<form class="actions console" method="get" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}#logs">
+  <input type="hidden" name="logs" value="1"><input name="q" placeholder="search every deployment's output, e.g. error or a request ID" value="{{.LogQuery}}">
+  <select name="since" style="font:inherit;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg)">
+    {{$since := or .LogSince "1h"}}{{range $v := (list "15m" "1h" "6h" "1d" "7d")}}<option value="{{$v}}"{{if eq $v $since}} selected{{end}}>last {{$v}}</option>{{end}}</select>
+  <select name="stream" style="font:inherit;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg)">
+    <option value="">stdout + stderr</option><option{{if eq .LogStream "stdout"}} selected{{end}}>stdout</option><option{{if eq .LogStream "stderr"}} selected{{end}}>stderr</option></select>
+  <button>Search</button></form>
+{{if .Searched}}{{if .LogErr}}<p class="err">{{.LogErr}}</p>{{else if .LogResults}}<pre class="log">{{range .LogResults}}<span class="muted">{{.TS.Format "Jan 02 15:04:05"}} {{with .Deployment}}{{.}}{{else}}{{.Container}}{{end}}{{if eq .Stream "stderr"}} err{{end}}</span> {{.Line}}
+{{end}}</pre><p class="muted">Newest first, up to 200 lines. Logs are kept 7 days. From the terminal: <code>neo logs --search "{{.LogQuery}}" -s {{.Svc.Name}}</code></p>
+{{else}}<p class="muted">No matching lines.</p>{{end}}
+{{else if .Logs}}<pre class="log">{{.Logs}}</pre>{{end}}
 {{end}}`
 
 const runHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/p/{{.Run.Project}}/{{.Run.Environment}}">{{.Run.Project}}</a> / {{.Run.Environment}} / <a href="/p/{{.Run.Project}}/{{.Run.Environment}}/{{.Run.Service}}">{{.Run.Service}}</a>{{end}}
@@ -906,7 +928,7 @@ const deploymentHTML = `{{define "crumbs"}}<a href="/">projects</a> / <a href="/
     <select name="environment" style="font:inherit;padding:.3rem;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg)">{{range .PromoteTo}}<option>{{.}}</option>{{end}}</select>
     <button>Promote</button></form>{{end}}
   {{if eq .D.Status "live"}}<form method="post" action="/p/{{.D.Project}}/{{.D.Environment}}/{{.D.Service}}/redeploy"><button>Redeploy</button></form>{{end}}
-  {{if and .D.Image .D.ConfigVars (ne .D.Status "live") (not (inProgress .D.Status))}}<form method="post" action="/deployments/{{.D.ID}}/rollback"><button class="primary">Roll back to this</button></form>{{end}}
+  {{if and .D.Image .D.ConfigVars (not .D.ImagePruned) (ne .D.Status "live") (not (inProgress .D.Status))}}<form method="post" action="/deployments/{{.D.ID}}/rollback"><button class="primary">Roll back to this</button></form>{{end}}
 </div>
 {{if .D.Error}}<p class="err">{{.D.Error}}</p>{{end}}
 <div class="card"><dl>
