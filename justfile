@@ -24,6 +24,11 @@ dev: cli
     go build -o .tools/bin/tarmac-edge ./services/edge
     .tools/bin/tarmac-edge & .tools/bin/tarmac-api & wait
 
+# End-to-end suite against the running platform (just dev): deploys, every engine,
+# backups, volumes, scaling, secrets. Makes and deletes its own project. E2E_ONLY=deploy,...
+e2e *args:
+    cd e2e && go test -tags e2e -count=1 -timeout 40m -v {{args}} ./...
+
 # Build the tarmac CLI into .tools/bin (add it to PATH to run `tarmac` anywhere)
 cli:
     go build -o .tools/bin/tarmac ./cli

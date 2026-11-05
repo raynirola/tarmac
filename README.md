@@ -167,6 +167,12 @@ export PATH="$HOME/Developer/ideas/tarmac/.tools/bin:$PATH"
 
 Try the examples: `tarmac deploy examples/node-hello`, `examples/php-hello`, `examples/docker-hello`, `examples/node-db` (then `tarmac add postgres --link node-db -p node-db`), and `examples/node-files` (then `tarmac volume add /data -p node-files` and `tarmac redeploy -p node-files`).
 
+## Testing
+
+`go test ./...` in each module runs the unit tests (CI runs them, with `gofmt` and `go vet`, on every push).
+
+`just e2e` runs the end-to-end suite against the running platform (`just dev`), in about 8 minutes, in a project of its own that it deletes afterwards. It deploys an image and an example app from source, provisions every engine, backs up, restores and rotates passwords, fills a volume until `volume.full` fires, scales through the edge router, and samples this machine's process list for any secret it set (with a canary, so the check can't pass by seeing nothing). `E2E_ONLY=deploy,source,databases,volumes,scaling` runs some parts; `E2E_KEEP=1` keeps the project. Run it before and after changes to how services run. Details in [e2e/doc.go](e2e/doc.go).
+
 ## How it works
 
 ```

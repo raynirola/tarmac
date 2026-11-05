@@ -2,6 +2,7 @@ go 1.27.3
 
 use (
 	./cli
+	./e2e
 	./services/api
 	./services/edge
 )
