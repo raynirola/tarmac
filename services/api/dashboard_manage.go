@@ -400,10 +400,7 @@ func (s *server) actionVariables(scope string) http.HandlerFunc {
 	h := s.handleUpdateVariables(scope)
 	return func(w http.ResponseWriter, r *http.Request) {
 		back := backTo(r, pathURL(r)) + "#variables"
-		set, err := parseDotenv(r.FormValue("set"))
-		if key := strings.TrimSpace(r.FormValue("key")); err == nil && key != "" {
-			set[key] = r.FormValue("value") // the add and update modals: one variable, as typed
-		}
+		set, err := formVariables(r)
 		var res struct {
 			Deployments []Deployment `json:"deployments"`
 		}
@@ -418,6 +415,28 @@ func (s *server) actionVariables(scope string) http.HandlerFunc {
 		}
 		done(w, r, back, err, msg)
 	}
+}
+
+// formVariables reads the variables a form sets: rows of key and value fields (the add
+// modal sends several, the update modal one), and a .env text in "set", for scripts.
+// Rows with no name are skipped; a later row wins over an earlier one.
+func formVariables(r *http.Request) (map[string]string, error) {
+	set, err := parseDotenv(r.FormValue("set"))
+	if err != nil {
+		return nil, err
+	}
+	keys, values := r.Form["key"], r.Form["value"]
+	for i, key := range keys {
+		if key = strings.TrimSpace(key); key == "" {
+			continue
+		}
+		value := ""
+		if i < len(values) {
+			value = values[i] // as typed
+		}
+		set[key] = value
+	}
+	return set, nil
 }
 
 // parseDotenv reads KEY=value lines, skipping blanks, comments and "export ".
@@ -1034,6 +1053,72 @@ const dashboardJS = `"use strict";
       if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
       e.preventDefault();
       show((i < 0 ? n - 1 : i) + (e.key === "ArrowLeft" ? -1 : 1));
+    });
+  }
+
+  // Add-variables modals: add and remove rows; pasting a .env (KEY=value lines) into a
+  // name field, or several such lines into a value field, fills a row per variable, like
+  // Vercel. Quoted values may span lines; "export " and comments are skipped.
+  const dotenv = (text) => {
+    const out = [], lines = text.replace(/\r\n?/g, "\n").split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line || line.startsWith("#")) continue;
+      const m = line.replace(/^export\s+/, "").match(/^([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(.*)$/);
+      if (!m) return null; // not a .env: paste it as is
+      let value = m[2];
+      const q = value[0];
+      if ((q === '"' || q === "'") && !(value.length > 1 && value.endsWith(q))) {
+        while (++i < lines.length) { // a quoted value over several lines
+          value += "\n" + lines[i];
+          if (lines[i].trimEnd().endsWith(q)) break;
+        }
+        value = value.trimEnd();
+      }
+      if ((q === '"' || q === "'") && value.length > 1 && value.endsWith(q)) {
+        value = value.slice(1, -1);
+        if (q === '"') value = value.replace(/\\n/g, "\n").replace(/\\"/g, '"');
+      } else value = value.replace(/\s+#.*$/, ""); // an inline comment
+      out.push([m[1], value]);
+    }
+    return out.length ? out : null;
+  };
+  for (const rows of document.querySelectorAll("[data-kv-rows]")) {
+    const proto = rows.querySelector(".kv-row").cloneNode(true);
+    const blank = () => { const r = proto.cloneNode(true); for (const i of r.querySelectorAll("input, textarea")) i.value = ""; return r; };
+    const add = (after) => { const r = blank(); after ? after.after(r) : rows.append(r); return r; };
+    rows.closest("form").querySelector("[data-kv-add]")?.addEventListener("click", () => add().querySelector("input").focus());
+    // Enter in a value saves, like an input; Shift+Enter adds a line.
+    rows.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && e.target.matches("textarea")) { e.preventDefault(); e.target.form.requestSubmit(); } });
+    rows.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-kv-remove]");
+      if (b && rows.querySelectorAll(".kv-row").length > 1) b.closest(".kv-row").remove();
+    });
+    rows.addEventListener("paste", (e) => {
+      const input = e.target.closest("input, textarea");
+      if (!input) return;
+      const text = e.clipboardData?.getData("text") || "";
+      const isValue = input.name === "value";
+      if (isValue ? text.trim().split(/\r?\n/).filter((l) => l.trim() && !l.trim().startsWith("#")).length < 2 : !text.includes("=")) return;
+      const pairs = dotenv(text);
+      if (!pairs) return;
+      e.preventDefault();
+      let row = input.closest(".kv-row");
+      for (const [i, [k, v]] of pairs.entries()) {
+        if (i > 0) { // the next empty row, or a new one
+          let next = row.nextElementSibling;
+          while (next && next.querySelector("[name=key]").value) next = next.nextElementSibling;
+          row = next || add();
+        }
+        row.querySelector("[name=key]").value = k;
+        row.querySelector("[name=value]").value = v;
+        row.classList.remove("flash-in"); void row.offsetWidth; row.classList.add("flash-in");
+      }
+      row.querySelector("[name=value]").focus();
+    });
+    rows.closest("dialog")?.addEventListener("close", () => { // start fresh next time
+      for (const r of [...rows.querySelectorAll(".kv-row")].slice(1)) r.remove();
+      for (const i of rows.querySelectorAll("input, textarea")) i.value = "";
     });
   }
 

@@ -146,3 +146,12 @@ func TestViaAPI(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 }
+
+func TestFormVariables(t *testing.T) {
+	r := httptest.NewRequest("POST", "/", strings.NewReader("key=A&value=1&key=&value=ignored&key=B&value=two+words&key=A&value=3"))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	got, err := formVariables(r)
+	if err != nil || len(got) != 2 || got["A"] != "3" || got["B"] != "two words" {
+		t.Fatalf("formVariables = %v, %v", got, err)
+	}
+}

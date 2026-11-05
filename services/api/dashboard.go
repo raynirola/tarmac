@@ -1407,8 +1407,6 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
   .row-menu .menu-body { min-width: 11rem; }
   .menu-body button.link.bad { color: var(--bad); }
   .section-head .row-menu { margin-left: auto; }
-  details.paste > summary { cursor: pointer; font-size: .85rem; color: var(--muted); } details.paste[open] > summary { margin-bottom: .4rem; }
-  details.paste { flex-basis: 100%; } details.paste textarea { width: 100%; }
   .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 1.4rem; }
   .tile .sub { font-size: .8rem; color: var(--muted); margin-top: .15rem; }
   .tile .value.bad, .tile .sub.bad { color: var(--bad); }
@@ -1634,6 +1632,20 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
   .vars-block:has(.switch input:checked) table.vars tr.inherited { display: table-row; }
   .vars-block:has(.switch input:checked) table.vars .src { display: table-cell; }
   .vars-block:has(.switch input:checked) table.vars tr.own-empty { display: none; }
+  /* Add-variables modal: rows of name and value; a pasted .env fills them in. */
+  .kv-rows { display: flex; flex-direction: column; gap: .45rem; max-height: 22rem; overflow-y: auto; padding: 2px; margin: -2px; }
+  .kv-head, .kv-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 2rem; gap: .45rem; align-items: center; }
+  .kv-head { font-size: 12.5px; font-weight: 500; color: var(--mid); }
+  .kv-row input:not([type=checkbox]), .kv-row textarea { width: 100%; font-family: var(--mono); font-size: 12.5px; }
+  .kv-row textarea { min-height: 2.25rem; height: auto; max-height: 9rem; padding: .5rem .7rem; line-height: 1.35; resize: none; field-sizing: content; }
+  .kv-row { align-items: start; } .kv-head { align-items: center; }
+  .kv-remove { width: 2rem; padding: 0; border-color: transparent !important; background: transparent !important; box-shadow: none; color: var(--muted); font-size: 1.1rem; }
+  .kv-remove:hover { color: var(--bad); }
+  .kv-rows:has(.kv-row:only-of-type) .kv-remove { visibility: hidden; }
+  .kv-more { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+  .kv-more .hint { margin: 0; font-size: 12.5px; color: var(--muted); }
+  .kv-row.flash-in input, .kv-row.flash-in textarea { animation: kvin .6s ease-out; }
+  @keyframes kvin { from { background: var(--accent-bg); } }
 </style>
 </head>
 <body{{if .Topics}} data-topics="{{.Topics}}"{{end}}{{if .Refresh}} data-live="1"{{end}}>
@@ -1793,10 +1805,12 @@ document.addEventListener("click", (e) => { for (const m of document.querySelect
   <td class="src"><span class="type">{{varSource .Source $.EnvName}}</span></td>{{if $.Edit}}<td class="end"></td>{{end}}</tr>{{end}}
 </table>{{else}}<p class="pad muted">No {{.What}} variables yet.</p>{{end}}</div></div>
 {{if .Edit}}<dialog class="modal wide" id="{{.ID}}" aria-labelledby="{{.ID}}-title"><form class="form" method="post" action="{{.Action}}"><input type="hidden" name="back" value="{{.Back}}">
-  <h2 id="{{.ID}}-title">Add a {{.What}} variable</h2>
-  <label>Name<input name="key" placeholder="e.g. API_KEY" autocomplete="off" spellcheck="false"></label>
-  <label>Value<input name="value" spellcheck="false" autocomplete="off"></label>
-  <details class="paste"><summary>Or paste a .env file</summary><textarea name="set" rows="6" spellcheck="false" placeholder="APP_ENV=production&#10;LOG_LEVEL=info"></textarea></details>
+  <h2 id="{{.ID}}-title">Add {{.What}} variables</h2>
+  <div class="full kv-rows" data-kv-rows>
+    <div class="kv-head" aria-hidden="true"><span>Name</span><span>Value</span><span></span></div>
+    <div class="kv-row"><input name="key" placeholder="e.g. API_KEY" aria-label="Name" autocomplete="off" spellcheck="false"><textarea name="value" rows="1" placeholder="value" aria-label="Value" autocomplete="off" spellcheck="false"></textarea><button type="button" class="kv-remove" aria-label="Remove this variable" title="Remove" data-kv-remove>×</button></div>
+  </div>
+  <div class="full kv-more"><button type="button" class="link" data-kv-add>+ Add another</button><span class="hint">Paste a <code>.env</code> file into any field to fill them all in.</span></div>
   <p class="hint">Values are write-only: once saved they can be replaced, not read back. Live services that use them redeploy.</p>
   {{template "modal-actions" "Save"}}</form></dialog>
 <dialog class="modal wide" id="{{.ID}}-update" aria-labelledby="{{.ID}}-update-title"><form class="form" method="post" action="{{.Action}}"><input type="hidden" name="back" value="{{.Back}}"><input type="hidden" name="key">
