@@ -22,6 +22,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
 	"time"
 )
 
@@ -66,6 +70,11 @@ func (s *server) runTunnel() {
 		args = append(args, relay)
 	}
 
+	// An ssh left by an API that died (its child outlives it) holds the forwards and the
+	// SOCKS port, so ours could never connect. We hold the instance lock (failsafe.go), so
+	// any tunnel to these sockets is a stale one.
+	killStaleTunnels(remote[0].dockerHost[len("unix://"):])
+
 	backoff := 2 * time.Second
 	for {
 		started := time.Now()
@@ -75,6 +84,7 @@ func (s *server) runTunnel() {
 		slog.Info("connecting to the nodes", "host", cfg.SSH.Host, "nodes", len(remote))
 		err := cmd.Start()
 		if err == nil {
+			s.tunnelPID.Store(int64(cmd.Process.Pid))
 			go func() { // once the forwards are up, find out what runs where
 				time.Sleep(3 * time.Second)
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -85,6 +95,9 @@ func (s *server) runTunnel() {
 		}
 		for _, n := range remote {
 			n.up.Store(false)
+		}
+		if strings.Contains(stderr.String(), "forwarding") || strings.Contains(stderr.String(), "Address already in use") {
+			killStaleTunnels(remote[0].dockerHost[len("unix://"):]) // something took the ports since
 		}
 		slog.Warn("the tunnel to the nodes closed; reconnecting", "err", err, "ssh", lastLine(stderr.String()), "retry_in", backoff)
 		if time.Since(started) > time.Minute {
@@ -116,6 +129,28 @@ func waitForNodes(timeout time.Duration) {
 		time.Sleep(time.Second)
 	}
 	slog.Warn("not every node answered at start-up; work on them waits until they do")
+}
+
+// killStaleTunnels stops ssh processes forwarding to this platform's node sockets.
+func killStaleTunnels(sock string) {
+	out, err := exec.Command("pgrep", "-f", "ssh .*-L "+regexp.QuoteMeta(sock)+":").Output()
+	if err != nil {
+		return // none
+	}
+	for _, f := range strings.Fields(string(out)) {
+		if pid, err := strconv.Atoi(f); err == nil && pid != os.Getpid() {
+			slog.Warn("stopping a stale tunnel left by an earlier API", "pid", pid)
+			syscall.Kill(pid, syscall.SIGTERM)
+		}
+	}
+	time.Sleep(500 * time.Millisecond)
+}
+
+// stopTunnel ends our ssh when the API exits, so it isn't left holding the ports.
+func (s *server) stopTunnel() {
+	if pid := s.tunnelPID.Load(); pid > 0 {
+		syscall.Kill(int(pid), syscall.SIGTERM)
+	}
 }
 
 func hostOf(addr string) string { h, _, _ := net.SplitHostPort(addr); return h }

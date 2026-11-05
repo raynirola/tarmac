@@ -608,14 +608,3 @@ func (s *server) setInstances(ctx context.Context, id string, instances []Instan
 		id, instances, first.Container, first.HostPort)
 	return err
 }
-
-// failInterrupted marks deploys cut short by an API restart as failed and returns their IDs.
-func (s *server) failInterrupted(ctx context.Context) ([]string, error) {
-	rows, err := s.db.Query(ctx,
-		`UPDATE deployments SET status = 'failed', error = 'interrupted: the API restarted mid-deploy', updated_at = now()
-		 WHERE status IN ('queued', 'building', 'deploying') RETURNING id`)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
-}

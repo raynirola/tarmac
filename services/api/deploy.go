@@ -26,6 +26,7 @@ const (
 	hostPortMin      = 20000
 	hostPortMax      = 29999
 	healthTimeout    = 90 * time.Second
+	inspectMisses    = 5                                              // container inspections in a row that may fail to reach its node
 	workerSettle     = 5 * time.Second                                // a worker that stays up this long counts as healthy
 	railpackFrontend = "ghcr.io/railwayapp/railpack-frontend:v0.43.0" // keep in step with scripts/install-railpack.sh
 )
@@ -39,7 +40,8 @@ type deployPlan struct {
 	Config       *DeployConfig `json:"config,omitempty"`     // exact config to run (rollback); nil resolves the current one
 	Reason       string        `json:"reason,omitempty"`     // shown at the top of the log
 	PromotedFrom string        `json:"promoted_from,omitempty"`
-	Git          *GitCommit    `json:"git,omitempty"` // the commit, for deployments from GitHub
+	Git          *GitCommit    `json:"git,omitempty"`     // the commit, for deployments from GitHub
+	Resumes      int           `json:"resumes,omitempty"` // times an API restart interrupted it (failsafe.go)
 }
 
 type inFlightDeploy struct {
@@ -100,7 +102,9 @@ func (s *server) startDeployment(ctx context.Context, svc Service, trigger, roll
 }
 
 // launch runs a deployment in the background.
+// Its plan is saved first, so an API restart resumes it (failsafe.go).
 func (s *server) launch(d Deployment, serviceID string, plan deployPlan) {
+	s.savePlan(context.Background(), d, plan)
 	runCtx, cancel := context.WithCancel(context.Background())
 	s.inFlight.Store(d.ID, inFlightDeploy{serviceID, cancel})
 	go func() {
@@ -135,6 +139,7 @@ func (s *server) runDeployment(ctx context.Context, d Deployment, serviceID stri
 	if plan.Src != "" {
 		defer os.RemoveAll(plan.Src)
 	}
+	defer s.clearPlan(bg, d.ID)
 	f, err := os.OpenFile(s.logPath(d.ID), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		s.setStatus(bg, d.ID, statusFailed, err.Error())
@@ -302,42 +307,32 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 			removeDeploymentContainers(bg, d.ID)
 		}
 	}()
-	var instances []Instance
-	for i := range replicas {
-		name := container
-		if i > 0 {
-			name = fmt.Sprintf("%s-%d", container, i)
+	// Starting and health-checking the containers is retried when the platform, not the
+	// app, is what failed (a container vanished, a node didn't answer), on a fresh placement.
+	for attempt := 1; ; attempt++ {
+		var instances []Instance
+		instances, err = s.startReplicas(ctx, d, svc, image, container, envFile, vols, cfg, placement, log)
+		if err == nil {
+			d.Instances = instances
+			break
 		}
-		n := placement[i]
-		where := ""
-		if n.remote() || svc.env.Cluster != localNode {
-			where = " on " + n.ID
-		}
-		log.step("starting %s %s (replica %d of %d)%s with %d variables", svc.Type, name, i+1, replicas, where, len(cfg.Variables))
-		port, err := s.start(withNode(ctx, n), d, svc, image, name, envFile, vols, cfg.StartCommand, log)
-		if err != nil {
+		if !isInfra(err) || ctx.Err() != nil || attempt == startAttempts {
 			return err
 		}
-		instances = append(instances, Instance{Container: name, HostPort: port, Node: n.ID})
-		if err := s.setInstances(ctx, d.ID, instances); err != nil {
+		log.step("the platform had a hiccup (%v): retrying (attempt %d of %d)", err, attempt+1, startAttempts)
+		removeDeploymentContainers(context.WithoutCancel(ctx), d.ID)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(attempt) * 3 * time.Second):
+		}
+		if placement, err = s.placeReplicas(ctx, svc, replicas); err != nil {
 			return err
 		}
-	}
-	d.Instances = instances
-	for _, in := range instances {
-		if svc.Type == typeApp {
-			check := "any HTTP response on /"
-			if svc.HealthcheckPath != "" {
-				check = "a 2xx or 3xx from " + svc.HealthcheckPath
+		for _, n := range distinctNodes(placement) {
+			if err := ensureImage(ctx, n, image, log); err != nil {
+				return err
 			}
-			log.step("waiting for %s to answer HTTP on $PORT (%d): %s", in.Container, appPort, check)
-			err = waitHealthy(withNode(ctx, fleet.node(in.Node)), in.Container, hostPortAddr(fleet.node(in.Node), in.HostPort), svc.HealthcheckPath)
-		} else {
-			log.step("checking %s stays up for %s", in.Container, workerSettle)
-			err = waitRunning(withNode(ctx, fleet.node(in.Node)), in.Container)
-		}
-		if err != nil {
-			return err
 		}
 	}
 
@@ -362,6 +357,51 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 		log.step("worker running")
 	}
 	return nil
+}
+
+// startReplicas starts a deployment's containers on their nodes and waits until each is
+// healthy: an app answers HTTP, a worker stays up.
+func (s *server) startReplicas(ctx context.Context, d Deployment, svc Service, image, container, envFile string, vols []Volume, cfg *DeployConfig, placement []*node, log deployLog) ([]Instance, error) {
+	replicas := len(placement)
+	var instances []Instance
+	for i := range replicas {
+		name := container
+		if i > 0 {
+			name = fmt.Sprintf("%s-%d", container, i)
+		}
+		n := placement[i]
+		where := ""
+		if n.remote() || svc.env.Cluster != localNode {
+			where = " on " + n.ID
+		}
+		log.step("starting %s %s (replica %d of %d)%s with %d variables", svc.Type, name, i+1, replicas, where, len(cfg.Variables))
+		port, err := s.start(withNode(ctx, n), d, svc, image, name, envFile, vols, cfg.StartCommand, log)
+		if err != nil {
+			return nil, err
+		}
+		instances = append(instances, Instance{Container: name, HostPort: port, Node: n.ID})
+		if err := s.setInstances(ctx, d.ID, instances); err != nil {
+			return nil, err
+		}
+	}
+	for _, in := range instances {
+		var err error
+		if svc.Type == typeApp {
+			check := "any HTTP response on /"
+			if svc.HealthcheckPath != "" {
+				check = "a 2xx or 3xx from " + svc.HealthcheckPath
+			}
+			log.step("waiting for %s to answer HTTP on $PORT (%d): %s", in.Container, appPort, check)
+			err = waitHealthy(withNode(ctx, fleet.node(in.Node)), in.Container, hostPortAddr(fleet.node(in.Node), in.HostPort), svc.HealthcheckPath)
+		} else {
+			log.step("checking %s stays up for %s", in.Container, workerSettle)
+			err = waitRunning(withNode(ctx, fleet.node(in.Node)), in.Container)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return instances, nil
 }
 
 // currentConfig is what a service would deploy with now.
@@ -508,7 +548,11 @@ func (s *server) start(ctx context.Context, d Deployment, svc Service, image, co
 		cmd = append(cmd, "-c", startCmd)
 	}
 	if svc.Type != typeApp {
-		return 0, docker(ctx, log, append(args, cmd...)...)
+		if err := docker(ctx, log, append(args, cmd...)...); err != nil {
+			docker(context.WithoutCancel(ctx), io.Discard, "rm", "-f", container)
+			return 0, infra(fmt.Errorf("starting container: %w", err))
+		}
+		return 0, nil
 	}
 
 	used, err := s.usedAppPorts(ctx)
@@ -529,14 +573,17 @@ func (s *server) start(ctx context.Context, d Deployment, svc Service, image, co
 		// A port clash leaves a created-but-unstarted container behind.
 		docker(context.WithoutCancel(ctx), io.Discard, "rm", "-f", container)
 	}
-	return 0, fmt.Errorf("starting container: %w", err)
+	return 0, infra(fmt.Errorf("starting container: %w", err))
 }
 
 // crashed reports whether a container has exited or restarted.
 func crashed(ctx context.Context, container string) (bool, string, error) {
 	state, err := dockerOutput(ctx, "inspect", "-f", "{{.State.Status}} {{.State.ExitCode}} {{.RestartCount}}", container)
+	if goneContainer(err) {
+		return false, "", infra(fmt.Errorf("%w: %s", errContainerGone, container))
+	}
 	if err != nil {
-		return false, "", fmt.Errorf("inspecting container: %w", err)
+		return false, "", infra(fmt.Errorf("inspecting container: %w", err))
 	}
 	f := strings.Fields(state)
 	if len(f) == 3 && (f[0] == "exited" || f[0] == "dead" || f[2] != "0") {
@@ -551,11 +598,16 @@ func waitHealthy(ctx context.Context, container, addr, path string) error {
 	client := nodeHTTP // reaches remote nodes through the tunnel
 	deadline := time.Now().Add(healthTimeout)
 	last := "no response"
+	misses := 0 // inspections in a row that didn't reach the node
 	for time.Now().Before(deadline) {
 		if dead, code, err := crashed(ctx, container); err != nil {
-			return err
+			if misses++; errors.Is(err, errContainerGone) || misses >= inspectMisses || ctx.Err() != nil {
+				return err
+			}
 		} else if dead {
 			return fmt.Errorf("app crashed (exit code %s) before answering HTTP", code)
+		} else {
+			misses = 0
 		}
 		url := fmt.Sprintf("http://%s%s", addr, path)
 		if path == "" {
@@ -583,11 +635,17 @@ func waitHealthy(ctx context.Context, container, addr, path string) error {
 // waitRunning checks a worker stays up for workerSettle.
 func waitRunning(ctx context.Context, container string) error {
 	deadline := time.Now().Add(workerSettle)
+	misses := 0
 	for {
 		if dead, code, err := crashed(ctx, container); err != nil {
-			return err
+			if misses++; errors.Is(err, errContainerGone) || misses >= inspectMisses || ctx.Err() != nil {
+				return err
+			}
+			deadline = deadline.Add(time.Second) // an unanswered check doesn't count towards settling
 		} else if dead {
 			return fmt.Errorf("worker exited (code %s); workers must keep running", code)
+		} else {
+			misses = 0
 		}
 		if time.Now().After(deadline) {
 			return nil

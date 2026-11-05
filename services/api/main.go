@@ -12,8 +12,11 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -44,6 +47,7 @@ type server struct {
 	hub             *streamHub    // WebSocket subscribers (realtime.go)
 	dashboardURL    string        // where invitation links point
 	sourceRetention time.Duration // source archives older than this are deleted
+	tunnelPID       atomic.Int64  // the SSH tunnel's process, stopped on exit (tunnel.go)
 }
 
 func main() {
@@ -54,6 +58,11 @@ func main() {
 		fatal("postgres config", err)
 	}
 	defer db.Close()
+	// Before anything touches containers, the tunnel or in-flight work: a second API would
+	// otherwise "recover" (remove) the deploys the first one is running.
+	if err := holdInstanceLock(ctx, db); err != nil {
+		fatal("single instance", err)
+	}
 	if err := migrate(ctx, db); err != nil {
 		fatal("migrate", err)
 	}
@@ -128,6 +137,15 @@ func main() {
 	} else {
 		go s.encryptLegacyObjects()
 	}
+	// Stop the tunnel's ssh on the way out, or it outlives us holding its ports.
+	beforeExit = s.stopTunnel
+	go func() {
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		<-sig
+		s.stopTunnel()
+		os.Exit(0)
+	}()
 	if err := loadNodes(s.dataDir); err != nil {
 		fatal("nodes", err)
 	}
@@ -319,15 +337,12 @@ func (s *server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, checks)
 }
 
-// recoverInterrupted fails deploys, provisioning and job runs that were mid-flight when
-// the API last stopped, and removes the containers they had started.
+// recoverInterrupted resumes deploys that were mid-flight when the API last stopped
+// (failsafe.go), fails provisioning and job runs that were, and removes the containers
+// they had started.
 func (s *server) recoverInterrupted(ctx context.Context) error {
-	deployments, err := s.failInterrupted(ctx)
-	if err != nil {
+	if err := s.resumeInterrupted(ctx); err != nil {
 		return err
-	}
-	for _, id := range deployments {
-		removeDeploymentContainers(ctx, id)
 	}
 	var containers []string
 	if err := s.failInterruptedRuns(ctx); err != nil {
@@ -385,8 +400,12 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
+// beforeExit runs before fatal exits (stopping the tunnel).
+var beforeExit = func() {}
+
 func fatal(msg string, err error) {
 	slog.Error(msg, "err", err)
+	beforeExit()
 	os.Exit(1)
 }
 

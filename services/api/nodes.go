@@ -16,6 +16,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -387,7 +388,13 @@ func ensureEnvNetwork(ctx context.Context, env Environment) error {
 
 var imageCopies sync.Map // node/image → *sync.Mutex
 
-// ensureImage copies an image built here to a remote node, if it isn't there yet.
+// copySlots bounds how many images cross the SSH tunnel at once: a burst of deploys (a
+// push to several linked repos) used to send them all together, each taking many
+// minutes, and starve the tunnel's Docker and health-check traffic.
+var copySlots = make(chan struct{}, 2)
+
+// ensureImage copies an image built here to a remote node, if it isn't there yet. The
+// copy is compressed (docker load takes gzip), checked, and retried if it fails.
 func ensureImage(ctx context.Context, n *node, image string, log io.Writer) error {
 	if !n.remote() {
 		return nil
@@ -399,27 +406,58 @@ func ensureImage(ctx context.Context, n *node, image string, log io.Writer) erro
 	if docker(nctx, io.Discard, "image", "inspect", image) == nil {
 		return nil
 	}
+	select {
+	case copySlots <- struct{}{}:
+		defer func() { <-copySlots }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	start := time.Now()
+	err := retry(ctx, 3, "copying "+image+" to "+n.ID, func() error {
+		if err := copyImage(ctx, n, image); err != nil {
+			return err
+		}
+		if err := docker(nctx, io.Discard, "image", "inspect", image); err != nil {
+			return fmt.Errorf("the image isn't on %s after loading it", n.ID)
+		}
+		return nil
+	})
+	if err != nil {
+		return infra(err)
+	}
+	fmt.Fprintf(log, "==> copied the image to %s in %s\n", n.ID, time.Since(start).Round(100*time.Millisecond))
+	return nil
+}
+
+// copyImage streams docker save here, gzipped, into docker load on the node.
+func copyImage(ctx context.Context, n *node, image string) error {
 	save := dockerCmd(withNode(ctx, fleet.node(localNode)), "save", image)
-	load := dockerCmd(nctx, "load")
-	pipe, err := save.StdoutPipe()
+	load := dockerCmd(withNode(ctx, n), "load")
+	out, err := save.StdoutPipe()
 	if err != nil {
 		return err
 	}
-	var errs bytes.Buffer
-	save.Stderr, load.Stdin, load.Stdout, load.Stderr = &errs, pipe, io.Discard, &errs
+	pr, pw := io.Pipe()
+	var saveErrs, loadErrs bytes.Buffer
+	save.Stderr, load.Stdin, load.Stdout, load.Stderr = &saveErrs, pr, io.Discard, &loadErrs
 	if err := save.Start(); err != nil {
 		return err
 	}
-	if err := load.Run(); err != nil {
+	go func() {
+		zw, _ := gzip.NewWriterLevel(pw, gzip.BestSpeed)
+		_, err := io.Copy(zw, out)
+		pw.CloseWithError(errors.Join(err, zw.Close()))
+	}()
+	loadErr := load.Run()
+	pr.CloseWithError(io.ErrClosedPipe) // unblocks the compressor if load stopped early
+	if loadErr != nil {
 		save.Process.Kill()
 		save.Wait()
-		return fmt.Errorf("copying %s to %s: %w: %s", image, n.ID, err, lastLine(errs.String()))
+		return fmt.Errorf("copying %s to %s: %w: %s", image, n.ID, loadErr, lastLine(loadErrs.String()+saveErrs.String()))
 	}
 	if err := save.Wait(); err != nil {
-		return fmt.Errorf("copying %s to %s: %w: %s", image, n.ID, err, lastLine(errs.String()))
+		return fmt.Errorf("copying %s to %s: %w: %s", image, n.ID, err, lastLine(saveErrs.String()))
 	}
-	fmt.Fprintf(log, "==> copied the image to %s in %s\n", n.ID, time.Since(start).Round(100*time.Millisecond))
 	return nil
 }
 
