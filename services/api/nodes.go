@@ -15,8 +15,6 @@ package main
 // fleet's map of where each lives, rebuilt by listing the nodes.
 
 import (
-	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -253,7 +251,7 @@ func dockerCmd(ctx context.Context, args ...string) *exec.Cmd {
 func (f *nodeFleet) refresh(ctx context.Context) {
 	for _, n := range f.all() {
 		nctx := withNode(ctx, n)
-		ctrs, err := dockerOutputOnce(nctx, "ps", "-a", "--format", "{{.Names}}")
+		ctrs, vols, err := runner.Inventory(nctx)
 		if err != nil {
 			if n.up.Swap(false) {
 				slog.Warn("node unreachable", "node", n.ID, "err", lastLine(err.Error()))
@@ -264,10 +262,9 @@ func (f *nodeFleet) refresh(ctx context.Context) {
 			slog.Info("node reachable", "node", n.ID)
 			if f.onReturn != nil {
 				f.onReturn(ctx, n)
-				ctrs, _ = dockerOutputOnce(nctx, "ps", "-a", "--format", "{{.Names}}")
+				ctrs, vols, _ = runner.Inventory(nctx)
 			}
 		}
-		vols, _ := dockerOutputOnce(nctx, "volume", "ls", "-q")
 		f.mu.Lock()
 		for name, id := range f.where { // forget what's gone from this node
 			if id == n.ID && time.Since(f.recorded[name]) > time.Minute {
@@ -279,7 +276,7 @@ func (f *nodeFleet) refresh(ctx context.Context) {
 				delete(f.recorded, name)
 			}
 		}
-		for _, name := range append(strings.Fields(ctrs), strings.Fields(vols)...) {
+		for _, name := range append(ctrs, vols...) {
 			f.where[name] = n.ID
 		}
 		f.mu.Unlock()
@@ -383,15 +380,7 @@ func ensureEnvNetwork(ctx context.Context, env Environment) error {
 	if !c.overlay() {
 		return ensureNetwork(withNode(ctx, fleet.node(localNode)), name)
 	}
-	mctx := withNode(ctx, fleet.node(c.Manager))
-	if _, err := dockerOutput(mctx, "network", "inspect", name); err == nil {
-		return nil
-	}
-	_, err := dockerOutput(mctx, "network", "create", "-d", "overlay", "--attachable", "--label", "tarmac.network=environment", name)
-	if err != nil && strings.Contains(err.Error(), "already exists") {
-		return nil
-	}
-	return err
+	return runner.EnsureClusterNetwork(withNode(ctx, fleet.node(c.Manager)), name)
 }
 
 var imageCopies sync.Map // node/image → *sync.Mutex
@@ -415,7 +404,7 @@ func ensureImage(ctx context.Context, n *node, image string, log io.Writer) erro
 	mu.(*sync.Mutex).Lock()
 	defer mu.(*sync.Mutex).Unlock()
 	nctx := withNode(ctx, n)
-	if docker(nctx, io.Discard, "image", "inspect", image) == nil {
+	if runner.HasImage(nctx, image) {
 		return nil
 	}
 	select {
@@ -426,10 +415,10 @@ func ensureImage(ctx context.Context, n *node, image string, log io.Writer) erro
 	}
 	start := time.Now()
 	err := retry(ctx, 3, "copying "+image+" to "+n.ID, func() error {
-		if err := copyImage(ctx, n, image); err != nil {
+		if err := runner.TransferImage(ctx, n, image); err != nil {
 			return err
 		}
-		if err := docker(nctx, io.Discard, "image", "inspect", image); err != nil {
+		if !runner.HasImage(nctx, image) {
 			return fmt.Errorf("the image isn't on %s after loading it", n.ID)
 		}
 		return nil
@@ -438,38 +427,6 @@ func ensureImage(ctx context.Context, n *node, image string, log io.Writer) erro
 		return infra(err)
 	}
 	fmt.Fprintf(log, "==> copied the image to %s in %s\n", n.ID, time.Since(start).Round(100*time.Millisecond))
-	return nil
-}
-
-// copyImage streams docker save here, gzipped, into docker load on the node.
-func copyImage(ctx context.Context, n *node, image string) error {
-	save := dockerCmd(withNode(ctx, fleet.node(localNode)), "save", image)
-	load := dockerCmd(withNode(ctx, n), "load")
-	out, err := save.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	pr, pw := io.Pipe()
-	var saveErrs, loadErrs bytes.Buffer
-	save.Stderr, load.Stdin, load.Stdout, load.Stderr = &saveErrs, pr, io.Discard, &loadErrs
-	if err := save.Start(); err != nil {
-		return err
-	}
-	go func() {
-		zw, _ := gzip.NewWriterLevel(pw, gzip.BestSpeed)
-		_, err := io.Copy(zw, out)
-		pw.CloseWithError(errors.Join(err, zw.Close()))
-	}()
-	loadErr := load.Run()
-	pr.CloseWithError(io.ErrClosedPipe) // unblocks the compressor if load stopped early
-	if loadErr != nil {
-		save.Process.Kill()
-		save.Wait()
-		return fmt.Errorf("copying %s to %s: %w: %s", image, n.ID, loadErr, lastLine(loadErrs.String()+saveErrs.String()))
-	}
-	if err := save.Wait(); err != nil {
-		return fmt.Errorf("copying %s to %s: %w: %s", image, n.ID, err, lastLine(saveErrs.String()))
-	}
 	return nil
 }
 
@@ -565,11 +522,15 @@ func onEachNode(ctx context.Context, fn func(ctx context.Context)) {
 // removeLabelled removes the containers and volumes with a label, on every node.
 func removeLabelled(ctx context.Context, label string) {
 	onEachNode(ctx, func(ctx context.Context) {
-		if out, err := dockerOutput(ctx, "ps", "-aq", "--filter", "label="+label); err == nil && out != "" {
-			docker(ctx, io.Discard, append([]string{"rm", "-f"}, strings.Fields(out)...)...)
+		if list, err := runner.List(ctx, label, true); err == nil {
+			var names []string
+			for _, in := range list {
+				names = append(names, in.Name)
+			}
+			runner.Remove(ctx, names...)
 		}
-		if out, err := dockerOutput(ctx, "volume", "ls", "-q", "--filter", "label="+label); err == nil && out != "" {
-			docker(ctx, io.Discard, append([]string{"volume", "rm"}, strings.Fields(out)...)...)
+		if vols, err := runner.ListVolumes(ctx, label); err == nil {
+			runner.RemoveVolumes(ctx, vols...)
 		}
 	})
 }

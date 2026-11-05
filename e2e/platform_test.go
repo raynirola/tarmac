@@ -60,6 +60,9 @@ func TestPlatform(t *testing.T) {
 	if only("databases") {
 		t.Run("every engine: ready, backups, restore, rotation", func(t *testing.T) { testDatabases(t, e) })
 	}
+	if only("postgres") {
+		t.Run("postgres: upgrade, replicas, pooler, point-in-time", func(t *testing.T) { testPostgres(t, e) })
+	}
 	if only("volumes") {
 		t.Run("volume usage and volume.full", func(t *testing.T) { testVolumes(t, e) })
 	}

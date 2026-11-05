@@ -134,15 +134,15 @@ func (s *server) dumpTo(ctx context.Context, svc Service, b engines.Backuper, ke
 	}
 	defer os.Remove(f.Name())
 	var stderr bytes.Buffer
-	args := append([]string{"exec", svc.Container}, b.BackupCommand(svc.Credentials)...)
+	backup := b.BackupCommand(svc.Credentials)
 	for attempt := 0; ; attempt++ { // a dropped link to the node: wait for it, start over
 		stderr.Reset()
 		f.Truncate(0)
 		f.Seek(0, io.SeekStart)
-		cmd := dockerCmd(ctx, args...)
+		cmd := runner.ExecCommand(ctx, svc.Container, backup, ExecOpts{})
 		cmd.Stdout, cmd.Stderr = f, &stderr
 		err = cmd.Run()
-		if err == nil || attempt == 2 || !isNodeConnError(stderr.String()) || !waitForNode(ctx, nodeOfCmd(ctx, args), nodeWait) {
+		if err == nil || attempt == 2 || !isNodeConnError(stderr.String()) || !waitForNode(ctx, nodeOfCmd(ctx, []string{"exec", svc.Container}), nodeWait) {
 			break
 		}
 		slog.Warn("a node's link dropped during a backup; starting it over", "service", svc.Name)
@@ -182,7 +182,7 @@ func (s *server) restoreBackup(ctx context.Context, b Backup, target Service) er
 	}
 	defer rc.Close()
 	var out bytes.Buffer
-	cmd := dockerCmd(ctx, append([]string{"exec", "-i", target.Container}, eng.RestoreCommand(target.Credentials)...)...)
+	cmd := runner.ExecCommand(ctx, target.Container, eng.RestoreCommand(target.Credentials), ExecOpts{Stdin: true})
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = rc, io.Discard, &out
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("restoring: %w: %s", err, strings.TrimSpace(out.String()))

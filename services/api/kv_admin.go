@@ -106,7 +106,7 @@ func kvCommand(ctx context.Context, svc Service, args ...string) (string, error)
 		return "", err
 	}
 	auth := []string{engines.ExecEnv("REDISCLI_AUTH", svc.Credentials["password"]), engines.ExecEnv("VALKEYCLI_AUTH", svc.Credentials["password"])}
-	out, err := dockerOutput(ctx, append(append(append([]string{"exec", svc.Container}, auth...), cli, "--raw"), args...)...)
+	out, err := runner.ExecOutput(ctx, svc.Container, append(append(auth, cli, "--raw"), args...))
 	if err != nil {
 		return "", err
 	}

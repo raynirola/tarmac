@@ -40,7 +40,7 @@ func (s *server) handleTerminal(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	cmd := dockerCmd(ctx, "exec", "-it", "-e", "TERM=xterm-256color", container, "sh", "-c", defaultShell)
+	cmd := runner.ExecCommand(ctx, container, []string{"sh", "-c", defaultShell}, ExecOpts{TTY: true})
 	f, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 24, Cols: 80})
 	if err != nil {
 		conn.Close(websocket.StatusInternalError, err.Error())

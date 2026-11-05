@@ -11,7 +11,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"path"
@@ -179,19 +178,15 @@ func (s *server) measureVolumes(ctx context.Context) {
 		wg.Add(1)
 		go func(ctx context.Context) {
 			defer wg.Done()
-			out, err := dockerOutput(ctx, "system", "df", "-v", "--format", "{{range .Volumes}}{{.Name}} {{.Size}}\n{{end}}")
+			usage, err := runner.VolumeUsage(ctx)
 			if err != nil {
 				slog.Warn("measuring volumes", "node", nodeOrLocal(ctx).ID, "err", err)
 				return
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			for _, line := range strings.Split(out, "\n") {
-				if name, size, ok := strings.Cut(strings.TrimSpace(line), " "); ok {
-					if n, ok := parseDockerSize(size); ok {
-						all[name] += n
-					}
-				}
+			for name, n := range usage {
+				all[name] += n
 			}
 		}(withNode(ctx, n))
 	}
@@ -282,7 +277,7 @@ func (s *server) prepareVolumes(ctx context.Context, svc Service) ([]Volume, err
 		return nil, err
 	}
 	for _, v := range vols {
-		if _, err := dockerOutput(ctx, "volume", "create", "--label", "tarmac.service="+svc.ID, "--label", "tarmac.volume="+v.ID, volumeName(v)); err != nil {
+		if err := runner.CreateVolume(ctx, volumeName(v), "tarmac.service="+svc.ID, "tarmac.volume="+v.ID); err != nil {
 			return nil, err
 		}
 	}
@@ -296,8 +291,8 @@ func (s *server) pruneVolumes(ctx context.Context, svc Service) {
 }
 
 func (s *server) pruneVolumesOn(ctx context.Context, svc Service) {
-	out, err := dockerOutput(ctx, "volume", "ls", "-q", "--filter", "label=tarmac.service="+svc.ID)
-	if err != nil || out == "" {
+	names, err := runner.ListVolumes(ctx, "tarmac.service="+svc.ID)
+	if err != nil || len(names) == 0 {
 		return
 	}
 	vols, err := s.listVolumes(ctx, svc.ID)
@@ -308,9 +303,9 @@ func (s *server) pruneVolumesOn(ctx context.Context, svc Service) {
 	for _, v := range vols {
 		keep[volumeName(v)] = true
 	}
-	for _, name := range strings.Fields(out) {
+	for _, name := range names {
 		if !keep[name] {
-			docker(ctx, io.Discard, "volume", "rm", name)
+			runner.RemoveVolumes(ctx, name) // one still mounted stays, for a later prune
 		}
 	}
 }

@@ -186,29 +186,23 @@ func (s *server) collectMetrics() {
 
 func sampleContainers(ctx context.Context) ([][]byte, error) {
 	// Which service and deployment each container belongs to.
-	ps, err := dockerOutput(ctx, "ps", "--filter", "label=tarmac.service",
-		"--format", `{{.Names}}	{{.Label "tarmac.service"}}	{{.Label "tarmac.deployment"}}`)
-	if err != nil || ps == "" {
+	list, err := runner.List(ctx, "tarmac.service", false)
+	if err != nil || len(list) == 0 {
 		return nil, err
 	}
 	owners := map[string][2]string{}
 	var names []string
-	for _, line := range strings.Split(ps, "\n") {
-		f := fields(line, 3)
-		owners[f[0]] = [2]string{f[1], f[2]}
-		names = append(names, f[0])
+	for _, in := range list {
+		owners[in.Name] = [2]string{in.Labels["tarmac.service"], in.Labels["tarmac.deployment"]}
+		names = append(names, in.Name)
 	}
-	stats, err := dockerOutput(ctx, append([]string{"stats", "--no-stream", "--format", "{{json .}}"}, names...)...)
+	stats, err := runner.Stats(ctx, names)
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC().Format("2006-01-02 15:04:05")
 	var rows [][]byte
-	for _, line := range strings.Split(stats, "\n") {
-		var st struct{ Name, CPUPerc, MemUsage, NetIO string }
-		if json.Unmarshal([]byte(line), &st) != nil {
-			continue
-		}
+	for _, st := range stats {
 		owner, ok := owners[st.Name]
 		if !ok {
 			continue

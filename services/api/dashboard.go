@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -353,8 +354,10 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if logsFrom != "" {
-		out, _ := dockerOutput(r.Context(), "logs", "--tail", "100", logsFrom)
-		data["Logs"] = terminalText(out)
+		var out bytes.Buffer
+		if runner.Logs(r.Context(), logsFrom, 100, false, &out) == nil { // not "no such container"
+			data["Logs"] = terminalText(strings.TrimSpace(out.String()))
+		}
 	}
 	// Metrics and network logs come from ClickHouse; the page works without them.
 	rng := metricRanges[0]
@@ -370,7 +373,7 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 	if svc.engineBacked() && svc.Container != "" { // how much of the disk its data takes
 		if e, ok := engines.Get(svc.Engine); ok {
 			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-			if out, err := dockerOutput(ctx, "exec", svc.Container, "du", "-sk", e.Container(svc.Version, svc.Credentials).DataDir); err == nil {
+			if out, err := runner.ExecOutput(ctx, svc.Container, []string{"du", "-sk", e.Container(svc.Version, svc.Credentials).DataDir}); err == nil {
 				if kb, err := strconv.ParseInt(strings.Fields(out)[0], 10, 64); err == nil {
 					data["Disk"] = humanBytes(kb * 1024)
 				}
@@ -478,7 +481,10 @@ func (s *server) showDeployment(w http.ResponseWriter, r *http.Request, d Deploy
 	}
 	runtime := ""
 	if d.Container != "" && (d.Status == statusLive || inProgress(d.Status)) {
-		runtime, _ = dockerOutput(r.Context(), "logs", "--tail", "100", d.Container)
+		var out bytes.Buffer
+		if runner.Logs(r.Context(), d.Container, 100, false, &out) == nil {
+			runtime = strings.TrimSpace(out.String())
+		}
 	}
 	var others []string
 	if p, err := s.getProject(r.Context(), d.Project); err == nil {

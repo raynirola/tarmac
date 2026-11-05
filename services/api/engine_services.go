@@ -124,7 +124,7 @@ func (s *server) provisionEngine(id string) {
 			return // deleted meanwhile
 		}
 		if err == nil {
-			docker(ctx, io.Discard, "rm", "-f", engineContainer(svc)) // a running one, when restarting
+			runner.Remove(ctx, engineContainer(svc)) // a running one, when restarting
 			err = s.startEngine(ctx, svc)
 		}
 		if err == nil {
@@ -140,14 +140,14 @@ func (s *server) provisionEngine(id string) {
 			attempt--
 			continue
 		}
-		docker(ctx, io.Discard, "rm", "-f", engineContainer(svc))
+		runner.Remove(ctx, engineContainer(svc))
 		if attempt > len(startRetries) {
 			s.setServiceState(ctx, id, svcFailed, err.Error())
 			return
 		}
 		if _, restoring := s.recoveries.Load(id); restoring {
 			// A restore fetches its data first: start that over, rather than starting on half of it.
-			docker(ctx, io.Discard, "volume", "rm", "-f", engineVolume(svc))
+			runner.RemoveVolumes(ctx, engineVolume(svc))
 		}
 		wait := startRetries[attempt-1]
 		s.setServiceState(ctx, id, svcProvisioning, fmt.Sprintf("starting failed (try %d of %d), trying again in %s: %v", attempt, len(startRetries)+1, wait, err))
@@ -254,22 +254,17 @@ func (s *server) startEngine(ctx context.Context, svc Service) error {
 		if used[port] {
 			continue
 		}
-		args := []string{"run", "-d", "--name", container, "--restart", "unless-stopped",
-			"--network", envNetwork(svc.env), "--network-alias", svc.Name,
-			"--label", "tarmac.service=" + svc.ID, "--label", "tarmac.engine=" + svc.Engine,
-			"--env-file", envFile, "-v", engineVolume(svc) + ":" + spec.DataDir,
+		cpu, mem := svc.limits()
+		inst := InstanceSpec{Name: container, Image: spec.Image, Entrypoint: spec.Entrypoint, Command: spec.Args,
+			EnvFile: envFile, Network: envNetwork(svc.env), Aliases: []string{svc.Name},
+			Labels: []string{"tarmac.service=" + svc.ID, "tarmac.engine=" + svc.Engine},
+			Mounts: []Mount{{Volume: engineVolume(svc), Path: spec.DataDir}},
 			// For tools and tunnels, not other containers: loopback here; a remote node's own
 			// address, which only the platform reaches (through the SOCKS proxy).
-			"-p", fmt.Sprintf("%s:%d:%d", publishIP(n), port, spec.Port)}
-		args = append(args, limitArgs(svc)...)
-		if spec.Entrypoint != "" {
-			args = append(args, "--entrypoint", spec.Entrypoint)
-		}
-		for _, h := range spec.ExtraHosts {
-			args = append(args, "--add-host", h)
-		}
+			Publish: &Publish{HostIP: publishIP(n), HostPort: port, Port: spec.Port},
+			CPU:     cpu, MemoryMB: mem, ExtraHosts: spec.ExtraHosts}
 		var out bytes.Buffer
-		if runErr = docker(ctx, &out, append(append(args, spec.Image), spec.Args...)...); runErr == nil {
+		if runErr = runner.Start(ctx, inst, &out); runErr == nil {
 			if err := s.setServiceContainer(ctx, svc.ID, container, port); err != nil {
 				return err
 			}
@@ -294,8 +289,8 @@ func (s *server) startEngine(ctx context.Context, svc Service) error {
 				}
 				// Settings only read at startup (new data, an upgrade): restart once for them.
 				if r, ok := e.(engines.Restarter); ok {
-					if out, err := dockerOutput(ctx, append([]string{"exec", container}, r.PendingRestart(svc.Credentials)...)...); err == nil && out == "t" {
-						if err := docker(ctx, io.Discard, "restart", container); err != nil {
+					if out, err := runner.ExecOutput(ctx, container, r.PendingRestart(svc.Credentials)); err == nil && out == "t" {
+						if err := runner.Restart(ctx, container); err != nil {
 							return fmt.Errorf("restarting for settings: %w", err)
 						}
 						if err := waitFor(ctx, container, e.ReadyCheck(svc.Credentials), ready); err != nil {
@@ -307,7 +302,6 @@ func (s *server) startEngine(ctx context.Context, svc Service) error {
 			return nil
 		}
 		runErr = fmt.Errorf("%w: %s", runErr, bytes.TrimSpace(out.Bytes()))
-		docker(ctx, io.Discard, "rm", "-f", container)
 	}
 	return fmt.Errorf("starting container: %w", runErr)
 }
@@ -320,16 +314,17 @@ func waitEngineReady(ctx context.Context, container string, check []string) erro
 func waitFor(ctx context.Context, container string, check []string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if docker(ctx, io.Discard, append([]string{"exec", container}, check...)...) == nil {
+		if runner.Exec(ctx, container, check, io.Discard) == nil {
 			return nil
 		}
-		state, err := dockerOutput(ctx, "inspect", "-f", "{{.State.Status}}", container)
+		st, err := runner.State(ctx, container)
 		if err != nil {
 			return err
 		}
-		if state == "exited" || state == "dead" {
-			logs, _ := dockerOutput(ctx, "logs", "--tail", "20", container)
-			return fmt.Errorf("exited during startup: %s", logs)
+		if st.Status == "exited" || st.Status == "dead" {
+			var logs bytes.Buffer
+			runner.Logs(ctx, container, 20, false, &logs)
+			return fmt.Errorf("exited during startup: %s", strings.TrimSpace(logs.String()))
 		}
 		time.Sleep(time.Second)
 	}

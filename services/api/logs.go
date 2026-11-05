@@ -69,13 +69,12 @@ func (c *logCollector) scan() {
 }
 
 func (c *logCollector) scanNode(ctx context.Context) {
-	out, err := dockerOutput(ctx, "ps", "--filter", "label=tarmac.service",
-		"--format", `{{.Names}}	{{.Label "tarmac.service"}}	{{.Label "tarmac.deployment"}}	{{.Label "tarmac.run"}}`)
-	if err != nil || out == "" {
+	list, err := runner.List(ctx, "tarmac.service", false)
+	if err != nil {
 		return
 	}
-	for _, line := range strings.Split(out, "\n") {
-		f := fields(line, 4)
+	for _, in := range list {
+		f := []string{in.Name, in.Labels["tarmac.service"], in.Labels["tarmac.deployment"], in.Labels["tarmac.run"]}
 		c.mu.Lock()
 		following := c.tails[f[0]]
 		if !following {
@@ -97,11 +96,7 @@ func (c *logCollector) follow(meta logLine) {
 		c.mu.Unlock()
 	}()
 	since := c.lastSeen(meta.Container)
-	args := []string{"logs", "--follow", "--timestamps"}
-	if !since.IsZero() {
-		args = append(args, "--since", since.Format(time.RFC3339Nano))
-	}
-	cmd := dockerCmd(context.Background(), append(args, meta.Container)...) // on the container's node
+	cmd := runner.FollowLogs(context.Background(), meta.Container, since) // on the container's node
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return

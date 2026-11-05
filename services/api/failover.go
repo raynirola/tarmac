@@ -16,7 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"strings"
+	"slices"
 	"time"
 
 	"tarmac/api/engines"
@@ -73,7 +73,7 @@ func primaryHealthy(ctx context.Context, svc Service) bool {
 	e, _ := engines.Get(svc.Engine)
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	return docker(ctx, io.Discard, append([]string{"exec", svc.Container}, e.ReadyCheck(svc.Credentials)...)...) == nil
+	return runner.Exec(ctx, svc.Container, e.ReadyCheck(svc.Credentials), io.Discard) == nil
 }
 
 // failover promotes a streaming replica to be the database's primary.
@@ -86,7 +86,7 @@ func (s *server) failover(ctx context.Context, svc Service) error {
 	pick := -1
 	for i := range svc.ReadReplicas {
 		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		up := docker(cctx, io.Discard, append([]string{"exec", replicaContainer(svc, i)}, rep.ReplicaReadyCheck(svc.Credentials)...)...) == nil
+		up := runner.Exec(cctx, replicaContainer(svc, i), rep.ReplicaReadyCheck(svc.Credentials), io.Discard) == nil
 		cancel()
 		if up {
 			pick = i
@@ -108,7 +108,7 @@ func (s *server) failover(ctx context.Context, svc Service) error {
 
 	// Never two primaries: the old one goes first (or once its node is back: fenceStale).
 	old := fleet.node(svc.NodeID)
-	if err := docker(withNode(ctx, old), io.Discard, "rm", "-f", svc.Container); err != nil {
+	if err := runner.Remove(withNode(ctx, old), svc.Container); err != nil {
 		slog.Warn("the old primary's node didn't answer; it's removed when it does", "service", svc.Name, "node", old.ID)
 	}
 	if _, err := psql(ctx, svc, replica, "SELECT pg_promote(true, 60)"); err != nil {
@@ -116,8 +116,8 @@ func (s *server) failover(ctx context.Context, svc Service) error {
 		return err
 	}
 	// The promoted replica's data becomes the primary's, under the primary's container.
-	docker(ctx, io.Discard, "stop", "-t", "30", replica)
-	docker(ctx, io.Discard, "rm", "-f", replica)
+	runner.Stop(ctx, 30*time.Second, replica)
+	runner.Remove(ctx, replica)
 	if _, err := s.db.Exec(ctx, `UPDATE services SET data_volume = $2, node_id = $3, container = '' WHERE id = $1`, svc.ID, volume, n.ID); err != nil {
 		return err
 	}
@@ -158,15 +158,14 @@ func (s *server) fenceReturning(ctx context.Context, n *node) {
 	}
 	rows.Close()
 	nctx := withNode(ctx, n)
-	out, err := dockerOutput(nctx, "ps", "-a", "--filter", "label=tarmac.service", "--format", `{{.Names}} {{.Label "tarmac.service"}}`)
+	list, err := runner.List(nctx, "tarmac.service", true)
 	if err != nil {
 		return
 	}
-	for _, line := range strings.Split(out, "\n") {
-		name, id, _ := strings.Cut(line, " ")
-		if elsewhere[id] && name == engineContainer(Service{ID: id}) {
-			slog.Warn("removing an old database primary from a returning node", "node", n.ID, "container", name)
-			docker(nctx, io.Discard, "rm", "-f", name)
+	for _, in := range list {
+		if id := in.Labels["tarmac.service"]; elsewhere[id] && in.Name == engineContainer(Service{ID: id}) {
+			slog.Warn("removing an old database primary from a returning node", "node", n.ID, "container", in.Name)
+			runner.Remove(nctx, in.Name)
 		}
 	}
 }
@@ -179,10 +178,10 @@ func (s *server) fenceStale(ctx context.Context, svc Service) {
 			continue
 		}
 		nctx := withNode(ctx, n)
-		out, err := dockerOutput(nctx, "ps", "-aq", "--filter", "name=^/"+engineContainer(svc)+"$", "--filter", "label=tarmac.service="+svc.ID)
-		if err == nil && out != "" {
+		list, err := runner.List(nctx, "tarmac.service="+svc.ID, true)
+		if err == nil && slices.ContainsFunc(list, func(in InstanceInfo) bool { return in.Name == engineContainer(svc) }) {
 			slog.Warn("removing an old primary after a failover", "service", svc.Name, "node", n.ID)
-			docker(nctx, io.Discard, "rm", "-f", engineContainer(svc))
+			runner.Remove(nctx, engineContainer(svc))
 		}
 	}
 }

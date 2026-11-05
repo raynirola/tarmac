@@ -254,12 +254,8 @@ func (s *server) handleServiceLogs(w http.ResponseWriter, r *http.Request) {
 
 // streamLogs writes a container's recent output; ?follow=1 keeps the stream open.
 func streamLogs(w http.ResponseWriter, r *http.Request, container string) {
-	args := []string{"logs", "--tail", "200"}
-	if r.URL.Query().Get("follow") == "1" {
-		args = append(args, "-f")
-	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	docker(r.Context(), flushWriter{w, http.NewResponseController(w)}, append(args, container)...)
+	runner.Logs(r.Context(), container, 200, r.URL.Query().Get("follow") == "1", flushWriter{w, http.NewResponseController(w)})
 }
 
 type flushWriter struct {

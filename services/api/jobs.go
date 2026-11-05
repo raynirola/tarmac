@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -245,21 +244,10 @@ func (s *server) runJob(ctx context.Context, run Run, svc Service, d Deployment,
 	}
 	s.db.Exec(ctx, `UPDATE job_runs SET node_id = $2 WHERE id = $1`, run.ID, placement[0].ID)
 	name := "tarmac-" + svc.ID + "-run-" + run.ID
-	args := append(append([]string{"run", "--rm", "--name", name}, limitArgs(svc)...),
-		containerArgs(svc, envFile, vols, "tarmac.run="+run.ID)...)
-	cmd := []string{d.Image}
-	what := "the image's default command"
-	if d.Config.StartCommand != "" {
-		args = append(args, "--entrypoint", "/bin/sh")
-		cmd = append(cmd, "-c", d.Config.StartCommand)
-		what = d.Config.StartCommand
-	}
+	spec := codeSpec(svc, name, d.Image, envFile, vols, d.Config.StartCommand, "tarmac.run="+run.ID)
+	what := cmpOr(d.Config.StartCommand, "the image's default command")
 	log.step("running %s (deployment %s, %s trigger)", what, d.ID, run.Trigger)
-	err = docker(ctx, log, append(args, cmd...)...)
-	if ctx.Err() != nil {
-		docker(context.WithoutCancel(ctx), io.Discard, "rm", "-f", name)
-	}
-	return err
+	return runner.Run(ctx, spec, log)
 }
 
 // --- handlers

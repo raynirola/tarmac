@@ -33,32 +33,32 @@ func (s *server) updateMinor(ctx context.Context, svc Service) (bool, error) {
 	base := e.Container(svc.Version, svc.Credentials).Image
 	n := fleet.node(svc.NodeID)
 	nctx := withNode(ctx, n)
-	before, _ := dockerOutput(nctx, "image", "inspect", "-f", "{{.Id}}", base)
-	if out, err := dockerOutput(nctx, "pull", "-q", base); err != nil {
+	before := runner.ImageID(nctx, base)
+	if err := runner.PullImage(nctx, base); err != nil {
 		return false, fmt.Errorf("pulling %s: %w", base, err)
-	} else {
-		slog.Info("pulled", "image", base, "id", out)
 	}
-	after, _ := dockerOutput(nctx, "image", "inspect", "-f", "{{.Id}}", base)
-	running, _ := dockerOutput(ctx, "inspect", "-f", "{{.Image}}", svc.Container)
+	after := runner.ImageID(nctx, base)
+	slog.Info("pulled", "image", base, "id", after)
+	st, _ := runner.State(ctx, svc.Container)
+	running := st.Image
 	if svc.PITR {
 		// It runs the archiver image built from the base here: rebuild it on the new base.
 		if pit, ok := pointInTime(svc); ok {
 			local := withNode(ctx, fleet.node(localNode))
 			if n.remote() {
-				before, _ = dockerOutput(local, "image", "inspect", "-f", "{{.Id}}", base)
-				if _, err := dockerOutput(local, "pull", "-q", base); err != nil {
+				before = runner.ImageID(local, base)
+				if err := runner.PullImage(local, base); err != nil {
 					return false, fmt.Errorf("pulling %s: %w", base, err)
 				}
-				after, _ = dockerOutput(local, "image", "inspect", "-f", "{{.Id}}", base)
+				after = runner.ImageID(local, base)
 			}
 			if before == after {
 				return false, nil
 			}
 			image, _ := pit.ArchiverImage(svc.Version)
-			docker(local, io.Discard, "rmi", "-f", image)
+			runner.RemoveImage(local, image)
 			if n.remote() {
-				docker(nctx, io.Discard, "rmi", "-f", image)
+				runner.RemoveImage(nctx, image)
 			}
 		}
 	} else if running == after {
@@ -130,8 +130,8 @@ func (s *server) upgradeMajor(ctx context.Context, svc Service, to string) error
 		s.setServiceState(ctx, svc.ID, svcProvisioning, "upgrading to PostgreSQL "+to+": "+msg)
 	}
 	undo := func(cause error) error { // the old version takes writes again
-		docker(ctx, io.Discard, "rm", "-f", temp)
-		docker(ctx, io.Discard, "volume", "rm", volume)
+		runner.Remove(ctx, temp)
+		runner.RemoveVolumes(ctx, volume)
 		psql(ctx, svc, old, "ALTER SYSTEM RESET default_transaction_read_only")
 		psql(ctx, svc, old, "SELECT pg_reload_conf()")
 		s.setServiceState(ctx, svc.ID, svcReady, "")
@@ -153,11 +153,11 @@ func (s *server) upgradeMajor(ctx context.Context, svc Service, to string) error
 		return undo(err)
 	}
 	defer cleanup()
-	if _, err := dockerOutput(ctx, "volume", "create", "--label", "tarmac.service="+svc.ID, volume); err != nil {
+	if err := runner.CreateVolume(ctx, volume, "tarmac.service="+svc.ID); err != nil {
 		return undo(err)
 	}
-	if _, err := dockerOutput(ctx, "run", "-d", "--name", temp, "--label", "tarmac.upgrade-of="+svc.ID, "--env-file", envFile,
-		"-v", volume+":"+spec.DataDir, spec.Image); err != nil {
+	if err := runner.Start(ctx, InstanceSpec{Name: temp, Image: spec.Image, EnvFile: envFile, NoRestart: true,
+		Labels: []string{"tarmac.upgrade-of=" + svc.ID}, Mounts: []Mount{{Volume: volume, Path: spec.DataDir}}}, io.Discard); err != nil {
 		return undo(err)
 	}
 	if err := waitFor(ctx, temp, e.ReadyCheck(svc.Credentials), engineReadyTimeout); err != nil {
@@ -165,8 +165,8 @@ func (s *server) upgradeMajor(ctx context.Context, svc Service, to string) error
 	}
 
 	step("copying the data")
-	dump := dockerCmd(ctx, "exec", old, "pg_dumpall", "-U", user)
-	load := dockerCmd(ctx, "exec", "-i", temp, "psql", "-U", user, "-d", "postgres", "-q")
+	dump := runner.ExecCommand(ctx, old, []string{"pg_dumpall", "-U", user}, ExecOpts{})
+	load := runner.ExecCommand(ctx, temp, []string{"psql", "-U", user, "-d", "postgres", "-q"}, ExecOpts{Stdin: true})
 	pipe, err := dump.StdoutPipe()
 	if err != nil {
 		return undo(err)
@@ -200,15 +200,15 @@ func (s *server) upgradeMajor(ctx context.Context, svc Service, to string) error
 	}
 
 	step("switching over")
-	docker(ctx, io.Discard, "rm", "-f", temp)
-	if err := docker(ctx, io.Discard, "rm", "-f", old); err != nil {
+	runner.Remove(ctx, temp)
+	if err := runner.Remove(ctx, old); err != nil {
 		return undo(err)
 	}
 	for i := range runningReplicas(ctx, svc) { // they stream the old version: rebuilt below
 		volume := replicaVolumeOf(ctx, replicaContainer(svc, i))
-		docker(ctx, io.Discard, "rm", "-f", replicaContainer(svc, i))
+		runner.Remove(ctx, replicaContainer(svc, i))
 		if volume != "" {
-			docker(ctx, io.Discard, "volume", "rm", volume)
+			runner.RemoveVolumes(ctx, volume)
 		}
 	}
 	if _, err := s.db.Exec(ctx, `UPDATE services SET version = $2, data_volume = $3, container = '' WHERE id = $1`, svc.ID, to, volume); err != nil {
@@ -248,15 +248,15 @@ func oldVolumesByNode(ctx context.Context, svc Service) map[string]*node {
 			continue
 		}
 		nctx := withNode(ctx, n)
-		if out, err := dockerOutput(nctx, "volume", "ls", "-q", "--filter", "label=tarmac.service="+svc.ID); err == nil {
-			for _, v := range strings.Fields(out) {
+		if vols, err := runner.ListVolumes(nctx, "tarmac.service="+svc.ID); err == nil {
+			for _, v := range vols {
 				if !keep[v] && (strings.HasPrefix(v, "tarmac-"+svc.ID+"-data") || strings.HasPrefix(v, "tarmac-"+svc.ID+"-r")) && !inUse(nctx, v) {
 					old[v] = n
 				}
 			}
 		}
 		// The original volume has no label: it's previous data once the data moved.
-		if v := "tarmac-" + svc.ID + "-data"; !keep[v] && docker(nctx, io.Discard, "volume", "inspect", v) == nil && !inUse(nctx, v) {
+		if v := "tarmac-" + svc.ID + "-data"; !keep[v] && runner.VolumeExists(nctx, v) && !inUse(nctx, v) {
 			old[v] = n
 		}
 	}
@@ -264,8 +264,8 @@ func oldVolumesByNode(ctx context.Context, svc Service) map[string]*node {
 }
 
 func inUse(ctx context.Context, volume string) bool {
-	out, _ := dockerOutput(ctx, "ps", "-aq", "--filter", "volume="+volume)
-	return out != ""
+	using, _ := runner.UsingVolume(ctx, volume)
+	return len(using) > 0
 }
 
 // --- the API
@@ -335,7 +335,7 @@ func (s *server) handleDeleteOldData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for v, n := range oldVolumesByNode(r.Context(), svc) {
-		if err := docker(withNode(r.Context(), n), io.Discard, "volume", "rm", v); err != nil {
+		if err := runner.RemoveVolumes(withNode(r.Context(), n), v); err != nil {
 			writeErr(w, fmt.Errorf("deleting %s: %w", v, err))
 			return
 		}

@@ -7,6 +7,7 @@ package main
 // recreated on a failover or restart (it finds the primary by name), removed with it.
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -62,25 +63,26 @@ func (s *server) syncPooler(ctx context.Context, svc Service) (changed bool, err
 	if err := pullImage(nctx, n, spec.Image, io.Discard); err != nil {
 		return false, err
 	}
-	args := []string{"run", "-d", "--name", name, "--restart", "unless-stopped", "--network", envNetwork(svc.env),
-		"--network-alias", poolerHost(svc), "--env-file", envFile, "--memory", "128m",
-		"--label", "tarmac.service=" + svc.ID, "--label", "tarmac.pooler-of=" + svc.ID, spec.Image}
-	if out, err := dockerOutput(nctx, args...); err != nil {
-		return false, fmt.Errorf("starting the pooler: %w: %s", err, lastLine(out))
+	var started bytes.Buffer
+	if err := runner.Start(nctx, InstanceSpec{Name: name, Image: spec.Image, EnvFile: envFile, Network: envNetwork(svc.env),
+		Aliases: []string{poolerHost(svc)}, MemoryMB: 128, Labels: []string{"tarmac.service=" + svc.ID, "tarmac.pooler-of=" + svc.ID}}, &started); err != nil {
+		return false, fmt.Errorf("starting the pooler: %w: %s", err, lastLine(started.String()))
 	}
 	// It's up once it accepts connections and reaches the database through itself.
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		check := []string{"exec", "-e", "PGPASSWORD", svc.Container, "psql", "-h", poolerHost(svc), "-U", svc.Credentials["user"], "-d", svc.Credentials["database"], "-XAtc", "select 1"}
-		cmd := dockerCmd(withNode(ctx, fleet.nodeOf(svc.Container)), check...)
-		cmd.Env = append(cmd.Environ(), "PGPASSWORD="+svc.Credentials["password"]) // passed through -e, not on the command line
-		out, err := cmd.CombinedOutput()
-		if err == nil && strings.TrimSpace(string(out)) == "1" {
+		check := []string{engines.ExecEnv("PGPASSWORD", svc.Credentials["password"]), "psql", "-h", poolerHost(svc), "-U", svc.Credentials["user"], "-d", svc.Credentials["database"], "-XAtc", "select 1"}
+		out, err := runner.ExecOutput(withNode(ctx, fleet.nodeOf(svc.Container)), svc.Container, check)
+		if err == nil && strings.TrimSpace(out) == "1" {
 			break
 		}
+		if err != nil {
+			out = err.Error()
+		}
 		if time.Now().After(deadline) {
-			logs, _ := dockerOutput(nctx, "logs", "--tail", "10", name)
-			return false, fmt.Errorf("the pooler isn't answering: %s %s", strings.TrimSpace(string(out)), logs)
+			var logs bytes.Buffer
+			runner.Logs(nctx, name, 10, false, &logs)
+			return false, fmt.Errorf("the pooler isn't answering: %s %s", strings.TrimSpace(out), strings.TrimSpace(logs.String()))
 		}
 		time.Sleep(time.Second)
 	}

@@ -70,10 +70,14 @@ func runtimeFromInfo(path string) string {
 // guessRuntime recognizes what an image runs from its environment and command: for
 // builds from before runtimes were recorded, and Dockerfiles.
 func guessRuntime(ctx context.Context, image string) string {
-	out, err := dockerOutput(ctx, "image", "inspect", "-f", "{{json .Config.Env}} {{json .Config.Cmd}} {{json .Config.Entrypoint}}", image)
+	c, err := runner.ImageConfig(ctx, image)
 	if err != nil {
 		return ""
 	}
+	env, _ := json.Marshal(c.Env)
+	cmd, _ := json.Marshal(c.Cmd)
+	entry, _ := json.Marshal(c.Entrypoint)
+	out := string(env) + " " + string(cmd) + " " + string(entry)
 	has := func(s ...string) bool {
 		for _, x := range s {
 			if strings.Contains(out, x) {

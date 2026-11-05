@@ -37,8 +37,8 @@ func needPostgres(svc Service) error {
 // arguments, since some set passwords (rotations, replicas' connection info).
 func psql(ctx context.Context, svc Service, container, stmt string) (string, error) {
 	var out bytes.Buffer
-	err := docker(ctx, &out, "exec", container, engines.ExecEnv("TARMAC_SQL", stmt), "sh", "-c",
-		`printf '%s\n' "$TARMAC_SQL" | exec psql -U "$1" -d "$2" -XAtq -v ON_ERROR_STOP=1 -f -`, "sh", svc.Credentials["user"], svc.Credentials["database"])
+	err := runner.Exec(ctx, container, []string{engines.ExecEnv("TARMAC_SQL", stmt), "sh", "-c",
+		`printf '%s\n' "$TARMAC_SQL" | exec psql -U "$1" -d "$2" -XAtq -v ON_ERROR_STOP=1 -f -`, "sh", svc.Credentials["user"], svc.Credentials["database"]}, &out)
 	if err != nil {
 		msg := strings.TrimSpace(out.String())
 		msg = psqlPrefix.ReplaceAllString(msg, "")

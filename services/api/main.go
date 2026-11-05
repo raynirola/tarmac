@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -256,7 +255,7 @@ func (s *server) recoverInterrupted(ctx context.Context) error {
 	resume, engineContainers, err := s.interruptedServices(ctx)
 	for _, c := range append(containers, engineContainers...) {
 		if c != "" {
-			docker(ctx, io.Discard, "rm", "-f", c)
+			runner.Remove(ctx, c)
 		}
 	}
 	for _, id := range resume {

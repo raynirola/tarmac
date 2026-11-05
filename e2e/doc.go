@@ -8,7 +8,7 @@
 //
 //	just e2e                       # or: cd e2e && go test -tags e2e -count=1 -timeout 40m -v
 //	E2E_KEEP=1 just e2e            # keep the project for a look afterwards
-//	E2E_ONLY=deploy,volumes just e2e   # some parts: deploy, source, databases, volumes, scaling
+//	E2E_ONLY=deploy,volumes just e2e   # some parts: deploy, source, databases, postgres, volumes, scaling
 //	E2E_CHAOS=1 just e2e           # also drop the tunnel to the nodes every 2 minutes
 //
 // It reads TARMAC_API_URL (default http://localhost:8080) and signs in like the CLI

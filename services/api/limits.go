@@ -7,8 +7,6 @@ package main
 
 import (
 	"context"
-	"fmt"
-	"io"
 	"strconv"
 )
 
@@ -79,10 +77,7 @@ func (s *server) applyLimits(ctx context.Context, svc Service) error {
 	if svc.engineBacked() {
 		// Docker can't lift a limit live: a database losing one restarts on its data.
 		cpu, mem := svc.limits()
-		var nanoCPUs, memory int64
-		if out, err := dockerOutput(ctx, "inspect", "-f", "{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}", svc.Container); err == nil {
-			fmt.Sscan(out, &nanoCPUs, &memory)
-		}
+		nanoCPUs, memory, _ := runner.Limits(ctx, svc.Container)
 		if (cpu == 0 && nanoCPUs > 0) || (mem == 0 && memory > 0) {
 			if svc.Status == svcReady {
 				_, err := s.restartService(ctx, svc)
@@ -99,17 +94,6 @@ func (s *server) applyLimits(ctx context.Context, svc Service) error {
 			containers = append(containers, in.Container)
 		}
 	}
-	args := append([]string{"update"}, limitArgs(svc)...)
-	if len(args) == 1 {
-		return nil // nothing to limit
-	}
-	for _, c := range containers {
-		if c == "" {
-			continue
-		}
-		if err := docker(ctx, io.Discard, append(args, c)...); err != nil {
-			return fmt.Errorf("applying limits to %s: %w", c, err)
-		}
-	}
-	return nil
+	cpu, mem := svc.limits()
+	return runner.SetLimits(ctx, cpu, mem, containers...)
 }

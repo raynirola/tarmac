@@ -23,7 +23,6 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
-	"strconv"
 	"sync"
 	"time"
 
@@ -59,8 +58,8 @@ func drain(ctx context.Context, names []string) {
 	for n, group := range byNode {
 		wg.Go(func() {
 			nctx := withNode(ctx, n)
-			docker(nctx, io.Discard, append([]string{"stop", "-t", strconv.Itoa(stopGrace)}, group...)...)
-			docker(nctx, io.Discard, append([]string{"rm", "-f"}, group...)...)
+			runner.Stop(nctx, stopGrace*time.Second, group...)
+			runner.Remove(nctx, group...)
 		})
 	}
 	wg.Wait()
@@ -477,7 +476,7 @@ func (s *server) sleep(ctx context.Context, svc Service) error {
 	}
 	time.Sleep(routeSettle)
 	for _, in := range d.Instances {
-		docker(withNode(ctx, fleet.node(in.Node)), io.Discard, "stop", "-t", strconv.Itoa(stopGrace), in.Container)
+		runner.Stop(withNode(ctx, fleet.node(in.Node)), stopGrace*time.Second, in.Container)
 	}
 	s.appendLog(d.ID, fmt.Sprintf("==> asleep after %s without requests; the next request wakes it\n", time.Duration(svc.SleepAfter)*time.Second))
 	slog.Info("app asleep", "service", svc.Name)
@@ -551,7 +550,7 @@ func (s *server) startStopped(ctx context.Context, svc Service, d *Deployment) e
 	for i, in := range d.Instances {
 		n := fleet.node(in.Node)
 		nctx := withNode(ctx, n)
-		if err := docker(nctx, io.Discard, "start", in.Container); err != nil {
+		if err := runner.Resume(nctx, in.Container); err != nil {
 			if envFile == "" {
 				f, done, err := writeEnvFile(d.Config.Variables)
 				if err != nil {
@@ -559,7 +558,7 @@ func (s *server) startStopped(ctx context.Context, svc Service, d *Deployment) e
 				}
 				envFile, cleanup = f, done
 			}
-			docker(nctx, io.Discard, "rm", "-f", in.Container)
+			runner.Remove(nctx, in.Container)
 			if err := ensureImage(ctx, n, d.Image, io.Discard); err != nil {
 				return err
 			}

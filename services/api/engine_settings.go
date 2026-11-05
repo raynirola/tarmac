@@ -109,7 +109,7 @@ func (s *server) applyEngineSettings(ctx context.Context, svc Service) error {
 			return err
 		}
 		if r, ok := e.(engines.Restarter); ok {
-			if out, err := dockerOutput(ctx, append([]string{"exec", svc.Container}, r.PendingRestart(svc.Credentials)...)...); err == nil && out == "t" {
+			if out, err := runner.ExecOutput(ctx, svc.Container, r.PendingRestart(svc.Credentials)); err == nil && out == "t" {
 				return s.restartForSettings(ctx, svc, e)
 			}
 		}
@@ -119,7 +119,7 @@ func (s *server) applyEngineSettings(ctx context.Context, svc Service) error {
 	if err := s.setServiceState(ctx, svc.ID, svcProvisioning, ""); err != nil {
 		return err
 	}
-	docker(ctx, io.Discard, "rm", "-f", engineContainer(svc))
+	runner.Remove(ctx, engineContainer(svc))
 	if err := s.startEngine(ctx, svc); err != nil {
 		s.setServiceState(ctx, svc.ID, svcFailed, err.Error())
 		return err
@@ -134,7 +134,7 @@ func (s *server) restartForSettings(ctx context.Context, svc Service, e engines.
 	if err := s.setServiceState(ctx, svc.ID, svcProvisioning, "restarting to apply settings"); err != nil {
 		return err
 	}
-	err := docker(ctx, io.Discard, "restart", svc.Container)
+	err := runner.Restart(ctx, svc.Container)
 	if err == nil {
 		err = waitFor(ctx, svc.Container, e.ReadyCheck(svc.Credentials), engineReadyTimeout)
 	}
@@ -149,7 +149,7 @@ func (s *server) restartForSettings(ctx context.Context, svc Service, e engines.
 func runInContainer(ctx context.Context, container string, cmds [][]string) error {
 	for _, cmd := range cmds {
 		var out bytes.Buffer
-		if err := docker(ctx, &out, append([]string{"exec", container}, cmd...)...); err != nil {
+		if err := runner.Exec(ctx, container, cmd, &out); err != nil {
 			return fmt.Errorf("%s: %w: %s", strings.Join(engines.Redact(cmd), " "), err, strings.TrimSpace(out.String()))
 		}
 	}
@@ -172,13 +172,13 @@ func newReplicaVolume(ctx context.Context, svc Service, i int) string {
 
 // replicaVolumeOf is the data volume a replica container uses.
 func replicaVolumeOf(ctx context.Context, container string) string {
-	out, _ := dockerOutput(ctx, "inspect", "-f", "{{range .Mounts}}{{if .Name}}{{.Name}} {{end}}{{end}}", container)
-	return strings.TrimSpace(out)
+	vols, _ := runner.InstanceVolumes(ctx, container)
+	return strings.Join(vols, " ")
 }
 
 func volumeExists(ctx context.Context, name string) bool {
 	for _, n := range fleet.all() {
-		if n.up.Load() && docker(withNode(ctx, n), io.Discard, "volume", "inspect", name) == nil {
+		if n.up.Load() && runner.VolumeExists(withNode(ctx, n), name) {
 			return true
 		}
 	}
@@ -212,9 +212,9 @@ func (s *server) setReadReplicas(ctx context.Context, svc Service) error {
 	}
 	for i := svc.ReadReplicas; i < have; i++ {
 		volume := replicaVolumeOf(ctx, replicaContainer(svc, i))
-		docker(ctx, io.Discard, "rm", "-f", replicaContainer(svc, i))
+		runner.Remove(ctx, replicaContainer(svc, i))
 		if volume != "" {
-			docker(ctx, io.Discard, "volume", "rm", volume)
+			runner.RemoveVolumes(ctx, volume)
 		}
 	}
 	if (have == 0) != (svc.ReadReplicas == 0) {
@@ -252,30 +252,29 @@ func (s *server) startReplica(ctx context.Context, svc Service, rep engines.Repl
 		n = nodes[0]
 	}
 	ctx = withNode(ctx, n)
-	labels := []string{"--label", "tarmac.service=" + svc.ID, "--label", "tarmac.replica-of=" + svc.ID, "--label", "tarmac.replica=" + strconv.Itoa(i)}
-	if _, err := dockerOutput(ctx, append(append([]string{"volume", "create"}, labels...), volume)...); err != nil {
+	labels := []string{"tarmac.service=" + svc.ID, "tarmac.replica-of=" + svc.ID, "tarmac.replica=" + strconv.Itoa(i)}
+	if err := runner.CreateVolume(ctx, volume, labels...); err != nil {
 		return err
 	}
-	args := append([]string{"run", "-d", "--name", name, "--restart", "unless-stopped",
-		"--network", envNetwork(svc.env), "--network-alias", replicaHost(svc), "--env-file", envFile,
-		"-v", volume + ":" + spec.DataDir}, append(labels, limitArgs(svc)...)...)
-	if spec.Entrypoint != "" {
-		args = append(args, "--entrypoint", spec.Entrypoint)
-	}
+	cpu, mem := svc.limits()
+	inst := InstanceSpec{Name: name, Image: spec.Image, Entrypoint: spec.Entrypoint, Command: spec.Args, EnvFile: envFile,
+		Network: envNetwork(svc.env), Aliases: []string{replicaHost(svc)}, Labels: labels,
+		Mounts: []Mount{{Volume: volume, Path: spec.DataDir}}, CPU: cpu, MemoryMB: mem}
 	var out bytes.Buffer
-	if err := docker(ctx, &out, append(append(args, spec.Image), spec.Args...)...); err != nil {
+	if err := runner.Start(ctx, inst, &out); err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(out.String()))
 	}
 	deadline, cancel := context.WithTimeout(ctx, replicaReadyTimeout)
 	defer cancel()
 	for {
-		if docker(deadline, io.Discard, append([]string{"exec", name}, rep.ReplicaReadyCheck(svc.Credentials)...)...) == nil {
+		if runner.Exec(deadline, name, rep.ReplicaReadyCheck(svc.Credentials), io.Discard) == nil {
 			slog.Info("read replica streaming", "service", svc.Name, "replica", i+1)
 			return nil
 		}
 		if dead, _, err := crashed(deadline, name); err != nil || dead {
-			logs, _ := dockerOutput(ctx, "logs", "--tail", "20", name)
-			return errors.Join(err, fmt.Errorf("replica exited: %s", logs))
+			var logs bytes.Buffer
+			runner.Logs(ctx, name, 20, false, &logs)
+			return errors.Join(err, fmt.Errorf("replica exited: %s", strings.TrimSpace(logs.String())))
 		}
 		select {
 		case <-deadline.Done():

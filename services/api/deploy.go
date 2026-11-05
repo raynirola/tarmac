@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -272,11 +273,9 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 	container := appContainer(svc, d.ID)
 	if cfg.PreDeploy != "" {
 		log.step("running pre-deploy command: %s", cfg.PreDeploy)
-		once := container + "-predeploy"
-		args := append([]string{"run", "--rm", "--name", once}, containerArgs(svc, envFile, vols)...)
-		err := docker(withNode(ctx, placement[0]), log, append(args, "--entrypoint", "/bin/sh", image, "-c", cfg.PreDeploy)...)
-		if err != nil {
-			docker(context.WithoutCancel(ctx), io.Discard, "rm", "-f", once)
+		once := codeSpec(svc, container+"-predeploy", image, envFile, vols, cfg.PreDeploy)
+		once.CPU, once.MemoryMB = 0, 0 // as before: one-off commands aren't limited
+		if err := runner.Run(withNode(ctx, placement[0]), once, log); err != nil {
 			return fmt.Errorf("pre-deploy command failed (%w); the previous deployment keeps serving", err)
 		}
 	}
@@ -299,16 +298,14 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 		if stopped, err = deploymentContainers(ctx, previous.ID); err != nil {
 			return err
 		}
-		if len(stopped) > 0 {
-			if err := docker(ctx, log, append([]string{"stop"}, stopped...)...); err != nil {
-				return err
-			}
+		if err := runner.Stop(ctx, 0, stopped...); err != nil {
+			return err
 		}
 	}
 	defer func() {
 		if err != nil && len(stopped) > 0 {
 			log.step("restarting the previous deployment %s", previous.ID)
-			docker(context.WithoutCancel(ctx), io.Discard, append([]string{"start"}, stopped...)...)
+			runner.Resume(context.WithoutCancel(ctx), stopped...)
 		}
 	}()
 
@@ -316,7 +313,7 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 		if err != nil {
 			bg := context.WithoutCancel(ctx)
 			log.step("last output:")
-			docker(bg, log, "logs", "--tail", "50", container)
+			runner.Logs(bg, container, 50, false, log)
 			removeDeploymentContainers(bg, d.ID)
 		}
 	}()
@@ -578,34 +575,28 @@ func (s *server) build(ctx context.Context, image, src string, config []string, 
 	return runtime, err
 }
 
-// containerArgs are the docker run flags every container of a service gets: its
-// environment's network, its name there, its env file, its volumes and labels.
-func containerArgs(svc Service, envFile string, vols []Volume, labels ...string) []string {
-	args := []string{"--network", envNetwork(svc.env), "--network-alias", svc.Name, "--env-file", envFile,
-		"--label", "tarmac.project=" + svc.env.project.Name, "--label", "tarmac.environment=" + svc.env.ID,
-		"--label", "tarmac.service=" + svc.ID, "--label", "tarmac.service.name=" + svc.Name}
-	for _, l := range labels {
-		args = append(args, "--label", l)
-	}
+// codeSpec is the instance spec for running a service's code: on its environment's
+// network under its name, with its variables, volumes, labels and limits. startCmd
+// (via /bin/sh -c) replaces the image's command when set.
+func codeSpec(svc Service, name, image, envFile string, vols []Volume, startCmd string, labels ...string) InstanceSpec {
+	cpu, mem := svc.limits()
+	spec := InstanceSpec{Name: name, Image: image, EnvFile: envFile, Network: envNetwork(svc.env), Aliases: []string{svc.Name},
+		Labels: labelsOf(svc, labels...), CPU: cpu, MemoryMB: mem}
 	for _, v := range vols {
-		args = append(args, "-v", volumeName(v)+":"+v.Path)
+		spec.Mounts = append(spec.Mounts, Mount{Volume: volumeName(v), Path: v.Path})
 	}
-	return args
+	if startCmd != "" {
+		spec.Entrypoint, spec.Command = "/bin/sh", []string{"-c", startCmd}
+	}
+	return spec
 }
 
 // start runs a deployment's container. Apps also get a free host port for the edge
 // router, which it returns.
 func (s *server) start(ctx context.Context, d Deployment, svc Service, image, container, envFile string, vols []Volume, startCmd string, log deployLog) (int, error) {
-	args := append(append([]string{"run", "-d", "--name", container, "--restart", "unless-stopped"}, limitArgs(svc)...),
-		containerArgs(svc, envFile, vols, "tarmac.deployment="+d.ID)...)
-	cmd := []string{image}
-	if startCmd != "" {
-		args = append(args, "--entrypoint", "/bin/sh")
-		cmd = append(cmd, "-c", startCmd)
-	}
+	spec := codeSpec(svc, container, image, envFile, vols, startCmd, "tarmac.deployment="+d.ID)
 	if svc.Type != typeApp {
-		if err := docker(ctx, log, append(args, cmd...)...); err != nil {
-			docker(context.WithoutCancel(ctx), io.Discard, "rm", "-f", container)
+		if err := runner.Start(ctx, spec, log); err != nil {
 			return 0, infra(fmt.Errorf("starting container: %w", err))
 		}
 		return 0, nil
@@ -622,28 +613,25 @@ func (s *server) start(ctx context.Context, d Deployment, svc Service, image, co
 		}
 		// Loopback here (the edge router reaches it, other containers can't); on a remote
 		// node, its VM-network address, which the edge reaches through the SSH tunnel.
-		run := append(slices.Clone(args), "-p", fmt.Sprintf("%s:%d:%d", publishIP(nodeOrLocal(ctx)), port, svc.listenPort()))
-		if err = docker(ctx, log, append(run, cmd...)...); err == nil {
+		spec.Publish = &Publish{HostIP: publishIP(nodeOrLocal(ctx)), HostPort: port, Port: svc.listenPort()}
+		if err = runner.Start(ctx, spec, log); err == nil {
 			return port, nil
 		}
-		// A port clash leaves a created-but-unstarted container behind.
-		docker(context.WithoutCancel(ctx), io.Discard, "rm", "-f", container)
 	}
 	return 0, infra(fmt.Errorf("starting container: %w", err))
 }
 
 // crashed reports whether a container has exited or restarted.
 func crashed(ctx context.Context, container string) (bool, string, error) {
-	state, err := dockerOutput(ctx, "inspect", "-f", "{{.State.Status}} {{.State.ExitCode}} {{.RestartCount}}", container)
+	st, err := runner.State(ctx, container)
 	if goneContainer(err) {
 		return false, "", infra(fmt.Errorf("%w: %s", errContainerGone, container))
 	}
 	if err != nil {
 		return false, "", infra(fmt.Errorf("inspecting container: %w", err))
 	}
-	f := strings.Fields(state)
-	if len(f) == 3 && (f[0] == "exited" || f[0] == "dead" || f[2] != "0") {
-		return true, f[1], nil
+	if st.Status == "exited" || st.Status == "dead" || st.Restarts != 0 {
+		return true, strconv.Itoa(st.ExitCode), nil
 	}
 	return false, "", nil
 }
@@ -727,13 +715,13 @@ func labelled(ctx context.Context, filter string) ([]string, error) {
 		if !n.up.Load() {
 			continue
 		}
-		out, err := dockerOutput(withNode(ctx, n), "ps", "-a", "--format", "{{.Names}}", "--filter", filter)
+		list, err := runner.List(withNode(ctx, n), strings.TrimPrefix(filter, "label="), true)
 		if err != nil {
 			return names, err
 		}
-		for _, name := range strings.Fields(out) {
-			fleet.record(name, n)
-			names = append(names, name)
+		for _, in := range list {
+			fleet.record(in.Name, n)
+			names = append(names, in.Name)
 		}
 	}
 	return names, nil
@@ -747,7 +735,7 @@ func removeContainers(ctx context.Context, names []string) {
 		byNode[n] = append(byNode[n], name)
 	}
 	for n, group := range byNode {
-		docker(withNode(ctx, n), io.Discard, append([]string{"rm", "-f"}, group...)...)
+		runner.Remove(withNode(ctx, n), group...)
 	}
 }
 
@@ -757,16 +745,9 @@ func removeDeploymentContainers(ctx context.Context, deploymentID string) {
 	}
 }
 
-// ensureNetwork creates a Docker network if it doesn't exist yet.
+// ensureNetwork creates a network if it doesn't exist yet.
 func ensureNetwork(ctx context.Context, name string) error {
-	if _, err := dockerOutput(ctx, "network", "inspect", name); err == nil {
-		return nil
-	}
-	_, err := dockerOutput(ctx, "network", "create", "--label", "tarmac.network=environment", name)
-	if err != nil && strings.Contains(err.Error(), "already exists") {
-		return nil
-	}
-	return err
+	return runner.EnsureNetwork(ctx, name)
 }
 
 // fields splits a tab-separated line of docker --format output into n fields. Empty

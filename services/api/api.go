@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -937,11 +936,11 @@ func (s *server) teardownService(ctx context.Context, svc Service) error {
 	if svc.engineBacked() {
 		removeReplicas(ctx, svc)
 		removeLabelled(ctx, "tarmac.pooler-of="+svc.ID) // its connection pooler (pooler.go)
-		docker(ctx, io.Discard, "rm", "-f", engineContainer(svc))
+		runner.Remove(ctx, engineContainer(svc))
 		for v, n := range oldVolumesByNode(ctx, svc) { // left by upgrades and failovers
-			docker(withNode(ctx, n), io.Discard, "volume", "rm", v)
+			runner.RemoveVolumes(withNode(ctx, n), v)
 		}
-		docker(ctx, io.Discard, "volume", "rm", engineVolume(svc))
+		runner.RemoveVolumes(ctx, engineVolume(svc))
 		s.deleteServiceBackups(ctx, svc)
 		if svc.PITR {
 			if err := s.deleteArchive(ctx, svc); err != nil {
@@ -984,7 +983,7 @@ func (s *server) teardownEnvironment(ctx context.Context, e Environment) error {
 	if c := fleet.clusters[e.Cluster]; c != nil && c.overlay() {
 		netCtx = withNode(ctx, fleet.node(c.Manager)) // overlay networks are removed on a manager
 	}
-	if err := docker(netCtx, io.Discard, "network", "rm", envNetwork(e)); err != nil {
+	if err := runner.RemoveNetwork(netCtx, envNetwork(e)); err != nil {
 		slog.Debug("removing network", "env", e.ID, "err", err)
 	}
 	return nil

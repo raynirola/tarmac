@@ -88,7 +88,7 @@ func ensureArchiverImage(ctx context.Context, pit engines.PointInTime, version s
 	image, dockerfile := pit.ArchiverImage(version)
 	imageBuilds.Lock()
 	defer imageBuilds.Unlock()
-	if docker(ctx, io.Discard, "image", "inspect", image) == nil {
+	if runner.HasImage(ctx, image) {
 		return image, nil
 	}
 	slog.Info("building the point-in-time archiver image", "image", image)
@@ -171,8 +171,8 @@ func (s *server) withArchiver(ctx context.Context, svc Service, archive map[stri
 		}
 	}
 	var stdout, stderr bytes.Buffer
-	c := dockerCmd(withNode(ctx, n), append([]string{"run", "--rm", "--add-host", gatewayHost, "--env-file", envFile,
-		"--label", "tarmac.archiver=" + svc.ID, image}, cmd...)...)
+	c := runner.RunCommand(withNode(ctx, n), InstanceSpec{Name: "tarmac-" + svc.ID + "-archive-" + newID(), Image: image, Command: cmd,
+		EnvFile: envFile, Labels: []string{"tarmac.archiver=" + svc.ID}, ExtraHosts: []string{gatewayHost}})
 	c.Stdout, c.Stderr = &stdout, &stderr
 	if err := c.Run(); err != nil {
 		return nil, fmt.Errorf("%s: %w: %s", strings.Join(cmd, " "), err, lastLine(stderr.String()))
@@ -224,13 +224,13 @@ func (s *server) takeBaseBackup(ctx context.Context, svc Service) error {
 	defer mu.(*sync.Mutex).Unlock()
 	pit, _ := pointInTime(svc)
 	var out bytes.Buffer
-	if err := docker(ctx, &out, append([]string{"exec", "-u", "postgres", svc.Container}, pit.BaseBackup()...)...); err != nil {
+	if err := runner.Exec(ctx, svc.Container, pit.BaseBackup(), &out, ExecOpts{User: "postgres"}); err != nil {
 		return fmt.Errorf("base backup: %w: %s", err, lastLine(out.String()))
 	}
 	if _, err := s.db.Exec(ctx, `UPDATE services SET pitr_base_backup_at = now() WHERE id = $1`, svc.ID); err != nil {
 		return err
 	}
-	if err := docker(ctx, &out, append([]string{"exec", "-u", "postgres", svc.Container}, pit.Retain(pitrKeep)...)...); err != nil {
+	if err := runner.Exec(ctx, svc.Container, pit.Retain(pitrKeep), &out, ExecOpts{User: "postgres"}); err != nil {
 		slog.Warn("pruning old base backups", "service", svc.Name, "err", err)
 	}
 	return nil
@@ -327,7 +327,7 @@ func (s *server) restartEngine(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	docker(ctx, io.Discard, "rm", "-f", engineContainer(svc))
+	runner.Remove(ctx, engineContainer(svc))
 	if err := s.startEngine(ctx, svc); err != nil {
 		s.setServiceState(ctx, id, svcFailed, err.Error())
 		return err
@@ -380,7 +380,7 @@ func (s *server) pitrStatus(ctx context.Context, svc Service) (PITRStatus, error
 		st.Earliest = &st.BaseBackups[0].Finished
 	}
 	if svc.Status == svcReady && svc.Container != "" {
-		out, err := dockerOutput(ctx, append([]string{"exec", svc.Container}, pit.ArchiverStatus(svc.Credentials)...)...)
+		out, err := runner.ExecOutput(ctx, svc.Container, pit.ArchiverStatus(svc.Credentials))
 		if err == nil {
 			var last string
 			fmt.Sscanf(strings.ReplaceAll(out, "|", " "), "%d %d %s", &st.Archived, &st.Failed, &last)

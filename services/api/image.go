@@ -75,24 +75,21 @@ func (s *server) handleDeployImage(w http.ResponseWriter, r *http.Request) {
 // image or tag fails at once.
 func pullImage(ctx context.Context, n *node, image string, log io.Writer) error {
 	nctx := withNode(ctx, n)
-	if docker(nctx, io.Discard, "image", "inspect", image) == nil {
+	if runner.HasImage(nctx, image) {
 		return nil
 	}
 	start := time.Now()
-	var out string
+	notFound := false
 	err := retry(ctx, 3, "pulling "+image+" on "+n.ID, func() error {
-		var err error
-		out, err = dockerOutput(nctx, "pull", "--quiet", image)
+		err := runner.PullImage(nctx, image)
 		if err != nil && pullNotFound(err) {
+			notFound = true
 			return nil // reported below, without retrying
 		}
 		return err
 	})
-	if err == nil && out == "" {
-		_, err = dockerOutput(nctx, "image", "inspect", image)
-		if err != nil {
-			return fmt.Errorf("image %s wasn't found (is it public, and is the tag right?)", image)
-		}
+	if err == nil && notFound && !runner.HasImage(nctx, image) {
+		return fmt.Errorf("image %s wasn't found (is it public, and is the tag right?)", image)
 	}
 	if err != nil {
 		return infra(fmt.Errorf("pulling %s on %s: %w", image, n.ID, err))

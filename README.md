@@ -181,7 +181,7 @@ tarmac deploy ──tar.gz──► API (:8080) ── project/env/service/deplo
                          ├─ config:  resolve variables (project → env → links → service → platform), snapshot them
                          ├─ build:   Dockerfile → docker build
                          │           otherwise  → railpack prepare → BuildKit (variables as secrets + secrets-hash)
-                         ├─ run:     docker run on the environment's network, under the service's name
+                         ├─ run:     the runtime (Docker today) starts it on the environment's network, under the service's name
                          ├─ check:   apps answer HTTP; workers stay up
                          └─ route:   NATS KV "routes": domain → 127.0.0.1:<port>   (apps only)
                                           │ (watched)
@@ -193,12 +193,17 @@ browser ── http://web-shop.localhost ─► edge router (:80) ──► web'
 | [services/api](services/api) | Control-plane API, deploy pipeline, dashboard |
 | [services/api/migrations](services/api/migrations) | SQL migrations, applied in order on start |
 | [services/api/engines](services/api/engines) | Database and cache types: one file each |
+| [services/api/runtime.go](services/api/runtime.go) | The runtime: how instances, volumes, networks and images are run (Docker today; Firecracker next) |
 | [services/edge](services/edge) | Edge router: domain → live container |
 | [cli](cli) | `tarmac` CLI |
 | [examples](examples) | Sample apps |
 | [docs/roadmap.md](docs/roadmap.md) | Phases |
 
 Build workspaces and deploy logs are kept in `var/` (gitignored).
+
+### Runtimes
+
+Everything that starts, stops, inspects or reaches into what tarmac runs (apps', workers' and jobs' replicas, databases and their helpers), and their volumes, networks and images, goes through the `Runtime` interface in [runtime.go](services/api/runtime.go). Instances are described by an `InstanceSpec` (image, command, variables, mounts, network aliases, a published port, limits, labels), not by Docker flags, so another way of running them (Firecracker microVMs, roadmap phase 5d) is a second implementation. Builds stay outside it: they make OCI images, which any runtime starts from. `just e2e` checks a runtime end to end.
 
 ### Adding a database, cache, queue or storage engine
 

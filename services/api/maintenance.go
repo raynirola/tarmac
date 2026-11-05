@@ -18,17 +18,14 @@ const triggerMaintenance = "maintenance"
 
 func (s *server) rebindPorts() {
 	ctx := context.Background()
-	var out string // this only ever applied to the local host, the one that had them
-	if ps, err := dockerOutput(withNode(ctx, fleet.node(localNode)), "ps", "--filter", "label=tarmac.service",
-		"--format", `{{.Label "tarmac.service"}}	{{.Label "tarmac.engine"}}	{{.Label "tarmac.replica-of"}}	{{.Ports}}`); err == nil {
-		out = ps
-	}
-	if out == "" {
+	// This only ever applied to the local host, the one that had them.
+	list, err := runner.List(withNode(ctx, fleet.node(localNode)), "tarmac.service", false)
+	if err != nil || len(list) == 0 {
 		return
 	}
 	engines, apps := map[string]bool{}, map[string]bool{}
-	for _, line := range strings.Split(out, "\n") {
-		f := fields(line, 4)
+	for _, in := range list {
+		f := []string{in.Labels["tarmac.service"], in.Labels["tarmac.engine"], in.Labels["tarmac.replica-of"], in.Ports}
 		if !strings.Contains(f[3], "0.0.0.0:") || f[2] != "" {
 			continue // already loopback-only, or a read replica (no published port of its own)
 		}

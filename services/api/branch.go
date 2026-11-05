@@ -75,8 +75,8 @@ func copyData(ctx context.Context, src, dst Service) error {
 	if err != nil {
 		return err
 	}
-	dump := dockerCmd(withNode(ctx, fleet.nodeOf(src.Container)), append([]string{"exec", src.Container}, sb.BackupCommand(src.Credentials)...)...)
-	restore := dockerCmd(withNode(ctx, fleet.nodeOf(dst.Container)), append([]string{"exec", "-i", dst.Container}, db.RestoreCommand(dst.Credentials)...)...)
+	dump := runner.ExecCommand(withNode(ctx, fleet.nodeOf(src.Container)), src.Container, sb.BackupCommand(src.Credentials), ExecOpts{})
+	restore := runner.ExecCommand(withNode(ctx, fleet.nodeOf(dst.Container)), dst.Container, db.RestoreCommand(dst.Credentials), ExecOpts{Stdin: true})
 	out, err := dump.StdoutPipe()
 	if err != nil {
 		return err

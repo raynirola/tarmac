@@ -17,7 +17,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -183,21 +182,19 @@ func (s *server) sweepOrphans(ctx context.Context) {
 		keep[id] = true
 	}
 	onEachNode(ctx, func(nctx context.Context) {
-		out, err := dockerOutput(nctx, "ps", "-a", "--filter", "label=tarmac.deployment",
-			"--format", `{{.Names}}	{{.Label "tarmac.deployment"}}	{{.Label "tarmac.run"}}`)
-		if err != nil || out == "" {
+		list, err := runner.List(nctx, "tarmac.deployment", true)
+		if err != nil || len(list) == 0 {
 			return
 		}
 		var gone []string
-		for _, line := range strings.Split(out, "\n") {
-			f := fields(line, 3)
-			if f[2] == "" && f[1] != "" && !keep[f[1]] {
-				gone = append(gone, f[0])
+		for _, in := range list {
+			if d := in.Labels["tarmac.deployment"]; in.Labels["tarmac.run"] == "" && d != "" && !keep[d] {
+				gone = append(gone, in.Name)
 			}
 		}
 		if len(gone) > 0 {
 			slog.Info("removing containers of deployments that no longer run", "containers", gone)
-			docker(nctx, io.Discard, append([]string{"rm", "-f"}, gone...)...)
+			runner.Remove(nctx, gone...)
 		}
 	})
 }

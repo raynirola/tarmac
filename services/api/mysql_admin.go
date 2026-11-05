@@ -105,7 +105,7 @@ func (s *server) mysqlStats(ctx context.Context, svc Service) (MyStats, error) {
 		return st, conflictf("%s is %s; try again once it's ready", svc.Name, svc.Status)
 	}
 	db := strings.ReplaceAll(svc.Credentials["database"], "'", "") // a name we made: letters, digits, _
-	out, err := dockerOutput(ctx, append([]string{"exec", svc.Container}, engines.MySQLAsRoot(fmt.Sprintf(myStatsQuery, db))...)...)
+	out, err := runner.ExecOutput(ctx, svc.Container, engines.MySQLAsRoot(fmt.Sprintf(myStatsQuery, db)))
 	if err != nil {
 		return st, err
 	}
