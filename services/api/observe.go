@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -63,10 +64,20 @@ type MetricPoint struct {
 // metricSeries returns one point per step over the last span, gaps filled with zeros.
 // CPU and memory are averages over each step; requests and errors are totals.
 func (s *server) metricSeries(ctx context.Context, serviceID string, span, step time.Duration) ([]MetricPoint, error) {
+	return s.metricSeriesFor(ctx, []string{serviceID}, span, step)
+}
+
+// metricSeriesFor adds up several services, e.g. a project's: CPU and memory summed over
+// every container, requests and errors counted together, p95 over all their requests.
+func (s *server) metricSeriesFor(ctx context.Context, serviceIDs []string, span, step time.Duration) ([]MetricPoint, error) {
 	n := int(span / step)
 	end := time.Now().UTC().Truncate(step)
 	start := end.Add(-time.Duration(n-1) * step)
-	params := map[string]string{"svc": serviceID, "step": strconv.Itoa(int(step.Seconds())), "from": strconv.FormatInt(start.Unix(), 10)}
+	quoted := make([]string, len(serviceIDs))
+	for i, id := range serviceIDs {
+		quoted[i] = "'" + strings.ReplaceAll(id, "'", "") + "'" // svc_<hex>
+	}
+	params := map[string]string{"svcs": "[" + strings.Join(quoted, ",") + "]", "step": strconv.Itoa(int(step.Seconds())), "from": strconv.FormatInt(start.Unix(), 10)}
 	byMinute := map[int64]*MetricPoint{}
 	points := make([]MetricPoint, n)
 	for i := range points {
@@ -75,7 +86,7 @@ func (s *server) metricSeries(ctx context.Context, serviceID string, span, step 
 	}
 	err := s.chQuery(ctx, `SELECT toUnixTimestamp(t) t, sum(c) cpu, sum(m) / 1048576 mem FROM (
 			SELECT toStartOfInterval(ts, INTERVAL {step:UInt32} SECOND) t, container, avg(cpu_pct) c, avg(mem_bytes) m FROM metrics
-			WHERE service_id = {svc:String} AND ts >= fromUnixTimestamp({from:UInt32}) GROUP BY t, container
+			WHERE service_id IN {svcs:Array(String)} AND ts >= fromUnixTimestamp({from:UInt32}) GROUP BY t, container
 		) GROUP BY t`, params, func(line []byte) error {
 		var r struct {
 			T   int64   `json:"t"`
@@ -95,7 +106,7 @@ func (s *server) metricSeries(ctx context.Context, serviceID string, span, step 
 	}
 	err = s.chQuery(ctx, `SELECT toUnixTimestamp(toStartOfInterval(ts, INTERVAL {step:UInt32} SECOND)) t, count() requests,
 			countIf(status >= 500) errors, quantile(0.95)(duration_ms) p95 FROM access_logs
-		WHERE service_id = {svc:String} AND ts >= fromUnixTimestamp({from:UInt32}) GROUP BY t`, params, func(line []byte) error {
+		WHERE service_id IN {svcs:Array(String)} AND ts >= fromUnixTimestamp({from:UInt32}) GROUP BY t`, params, func(line []byte) error {
 		var r struct {
 			T        int64   `json:"t"`
 			Requests int     `json:"requests"`

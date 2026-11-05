@@ -125,7 +125,7 @@ func (s *server) pageHome(w http.ResponseWriter, r *http.Request) {
 		if trafficErr == nil {
 			row.RequestsText, row.ErrorText = compact(row.Requests), percent(row.Errors, row.Requests)
 			row.ErrorsBad = row.Errors > 0
-			row.Trend = sparkline("Requests", "the last 24 hours", points, row.series, perHour)
+			row.Trend = chart(chartSpec{Label: "Requests", Over: "the last 24 hours", Static: true}, points, row.series, perHour) // the card is the link
 		}
 	}
 
@@ -192,15 +192,15 @@ const homeHTML = `{{define "content"}}
     <div class="sub">{{if .Attention}}{{.Failing}} failing · {{.Awaiting}} awaiting approval{{else}}All clear{{end}}</div></div>
 </div>
 <div class="pgrid">
-<div class="pgrid-head" aria-hidden="true"><span>Project</span><span>URL</span><span>Requests · 24h</span><span></span><span>Last deploy</span></div>
+<div class="pgrid-head" aria-hidden="true"><span>Project</span><span>Requests · 24h</span><span></span></div>
 {{range .Rows}}<div class="pcard">
-  <div class="pcard-head">{{with .Icon}}{{.}}{{else}}<span class="svc-icon blank"></span>{{end}}<a class="pcard-name" href="/p/{{.Project.Name}}">{{.Project.Name}}</a><span class="pcard-state"><span class="dot {{.State}}" aria-hidden="true"></span>{{.StateMsg}}</span></div>
-  {{if .URL}}<a class="pcard-url" href="{{.URL}}" target="_blank">{{.URLLabel}} ↗</a>{{else}}<span class="pcard-url">No public URL</span>{{end}}
+  <div class="pcard-head">{{with .Icon}}{{.}}{{else}}<span class="svc-icon blank"></span>{{end}}
+    <div class="pcard-title"><a class="pcard-name" href="/p/{{.Project.Name}}">{{.Project.Name}}</a>
+      <span class="pcard-sub"><span class="dot {{.State}}" aria-hidden="true"></span>{{.StateMsg}}{{with .URLLabel}} · {{.}}{{end}}</span></div>
+    {{if .URL}}<a class="pcard-open" href="{{.URL}}" target="_blank" rel="noopener" title="Open {{.URLLabel}}" aria-label="Open {{.URLLabel}}"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6 3H3.5A.5.5 0 0 0 3 3.5v9a.5.5 0 0 0 .5.5h9a.5.5 0 0 0 .5-.5V10M9 3h4v4M13 3 7.5 8.5"/></svg></a>{{end}}</div>
   <div class="pcard-trend">{{.Trend}}</div>
-  <div class="pcard-stats"><span><strong>{{.RequestsText}}</strong> requests</span><span{{if .ErrorsBad}} class="bad"{{end}}><strong>{{.ErrorText}}</strong> errors</span><span class="muted">24h</span></div>
-  <div class="pcard-foot">{{with .Last}}<span class="badge {{.Status}}">{{.Status}}</span>
-    <a class="what" href="/p/{{.Project}}/{{.Environment}}/{{.Service}}/{{.ID}}">{{.Service}}{{with .Git}} · <code>{{.Short}}</code> {{.Message}}{{else}} · {{.Trigger}}{{end}}</a>
-    <span class="muted">{{ago .CreatedAt}}</span>{{else}}<span class="muted">Not deployed yet</span>{{end}}</div>
+  <div class="pcard-stats"><span><strong>{{.RequestsText}}</strong> requests</span><span{{if .ErrorsBad}} class="bad"{{end}}><strong>{{.ErrorText}}</strong> errors</span>
+    <span class="pcard-when">{{with .Last}}{{if eq .Status "failed"}}<span class="dot bad" aria-hidden="true"></span>deploy failed {{else}}deployed {{end}}{{ago .CreatedAt}}{{else}}not deployed{{end}}</span></div>
 </div>{{end}}</div>
 <script>{ // grid or list, remembered in this browser
   const grid = document.querySelector(".pgrid"), buttons = document.querySelectorAll("[data-view]");

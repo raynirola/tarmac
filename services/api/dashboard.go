@@ -65,6 +65,7 @@ func (s *server) pageProject(w http.ResponseWriter, r *http.Request) {
 		Services, Live int
 	}
 	var envs []envRow
+	var all []Service // for the metrics
 	protected := false
 	for _, e := range p.Environments {
 		svcs, err := s.describeAll(r.Context(), e)
@@ -72,6 +73,7 @@ func (s *server) pageProject(w http.ResponseWriter, r *http.Request) {
 			pageErr(w, err)
 			return
 		}
+		all = append(all, svcs...)
 		row := envRow{Env: e, Services: len(svcs)}
 		for _, svc := range svcs {
 			if svc.Live != nil || svc.Status == svcReady {
@@ -90,8 +92,50 @@ func (s *server) pageProject(w http.ResponseWriter, r *http.Request) {
 		pageErr(w, err)
 		return
 	}
-	s.render(w, r, projectPage, map[string]any{"Title": p.Name, "Project": p, "Envs": envs, "AnyProtected": protected,
-		"Shared": visibleVars(shared, false), "Approvals": approvals})
+	data := map[string]any{"Title": p.Name, "Project": p, "Envs": envs, "AnyProtected": protected,
+		"Shared": visibleVars(shared, false), "Approvals": approvals}
+	s.projectMetrics(r, all, data)
+	s.render(w, r, projectPage, data)
+}
+
+// projectMetrics adds up the project's services over a range, narrowed to one
+// environment (?env=) and one service name (?svc=). Without ClickHouse there are none.
+func (s *server) projectMetrics(r *http.Request, all []Service, data map[string]any) {
+	q := r.URL.Query()
+	rng := metricRanges[0]
+	for _, m := range metricRanges {
+		if m.Key == q.Get("range") {
+			rng = m
+		}
+	}
+	env, name := q.Get("env"), q.Get("svc")
+	var scope []Service
+	var names []string // the service filter's choices: names in the chosen environment
+	for _, svc := range all {
+		if env != "" && svc.Environment != env {
+			continue
+		}
+		if !slices.Contains(names, svc.Name) {
+			names = append(names, svc.Name)
+		}
+		if name == "" || svc.Name == name {
+			scope = append(scope, svc)
+		}
+	}
+	slices.Sort(names)
+	ids, http := make([]string, len(scope)), false
+	for i, svc := range scope {
+		ids[i], http = svc.ID, http || svc.Type == typeApp
+	}
+	data["Range"], data["Ranges"], data["MetricEnv"], data["MetricSvc"], data["MetricNames"], data["MetricCount"] = rng, metricRanges, env, name, names, len(scope)
+	if len(ids) == 0 {
+		return
+	}
+	if points, err := s.metricSeriesFor(r.Context(), ids, rng.Span, rng.Step); err == nil {
+		data["Tiles"] = metricTiles(http, points, rng)
+	} else {
+		data["MetricErr"] = "Metrics are unavailable right now."
+	}
 }
 
 func (s *server) pageEnvironment(w http.ResponseWriter, r *http.Request) {
@@ -307,22 +351,12 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 		data["Logs"], _ = dockerOutput(r.Context(), "logs", "--tail", "100", logsFrom)
 	}
 	// Metrics and network logs come from ClickHouse; the page works without them.
-	rng := metricRanges[0]
-	for _, m := range metricRanges {
-		if m.Key == r.URL.Query().Get("range") {
-			rng = m
-		}
-	}
-	data["Range"], data["Ranges"] = rng, metricRanges
-	if points, err := s.metricSeries(r.Context(), svc.ID, rng.Span, rng.Step); err == nil {
-		data["Tiles"] = metricTiles(svc, points, rng)
-	}
 	if svc.engineBacked() && svc.Container != "" { // how much of the disk its data takes
 		if e, ok := engines.Get(svc.Engine); ok {
 			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 			if out, err := dockerOutput(ctx, "exec", svc.Container, "du", "-sk", e.Container(svc.Version, svc.Credentials).DataDir); err == nil {
 				if kb, err := strconv.ParseInt(strings.Fields(out)[0], 10, 64); err == nil {
-					data["Tiles"] = append(data["Tiles"].([]tile), tile{Label: "Disk", Value: humanBytes(kb * 1024), Note: "its data, on its volume"})
+					data["Disk"] = humanBytes(kb * 1024)
 				}
 			}
 			cancel()
@@ -531,7 +565,8 @@ var metricRanges = []metricRange{
 	{"7d", "7d", "the last 7 days", 7 * 24 * time.Hour, 2 * time.Hour},
 }
 
-func metricTiles(svc Service, points []MetricPoint, rng metricRange) []tile {
+// metricTiles charts each metric; the HTTP ones only when an app is among the services.
+func metricTiles(http bool, points []MetricPoint, rng metricRange) []tile {
 	perMin := rng.Step.Minutes() // requests and errors are totals per step; show them per minute
 	series := []struct {
 		label, unit string
@@ -540,19 +575,19 @@ func metricTiles(svc Service, points []MetricPoint, rng metricRange) []tile {
 		http        bool
 		missing     func(MetricPoint) bool // a gap, not a zero
 	}{
-		{"CPU", "%", func(p MetricPoint) float64 { return p.CPU }, func(v float64) string { return fmt.Sprintf("%.1f%%", v) }, false, unsampled},
+		{"CPU", "%", func(p MetricPoint) float64 { return p.CPU }, func(v float64) string { return fmtSmall(v, 0.1, "%.1f%%") }, false, unsampled},
 		{"Memory", " MB", func(p MetricPoint) float64 { return p.MemoryMB }, func(v float64) string { return fmt.Sprintf("%.0f MB", v) }, false, unsampled},
-		{"Requests / min", "", func(p MetricPoint) float64 { return float64(p.Requests) / perMin }, func(v float64) string { return fmtNum(v) }, true, nil},
+		{"Requests / min", "", func(p MetricPoint) float64 { return float64(p.Requests) / perMin }, func(v float64) string { return fmtSmall(v, 0.01, "") }, true, nil},
 		{"p95 latency", " ms", func(p MetricPoint) float64 { return p.P95MS }, func(v float64) string { return fmt.Sprintf("%.0f ms", v) }, true,
 			func(p MetricPoint) bool { return p.Requests == 0 }},
-		{"5xx / min", "", func(p MetricPoint) float64 { return float64(p.Errors) / perMin }, func(v float64) string { return fmtNum(v) }, true, nil},
+		{"5xx / min", "", func(p MetricPoint) float64 { return float64(p.Errors) / perMin }, func(v float64) string { return fmtSmall(v, 0.01, "") }, true, nil},
 	}
 	if len(points) > 2 {
 		points = points[:len(points)-1] // the current step is still filling up
 	}
 	var tiles []tile
 	for _, m := range series {
-		if m.http && svc.Type != typeApp {
+		if m.http && !http {
 			continue
 		}
 		values, missing := make([]float64, len(points)), make([]bool, len(points))
@@ -579,6 +614,7 @@ func unsampled(p MetricPoint) bool { return !p.Sampled }
 type chartSpec struct {
 	Label, Over, Unit string
 	Full              bool   // with gridlines and axes
+	Static            bool   // no hover or focus, e.g. inside a card that's a link
 	Missing           []bool // steps with no data: gaps in the line, not zeros
 }
 
@@ -628,37 +664,37 @@ func chart(spec chartSpec, points []MetricPoint, values []float64, format func(f
 		layout = "Jan 2 15:04"
 	}
 	when := func(i int) string { return time.Unix(points[i].T, 0).UTC().Format(layout) }
-	// The line and its wash break at gaps: one subpath per run of points with data (a
-	// run of one draws as a dot, from the round cap).
+	// The line and its fill break at gaps: one smooth subpath per run of points with
+	// data (a run of one draws as a dot, from the round cap).
 	var line, area strings.Builder
 	ys := make([]string, n)
 	tips := make([][2]string, n)
 	last := -1
+	var run [][2]float64
+	flush := func() {
+		if len(run) == 0 {
+			return
+		}
+		curve := monotone(run)
+		line.WriteString(curve)
+		if len(run) == 1 {
+			fmt.Fprintf(&line, "L%.2f,%.2f ", run[0][0], run[0][1])
+		}
+		fmt.Fprintf(&area, "%sL%.2f,100 L%.2f,100 Z ", curve, run[len(run)-1][0], run[0][0])
+		run = run[:0]
+	}
 	for i, v := range values {
 		if gap(i) {
 			ys[i], tips[i] = "-", [2]string{when(i) + " UTC", "No data"}
+			flush()
 			continue
 		}
-		cmd := "L"
-		if i == 0 || gap(i-1) {
-			cmd = "M"
-			if i > 0 {
-				fmt.Fprintf(&area, "L%.2f,100 Z ", x(last))
-			}
-			fmt.Fprintf(&area, "M%.2f,100 ", x(i))
-		}
-		fmt.Fprintf(&line, "%s%.2f,%.2f ", cmd, x(i), y(v))
-		fmt.Fprintf(&area, "L%.2f,%.2f ", x(i), y(v))
-		if cmd == "M" && (i == n-1 || gap(i+1)) {
-			fmt.Fprintf(&line, "L%.2f,%.2f ", x(i), y(v))
-		}
+		run = append(run, [2]float64{x(i), y(v)})
 		ys[i] = strconv.FormatFloat(y(v), 'f', 2, 64)
 		tips[i] = [2]string{when(i) + " UTC", format(v)}
 		last = i
 	}
-	if last >= 0 {
-		fmt.Fprintf(&area, "L%.2f,100 Z", x(last))
-	}
+	flush()
 	tipJSON, _ := json.Marshal(tips)
 	esc := template.HTMLEscapeString
 	label := fmt.Sprintf("%s over %s: no data", spec.Label, spec.Over)
@@ -671,8 +707,12 @@ func chart(spec chartSpec, points []MetricPoint, values []float64, format func(f
 	if spec.Full {
 		class = "chart"
 	}
-	fmt.Fprintf(&b, `<div class="%s"><div class="plot" tabindex="0" role="img" aria-label="%s" data-ys="%s" data-tips="%s">`,
-		class, esc(label), strings.Join(ys, ","), esc(string(tipJSON)))
+	if spec.Static {
+		fmt.Fprintf(&b, `<div class="%s"><div class="plot static" role="img" aria-label="%s">`, class, esc(label))
+	} else {
+		fmt.Fprintf(&b, `<div class="%s"><div class="plot" tabindex="0" role="img" aria-label="%s" data-ys="%s" data-tips="%s">`,
+			class, esc(label), strings.Join(ys, ","), esc(string(tipJSON)))
+	}
 	b.WriteString(`<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">`)
 	if spec.Full {
 		for _, gy := range []float64{0, 50, 100} {
@@ -699,6 +739,39 @@ func chart(spec chartSpec, points []MetricPoint, values []float64, format func(f
 	return template.HTML(b.String())
 }
 
+// monotone is a smooth SVG path through points (x increasing) that never overshoots
+// them, so a quiet zero stays at zero next to a spike: Fritsch-Carlson tangents, as
+// cubic Béziers with control points a third of the way along each segment.
+func monotone(pts [][2]float64) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "M%.2f,%.2f ", pts[0][0], pts[0][1])
+	n := len(pts)
+	if n < 2 {
+		return b.String()
+	}
+	slope := make([]float64, n-1) // of each segment
+	for i := range slope {
+		slope[i] = (pts[i+1][1] - pts[i][1]) / (pts[i+1][0] - pts[i][0])
+	}
+	tangent := make([]float64, n)
+	tangent[0], tangent[n-1] = slope[0], slope[n-2]
+	for i := 1; i < n-1; i++ {
+		a, c := slope[i-1], slope[i]
+		if a*c <= 0 {
+			continue // a peak, trough or flat: level off
+		}
+		h0, h1 := pts[i][0]-pts[i-1][0], pts[i+1][0]-pts[i][0]
+		p := (a*h1 + c*h0) / (h0 + h1)
+		tangent[i] = math.Copysign(min(math.Abs(a), math.Abs(c), math.Abs(p)/2)*2, a)
+	}
+	for i := 0; i < n-1; i++ {
+		dx := (pts[i+1][0] - pts[i][0]) / 3
+		fmt.Fprintf(&b, "C%.2f,%.2f %.2f,%.2f %.2f,%.2f ", pts[i][0]+dx, pts[i][1]+tangent[i]*dx,
+			pts[i+1][0]-dx, pts[i+1][1]-tangent[i+1]*dx, pts[i+1][0], pts[i+1][1])
+	}
+	return b.String()
+}
+
 // niceCeil rounds a peak up to a clean axis top (1, 2, 3, 4, 5, 6 or 8 times a power of
 // ten), so ticks at it, half of it and zero read as round numbers.
 func niceCeil(v float64) float64 {
@@ -723,6 +796,22 @@ func fmtNum(v float64) string {
 		return strconv.FormatFloat(roundSig(v/1e3, 3), 'f', -1, 64) + "k"
 	}
 	return strconv.FormatFloat(roundSig(v, 3), 'f', -1, 64)
+}
+
+// fmtSmall shows a value under floor as "<floor" (an average of 0.00563 requests a
+// minute reads as "<0.01"), otherwise with layout, or fmtNum when layout is empty.
+func fmtSmall(v, floor float64, layout string) string {
+	unit := ""
+	if strings.HasSuffix(layout, "%%") {
+		unit = "%"
+	}
+	if v > 0 && v < floor {
+		return "<" + strconv.FormatFloat(floor, 'f', -1, 64) + unit
+	}
+	if layout == "" {
+		return fmtNum(v)
+	}
+	return fmt.Sprintf(layout, v)
 }
 
 func roundSig(v float64, digits int) float64 {
@@ -1254,26 +1343,8 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
   details.paste { flex-basis: 100%; } details.paste textarea { width: 100%; }
   .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 1.4rem; }
   .tile .sub { font-size: .8rem; color: var(--muted); margin-top: .15rem; }
-  .tile .value.bad, .tile .sub.bad, .pcard-stats .bad, .pcard-stats .bad strong { color: var(--bad); }
-  .pgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(19rem, 1fr)); gap: .8rem; }
-  .pcard { position: relative; display: flex; flex-direction: column; gap: .45rem; min-width: 0; padding: .9rem 1rem .75rem;
-    background: var(--card); border: 1px solid var(--line); border-radius: var(--r); transition: border-color .15s, box-shadow .15s; }
-  .pcard:hover { border-color: color-mix(in srgb, var(--fg) 22%, var(--line)); box-shadow: 0 4px 18px rgb(0 0 0 / .06); }
-  .pcard-head { display: flex; align-items: center; gap: .5rem; min-width: 0; }
-  .pcard-name { font-weight: 600; font-size: 1rem; color: var(--fg); text-decoration: none; }
-  .pcard-name::after { content: ""; position: absolute; inset: 0; border-radius: var(--r); }
-  .pcard a:not(.pcard-name) { position: relative; z-index: 1; }
-  .pcard-state { margin-left: auto; font-size: .8rem; color: var(--muted); white-space: nowrap; }
-  .pcard-url { font-size: .84rem; color: var(--muted); text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  a.pcard-url:hover { color: var(--link); }
-  .pcard-trend { position: relative; z-index: 1; } .pcard-trend .plot { height: 34px; cursor: pointer; }
-  .pcard-stats { display: flex; gap: 1rem; font-size: .82rem; color: var(--muted); }
-  .pcard-stats strong { color: var(--fg); font-weight: 600; font-variant-numeric: tabular-nums; } .pcard-stats .muted { margin-left: auto; }
-  .pcard-foot { display: flex; align-items: center; gap: .5rem; min-width: 0; margin-top: .15rem; padding-top: .6rem; border-top: 1px solid var(--line); font-size: .82rem; }
-  .pcard-foot .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); text-decoration: none; }
-  .pcard-foot .what:hover { text-decoration: underline; } .pcard-foot code { font-size: 12px; }
+  .tile .value.bad, .tile .sub.bad { color: var(--bad); }
   .dot { width: .55rem; height: .55rem; border-radius: 50%; background: var(--line); flex: none; }
-  .pcard-state { display: inline-flex; align-items: center; gap: .4rem; } .pcard-head .svc-icon { width: 1.6rem; height: 1.6rem; }
   .svc-icon.blank { display: inline-block; background: var(--tab); }
   .dot.ok { background: var(--ok); } .dot.busy { background: var(--busy); } .dot.bad { background: var(--bad); }
   .head-actions { display: flex; align-items: center; gap: .5rem; }
@@ -1282,25 +1353,6 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
   .seg a { display: grid; place-items: center; min-width: 2.2rem; height: calc(2rem - 6px); padding: 0 .5rem; border-radius: 6px; color: var(--muted); text-decoration: none; font-size: .82rem; }
   .seg a:hover { color: var(--fg); } .seg a[aria-current] { background: var(--tab); color: var(--fg); font-weight: 500; }
   .seg button svg { fill: currentColor; } .seg button[aria-pressed=true] { background: var(--tab); color: var(--fg); }
-  .pgrid-head { display: none; }
-  .pgrid.list { grid-template-columns: 1fr; gap: 0; background: var(--card); border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; }
-  .pgrid.list .pgrid-head, .pgrid.list .pcard { display: grid; grid-template-columns: minmax(10rem, 1fr) minmax(10rem, 1.1fr) 7rem 12rem minmax(12rem, 1.5fr); align-items: center; gap: 1rem; }
-  .pgrid.list .pgrid-head { padding: .55rem 1rem; color: var(--muted); font-size: .8rem; font-weight: 500; border-bottom: 1px solid var(--line); }
-  .pgrid.list .pcard { padding: .6rem 1rem; border: 0; border-radius: 0; box-shadow: none; }
-  .pgrid.list .pcard + .pcard { border-top: 1px solid var(--line); }
-  .pgrid.list .pcard:hover { background: color-mix(in srgb, var(--tab) 60%, transparent); }
-  .pgrid.list .pcard-name::after { border-radius: 0; }
-  .pgrid.list .pcard-head { flex-wrap: wrap; row-gap: 0; } .pgrid.list .pcard-state { margin-left: 0; flex-basis: 100%; padding-left: 1.05rem; }
-  .pgrid.list .pcard-trend .plot { height: 22px; } .pgrid.list .pcard-trend .chart { margin-top: 0; }
-  .pgrid.list .pcard-stats .muted { display: none; }
-  .pgrid.list .pcard-stats { gap: .8rem; white-space: nowrap; }
-  .pgrid.list .pcard-foot { margin: 0; padding: 0; border: 0; }
-  @media (max-width: 760px) {
-    .pgrid.list .pgrid-head { display: none; }
-    .pgrid.list .pcard { grid-template-columns: 1fr auto; row-gap: .35rem; }
-    .pgrid.list .pcard-url, .pgrid.list .pcard-trend { display: none; }
-    .pgrid.list .pcard-foot { grid-column: 1 / -1; }
-  }
   .tile .value .of { font-size: .9rem; font-weight: 400; color: var(--muted); }
   .stats.three { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: .8rem; }
   .copyline { display: flex; align-items: center; gap: .6rem; margin: .35rem 0 .6rem; padding: .45rem .6rem; background: var(--tab); border-radius: var(--r); }
@@ -1338,9 +1390,6 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
   }
   .seg { border-radius: var(--r); box-shadow: var(--drop); } .seg button { box-shadow: none; border-radius: 4px; } .seg a { border-radius: 4px; }
   .seg button:not(:disabled):hover { background: var(--tab); border: 0; }
-  .pcard-name { font-size: 15px; font-weight: 600; }
-  .pcard-foot { font-size: 12.5px; }
-  .pgrid { gap: .75rem; }
   /* Panels: a section with its heading inside. */
   .panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--drop); padding: 1rem 1.5rem 1.5rem; margin-top: .75rem; }
   .panel > h2 { margin: 0; font-size: 16px; font-weight: 500; }
@@ -1381,9 +1430,93 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
     .choices.kinds { grid-template-columns: 1fr; }
     .panel { padding: 1rem; }
   }
+  /* Project cards: name and state, one smooth trend, three quiet numbers. The whole card
+     opens the project; only the small arrow opens the app. */
+  .pgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); gap: .75rem; }
+  .pcard { position: relative; display: flex; flex-direction: column; min-width: 0; padding: 1rem 1.1rem .9rem;
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--drop); transition: border-color .15s, box-shadow .15s; }
+  .pcard:hover { border-color: color-mix(in srgb, var(--fg) 20%, var(--line)); box-shadow: 0 1px 0 rgb(0 0 0 / .04), 0 6px 20px rgb(15 20 30 / .06); }
+  .pcard-head { display: flex; align-items: center; gap: .65rem; min-width: 0; }
+  .pcard-head .svc-icon { width: 2rem; height: 2rem; padding: 4px; border-radius: 7px; }
+  .pcard-title { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .pcard-name { font-size: 15px; font-weight: 600; color: var(--fg); text-decoration: none; line-height: 1.3; }
+  .pcard-name::after { content: ""; position: absolute; inset: 0; z-index: 1; border-radius: var(--r); }
+  .pcard-name:focus-visible { outline: none; } .pcard:has(.pcard-name:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .pcard-sub { display: flex; align-items: center; gap: .35rem; font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pcard-sub .dot { width: 6px; height: 6px; }
+  .pcard-open { position: relative; z-index: 2; flex: none; display: grid; place-items: center; width: 1.9rem; height: 1.9rem; border-radius: var(--r); color: var(--muted); }
+  .pcard-open:hover { background: var(--tab); color: var(--fg); }
+  .pcard-trend { margin: .9rem -.1rem .1rem; } .pcard-trend .plot { height: 46px; }
+  .pcard-stats { display: flex; align-items: center; gap: .9rem; margin-top: .6rem; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+  .pcard-stats strong { color: var(--fg); font-weight: 600; }
+  .pcard-stats .bad, .pcard-stats .bad strong { color: var(--bad); }
+  .pcard-when { margin-left: auto; display: inline-flex; align-items: center; gap: .35rem; overflow: hidden; text-overflow: ellipsis; }
+  .pcard-when .dot { width: 6px; height: 6px; }
+  .pgrid-head { display: none; }
+  .pgrid.list { grid-template-columns: 1fr; gap: 0; background: var(--card); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--drop); overflow: hidden; }
+  .pgrid.list .pgrid-head, .pgrid.list .pcard { display: grid; grid-template-columns: minmax(14rem, 1.3fr) minmax(10rem, 1fr) minmax(17rem, 1.1fr); align-items: center; gap: 1.5rem; }
+  .pgrid.list .pgrid-head { padding: .5rem 1.1rem; font: 500 10.5px/1.6 var(--mono); text-transform: uppercase; letter-spacing: .05em; color: var(--muted);
+    background: var(--subtle); border-bottom: 1px solid var(--line); }
+  .pgrid.list .pcard { padding: .7rem 1.1rem; border: 0; border-radius: 0; box-shadow: none; }
+  .pgrid.list .pcard + .pcard { border-top: 1px solid var(--line); }
+  .pgrid.list .pcard:hover { background: var(--subtle); }
+  .pgrid.list .pcard-name::after { border-radius: 0; }
+  .pgrid.list .pcard-trend { margin: 0; } .pgrid.list .pcard-trend .plot { height: 26px; } .pgrid.list .pcard-trend .chart { margin-top: 0; }
+  .pgrid.list .pcard-stats { margin: 0; }
+  @media (max-width: 760px) {
+    .pgrid.list .pgrid-head { display: none; }
+    .pgrid.list .pcard { grid-template-columns: 1fr; row-gap: .4rem; } .pgrid.list .pcard-trend { display: none; }
+  }
+  /* Filters: one row above what they scope. */
+  .filters { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: 0 0 .6rem; }
+  .filters .spacer { flex: 1; }
+  .filters .seg a { height: calc(2.25rem - 6px); }
+  .filters select { max-width: 14rem; }
+  p.scope { margin: 0 0 1rem; font-size: 13px; color: var(--muted); }
+  /* Metrics as a list: one wide chart per row, its numbers beside it. */
+  .tiles.metrics.list { grid-template-columns: 1fr; }
+  .tiles.metrics.list .tile { display: grid; grid-template-columns: 12rem minmax(0, 1fr); gap: 0 1.75rem; align-items: center; padding: 1rem 1.25rem; }
+  .tiles.metrics.list .tile-head { flex-direction: column; gap: .6rem; }
+  .tiles.metrics.list .range-stats { text-align: left; }
+  .tiles.metrics.list .chart { margin-top: 0; } .tiles.metrics.list .plot { height: 6.5rem; }
+  @media (max-width: 760px) { .tiles.metrics.list .tile { grid-template-columns: 1fr; } .tiles.metrics.list .chart { margin-top: .8rem; } }
+  .plot .area { fill: url(#chart-fill); fill-opacity: 1; }
+  .chart-defs .s0 { stop-color: var(--series-1); stop-opacity: .26; } .chart-defs .s1 { stop-color: var(--series-1); stop-opacity: 0; }
+  .plot.static { cursor: inherit; }
+  /* Log viewer: a dark panel with a toolbar; lines get numbers, dim timestamps, and a red or amber edge for errors and warnings. */
+  .logview { position: relative; margin: 0 0 .6rem; background: #0b0c0f; border: 1px solid #1c1f25; border-radius: var(--r); box-shadow: var(--drop); overflow: hidden; color-scheme: dark; }
+  .logbar { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; padding: .45rem .5rem .45rem .9rem; background: #111318; border-bottom: 1px solid #1c1f25; }
+  .logmeta { margin-right: auto; display: flex; align-items: center; gap: .5rem; min-width: 0; font: 11px/1.4 var(--mono); color: #8a8f98; white-space: nowrap; }
+  .logmeta strong { color: #e6e8eb; font-weight: 500; font-family: Inter, ui-sans-serif, system-ui, sans-serif; font-size: 12.5px; }
+  .logmeta .live { display: inline-flex; align-items: center; gap: .35rem; color: #4ade80; text-transform: uppercase; letter-spacing: .05em; font-size: 10px; }
+  .logmeta .live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: pulse 1.6s ease-in-out infinite; }
+  .logview .logbar input[type=search]:not([type=checkbox]) { width: 13rem; height: 1.9rem; padding: 0 .6rem; font: 12px var(--mono); background: #0b0c0f; color: #e6e8eb; border-color: #262a31; box-shadow: none; }
+  .logview .logbar input[type=search]:not([type=checkbox]):focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgb(123 112 255 / .25); }
+  .logbar button { height: 1.9rem; padding: 0 .6rem; font-size: 12px; font-weight: 500; background: transparent; color: #b4b8bf; border-color: #262a31; box-shadow: none; }
+  .logbar button:not(.link):not(:disabled):hover { background: #1a1d23; border-color: #353a43; color: #fff; }
+  .logbar button[aria-pressed=true] { background: #1f232a; color: #fff; border-color: #3a3f48; }
+  .logview pre.log { margin: 0; padding: .55rem 0; max-height: 34rem; background: transparent; border: 0; border-radius: 0; color: #d6d9df; font: 12px/1.65 var(--mono); }
+  pre.log.nowrap { white-space: pre; }
+  pre.log .ln { display: block; padding: 0 1rem; min-height: 1.65em; }
+  pre.log.numbered { counter-reset: ln; } pre.log.numbered .ln { position: relative; counter-increment: ln; padding-left: 3.75rem; }
+  pre.log.numbered .ln::before { content: counter(ln); position: absolute; left: 0; width: 2.75rem; text-align: right; color: #464b54; user-select: none; }
+  pre.log .ln:hover { background: #13161b; }
+  pre.log .ts { color: #6b7280; margin-right: .8rem; } pre.log .src { color: #9d96ff; margin-right: .8rem; }
+  pre.log .ln.stderr .src { color: #f0a0a0; }
+  pre.log .ln[data-level=error] { background: rgb(248 113 113 / .07); color: #fca5a5; box-shadow: inset 2px 0 #f87171; }
+  pre.log .ln[data-level=warn] { background: rgb(251 191 36 / .06); color: #fcd34d; box-shadow: inset 2px 0 #fbbf24; }
+  pre.log .ln[data-level=step] { color: #fff; font-weight: 600; }
+  pre.log mark { background: rgb(250 204 21 / .3); color: #fff; border-radius: 2px; }
+  .lognone { padding: 1.5rem 1rem; text-align: center; font: 12px var(--mono); color: #8a8f98; }
+  .logjump { position: absolute; right: 1rem; bottom: 1rem; height: 1.9rem; padding: 0 .75rem; font-size: 12px; background: var(--accent); color: #fff; border: 0; border-radius: 999px;
+    box-shadow: 0 4px 14px rgb(0 0 0 / .35); }
+  .logview:not(.enhanced) + p.muted, .logview + p.muted { margin-top: .4rem; font-size: 12.5px; }
+  .logsearch input[type=search] { flex: 1 1 20rem; }
+  .method { display: inline-block; min-width: 3.2rem; font: 600 10.5px/1.75 var(--mono); letter-spacing: .03em; color: var(--mid); }
 </style>
 </head>
 <body{{if .Topics}} data-topics="{{.Topics}}"{{end}}{{if .Refresh}} data-live="1"{{end}}>
+<svg class="chart-defs" width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs><linearGradient id="chart-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="s0"/><stop offset="1" class="s1"/></linearGradient></defs></svg>
 <header><div>
 <nav class="crumbs" aria-label="Breadcrumb"><a class="brand" href="/"><span class="logo"></span><span class="wide">tarmac</span></a>
 {{with .Me}}<span class="sep">/</span><form method="post" action="/workspace/switch"><select name="slug" onchange="this.form.submit()" aria-label="Workspace">
@@ -1397,7 +1530,7 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
 </div>{{end}}</div></header>
 <main>{{with .FormErr}}<div class="flash bad" role="alert">{{.}}</div>{{end}}{{with .Flash}}<div class="flash" role="status">{{.}}</div>{{end}}
 {{template "content" .}}</main>
-<script>for (const el of document.querySelectorAll("pre.log")) el.scrollTop = el.scrollHeight;
+<script>for (const el of document.querySelectorAll("pre.log:not([data-order=newest])")) el.scrollTop = el.scrollHeight;
 const openTarget = () => {
   const t = location.hash && document.getElementById(location.hash.slice(1));
   if (t && t.tagName === "DETAILS") t.open = true;
@@ -1490,7 +1623,7 @@ if (bar && tabs.length) {
     if (!tab) { let saved = null; try { saved = sessionStorage.getItem(key); } catch {} tab = tabs.find((t) => t.dataset.tab === saved) || tabs[0]; }
     for (const t of tabs) t.hidden = t !== tab;
     for (const a of bar.querySelectorAll("a")) a.classList.toggle("on", a.getAttribute("href") === "#" + tab.dataset.tab);
-    for (const el of tab.querySelectorAll("pre.log")) el.scrollTop = el.scrollHeight;
+    for (const el of tab.querySelectorAll("pre.log:not([data-order=newest])")) el.scrollTop = el.scrollHeight;
     try { sessionStorage.setItem(key, tab.dataset.tab); } catch {}
     if (target && tab && target.tagName !== "DIALOG") target.scrollIntoView();
   };
@@ -1544,7 +1677,7 @@ document.addEventListener("click", (e) => { for (const m of document.querySelect
 const projectHTML = `{{define "crumbs"}}<span class="sep">/</span><span>{{.Project.Name}}</span>{{end}}
 {{define "content"}}{{$p := .Project.Name}}
 <h1>{{$p}}</h1>
-<nav class="tabbar" aria-label="Sections"><a href="#environments">Environments</a><a href="#shared">Shared variables</a>{{if .CanEdit}}<a href="#config">Settings</a>{{end}}</nav>
+<nav class="tabbar" aria-label="Sections"><a href="#environments">Environments</a><a href="#metrics">Metrics</a><a href="#shared">Shared variables</a>{{if .CanEdit}}<a href="#config">Settings</a>{{end}}</nav>
 <section class="tab" data-tab="environments">
 {{if .Approvals}}<h2>Awaiting approval</h2><div class="card"><table>
 <tr><th>Deployment</th><th>Environment</th><th>Service</th><th>Trigger</th><th>Requested</th></tr>
@@ -1573,6 +1706,28 @@ const projectHTML = `{{define "crumbs"}}<span class="sep">/</span><span>{{.Proje
   <p class="hint">A copy gets the services, variables and links, with empty databases. One with a lifetime is deleted with everything in it.</p>
   {{template "modal-actions" "Create environment"}}
 </form></dialog>{{end}}
+</section>
+<section class="tab" data-tab="metrics">
+<form class="filters" method="get" action="/p/{{$p}}#metrics">
+  <select name="env" aria-label="Environment" onchange="this.form.svc.value = ''; this.form.submit()"><option value="">All environments</option>
+    {{range .Project.Environments}}<option{{if eq .Name $.MetricEnv}} selected{{end}}>{{.Name}}</option>{{end}}</select>
+  <select name="svc" aria-label="Service" onchange="this.form.submit()"><option value="">All services</option>
+    {{range .MetricNames}}<option{{if eq . $.MetricSvc}} selected{{end}}>{{.}}</option>{{end}}</select>
+  <input type="hidden" name="range" value="{{.Range.Key}}">
+  <div class="seg" role="group" aria-label="Time range">{{range .Ranges}}<a href="?env={{$.MetricEnv}}&amp;svc={{$.MetricSvc}}&amp;range={{.Key}}#metrics"{{if eq .Key $.Range.Key}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}</div>
+  <noscript><button>Apply</button></noscript>
+  <span class="spacer"></span>
+  {{if .Tiles}}<div class="seg" role="group" aria-label="Layout" data-views="metrics">
+    <button type="button" data-view="grid" aria-pressed="true" title="Grid"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg></button>
+    <button type="button" data-view="list" aria-pressed="false" title="List"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="2" rx="1"/><rect x="2" y="7" width="12" height="2" rx="1"/><rect x="2" y="11" width="12" height="2" rx="1"/></svg></button></div>{{end}}
+</form>
+<p class="scope">{{.Range.Over}} · {{if .MetricSvc}}{{.MetricSvc}}{{else}}{{.MetricCount}} service{{if ne .MetricCount 1}}s{{end}}{{end}} in {{or .MetricEnv "every environment"}}{{if not .MetricSvc}}, added up{{end}}</p>
+{{if .Tiles}}<div class="tiles metrics" data-view-target="metrics">{{range .Tiles}}<div class="tile">
+  <div class="tile-head"><div><div class="label">{{.Label}}</div><div class="value">{{.Value}}</div></div>
+    {{if .Peak}}<dl class="range-stats"><dt>avg</dt><dd>{{.Avg}}</dd><dt>peak</dt><dd>{{.Peak}}</dd></dl>{{end}}</div>
+  {{.Chart}}</div>{{end}}</div>
+{{else if .MetricErr}}<div class="card empty"><p class="muted">{{.MetricErr}}</p></div>
+{{else}}<div class="card empty"><p class="muted">{{if .MetricSvc}}No service named {{.MetricSvc}} in {{or .MetricEnv "any environment"}}.{{else}}No services to measure yet.{{end}}</p></div>{{end}}
 </section>
 <section class="tab" data-tab="shared">
 {{template "vars" (dict "Vars" .Shared "Edit" .CanEdit "Action" (printf "/p/%s/variables" $p) "Back" (printf "/p/%s#shared" $p) "What" "shared"
@@ -1711,6 +1866,8 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
   {{if .Svc.URL}}<dt>Public URL</dt><dd>{{if .Svc.Live}}<a href="{{.Svc.URL}}" target="_blank">{{.Svc.URL}}</a>{{else}}<span class="muted">{{.Svc.URL}} (not live)</span>{{end}}</dd>{{end}}
   {{if .Svc.Domains}}<dt>Custom domains</dt><dd>{{range $i, $d := .Svc.Domains}}{{if $i}}, {{end}}{{if $.Svc.Live}}<a href="https://{{$d}}" target="_blank">{{$d}}</a>{{else}}{{$d}}{{end}}{{end}}</dd>{{end}}
   <dt>Private address</dt><dd><code>{{.Svc.PrivateHost}}</code></dd>
+  {{with .Disk}}<dt>Disk</dt><dd>{{.}} <span class="muted">of data, on its volume</span></dd>{{end}}
+  <dt>Metrics</dt><dd><a href="/p/{{.Svc.Project}}?env={{.Svc.Environment}}&amp;svc={{.Svc.Name}}#metrics">CPU, memory{{if eq .Svc.Type "app"}}, requests and latency{{end}} →</a></dd>
   {{with .Svc.RunsOn}}<dt>Runs on</dt><dd>{{range $i, $n := .}}{{if $i}}, {{end}}<code>{{$n}}</code>{{end}}</dd>{{end}}
   {{if gt .Svc.Replicas 1}}<dt>Replicas</dt><dd>{{.Svc.Replicas}}</dd>{{end}}
   {{if .MaskedURL}}<dt>From your Mac</dt><dd><code>{{.MaskedURL}}</code>{{with .Svc.ConnURL}}<br><details class="reveal"><summary>show the full URL</summary><code>{{.}}</code></details>{{end}}</dd>{{end}}
@@ -1747,12 +1904,6 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
 </tr>{{end}}
 </table></div>
 {{end}}
-{{if .Tiles}}<div class="section-head"><h2 id="metrics">Metrics <span class="muted" style="font-weight:400">· {{.Range.Over}}{{if not .Svc.Engine}}, all replicas{{end}}</span></h2>
-  <div class="seg" role="group" aria-label="Time range">{{range .Ranges}}<a href="?range={{.Key}}#overview"{{if eq .Key $.Range.Key}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}</div></div>
-<div class="tiles metrics">{{range .Tiles}}<div class="tile">
-  <div class="tile-head"><div><div class="label">{{.Label}}</div><div class="value">{{.Value}}</div></div>
-    {{if .Peak}}<dl class="range-stats"><dt>avg</dt><dd>{{.Avg}}</dd><dt>peak</dt><dd>{{.Peak}}</dd></dl>{{end}}</div>
-  {{.Chart}}{{with .Note}}<div class="sub">{{.}}</div>{{end}}</div>{{end}}</div>{{end}}
 {{if .Svc.Engine}}<div class="section-head"><h2 id="links">Used by</h2>{{if and .CanEdit .LinkChoices}}<button type="button" data-modal="link-app">Link a service</button>{{end}}</div>
 <div class="card">{{if .Svc.LinkedBy}}<table>{{range .Svc.LinkedBy}}<tr><td><a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{.}}">{{.}}</a></td>
   {{if $.CanEdit}}<td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions">⋯</summary><div class="menu-body"><form method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{.}}/links/{{$.Svc.Name}}/remove" onsubmit="return confirm('Unlink ' + {{.}} + '? It loses the variables and redeploys if it\'s live.')"><input type="hidden" name="back" value="{{$svc}}"><button class="link bad">Unlink</button></form></div></details></td>{{end}}</tr>{{end}}</table>
@@ -2067,21 +2218,23 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
   <div class="how"><button class="danger">Delete service</button></div></form></div>{{end}}
 </section>
 <section class="tab" data-tab="output">
-<h2 id="logs">Logs</h2>
-<form class="actions console" method="get" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}#logs">
-  <input type="hidden" name="logs" value="1"><input name="q" placeholder="search every deployment's output, e.g. error or a request ID" value="{{.LogQuery}}">
-  <select name="since">
-    {{$since := or .LogSince "1h"}}{{range $v := (list "15m" "1h" "6h" "1d" "7d")}}<option value="{{$v}}"{{if eq $v $since}} selected{{end}}>last {{$v}}</option>{{end}}</select>
-  <select name="stream">
+{{$here := printf "/p/%s/%s/%s" .Svc.Project .Svc.Environment .Svc.Name}}<h2 id="logs">Logs</h2>
+<form class="filters logsearch" method="get" action="{{$here}}#logs">
+  <input type="hidden" name="logs" value="1">
+  <input type="search" name="q" placeholder="Search every deployment's output, e.g. error or a request ID" value="{{.LogQuery}}" aria-label="Search logs">
+  <select name="since" aria-label="Since">
+    {{$since := or .LogSince "1h"}}{{range $v := (list "15m" "1h" "6h" "1d" "7d")}}<option value="{{$v}}"{{if eq $v $since}} selected{{end}}>Last {{$v}}</option>{{end}}</select>
+  <select name="stream" aria-label="Stream">
     <option value="">stdout + stderr</option><option{{if eq .LogStream "stdout"}} selected{{end}}>stdout</option><option{{if eq .LogStream "stderr"}} selected{{end}}>stderr</option></select>
-  <button>Search</button></form>
-{{if .Searched}}{{if .LogErr}}<p class="err">{{.LogErr}}</p>{{else if .LogResults}}<pre class="log">{{range .LogResults}}<span class="muted">{{.TS.Format "Jan 02 15:04:05"}} {{with .Deployment}}{{.}}{{else}}{{.Container}}{{end}}{{if eq .Stream "stderr"}} err{{end}}</span> {{.Line}}
-{{end}}</pre><p class="muted">Newest first, up to 200 lines from the last 7 days.</p>
-{{else}}<p class="muted">No matching lines.</p>{{end}}
-{{else if .Logs}}<pre class="log" data-log="service-logs:{{.Svc.ID}}">{{.Logs}}</pre>{{end}}
+  <button class="primary">Search</button>{{if .Searched}}<a class="button" href="{{$here}}#logs">Back to live</a>{{end}}</form>
+{{if .Searched}}{{if .LogErr}}<p class="flash bad">{{.LogErr}}</p>{{else if .LogResults}}<pre class="log" data-order="newest" data-title="Search results · newest first">{{range .LogResults}}<span class="ln{{if eq .Stream "stderr"}} stderr{{end}}"><span class="ts">{{.TS.Format "Jan 02 15:04:05"}}</span><span class="src">{{with .Deployment}}{{.}}{{else}}{{.Container}}{{end}}</span><span class="msg">{{.Line}}</span></span>{{end}}</pre>
+<p class="muted">Up to 200 lines from the last 7 days. Times are UTC.</p>
+{{else}}<div class="card empty"><p class="muted">No lines match{{with .LogQuery}} “{{.}}”{{end}} in the last {{or .LogSince "1h"}}.</p></div>{{end}}
+{{else if .Logs}}<pre class="log" data-log="service-logs:{{.Svc.ID}}" data-title="Live output · last 100 lines">{{.Logs}}</pre>
+{{else}}<div class="card empty"><p class="muted">No output yet.</p></div>{{end}}
 {{if .Requests}}<h2 id="requests">Network logs <span class="muted" style="font-weight:400">· latest requests</span></h2>
 <div class="card scroll"><table><tr><th>Time (UTC)</th><th>Request</th><th>Status</th><th class="num">Duration</th><th>Host</th><th>Replica</th></tr>
-{{range .Requests}}<tr><td class="muted">{{slice .TS 11 19}}</td><td><code>{{.Method}} {{.Path}}</code></td>
+{{range .Requests}}<tr><td class="muted"><code>{{slice .TS 11 19}}</code></td><td><span class="method">{{.Method}}</span> <code>{{.Path}}</code></td>
 <td><span class="badge {{if ge .Status 500}}failed{{else if ge .Status 400}}building{{else}}live{{end}}">{{.Status}}</span></td>
 <td class="muted num">{{printf "%.1f" .DurationMS}} ms</td><td class="muted">{{if .TLS}}https://{{end}}{{.Host}}</td><td class="muted"><code>{{.Upstream}}</code></td></tr>{{end}}
 </table></div>{{end}}
@@ -2104,7 +2257,7 @@ const runHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{.Run
   {{with .Run.ExitCode}}<dt>Exit code</dt><dd>{{.}}</dd>{{end}}
 </dl></div>
 <h2>Output</h2>
-<pre class="log" data-log="run-logs:{{.Run.ID}}" data-offset="{{len .Log}}">{{or .Log "Starting..."}}</pre>
+<pre class="log" data-log="run-logs:{{.Run.ID}}" data-offset="{{len .Log}}" data-title="Run output">{{or .Log "Starting..."}}</pre>
 {{end}}`
 
 const deploymentHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{.D.Project}}">{{.D.Project}}</a><span class="sep">/</span><a href="/p/{{.D.Project}}/{{.D.Environment}}">{{.D.Environment}}</a><span class="sep">/</span><a href="/p/{{.D.Project}}/{{.D.Environment}}/{{.D.Service}}">{{.D.Service}}</a><span class="sep">/</span><span>{{.D.ID}}</span>{{end}}
@@ -2136,6 +2289,6 @@ const deploymentHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p
 </dl></div>
 <p class="muted">Rolling back restores this image with exactly this configuration.</p>
 <h2>Build and deploy log</h2>
-<pre class="log" data-log="deploy-logs:{{.D.ID}}" data-offset="{{len .Log}}">{{or .Log "Waiting to start..."}}</pre>
-{{if .Runtime}}<h2>Runtime logs</h2><pre class="log">{{.Runtime}}</pre>{{end}}
+<pre class="log" data-log="deploy-logs:{{.D.ID}}" data-offset="{{len .Log}}" data-title="Build and deploy">{{or .Log "Waiting to start..."}}</pre>
+{{if .Runtime}}<h2>Runtime logs</h2><pre class="log" data-title="Runtime output">{{.Runtime}}</pre>{{end}}
 {{end}}`

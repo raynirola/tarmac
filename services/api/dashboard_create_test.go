@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -58,5 +59,29 @@ func TestChartGaps(t *testing.T) {
 	}
 	if _, ok := summarize([]float64{0, 0}, []bool{true, true}); ok {
 		t.Error("summarize of only gaps should report no data")
+	}
+}
+
+// A smooth curve through a flat zero, a spike and back must not dip below zero (y=100)
+// or rise above the spike (y=0): every control point stays within the data's range.
+func TestMonotoneNeverOvershoots(t *testing.T) {
+	path := monotone([][2]float64{{0, 100}, {25, 100}, {50, 0}, {75, 100}, {100, 100}})
+	for _, f := range strings.FieldsFunc(path, func(r rune) bool { return r == ' ' || r == ',' || r == 'M' || r == 'C' }) {
+		v, err := strconv.ParseFloat(f, 64)
+		if err != nil {
+			t.Fatalf("bad number %q in %s", f, path)
+		}
+		if v < 0 || v > 100 {
+			t.Fatalf("control point %v outside 0..100 in %s", v, path)
+		}
+	}
+	if got := fmtSmall(0.00563, 0.01, ""); got != "<0.01" {
+		t.Errorf("fmtSmall = %q", got)
+	}
+	if got := fmtSmall(0.04, 0.1, "%.1f%%"); got != "<0.1%" {
+		t.Errorf("fmtSmall CPU = %q", got)
+	}
+	if got := fmtSmall(2.25, 0.1, "%.1f%%"); got != "2.2%" && got != "2.3%" {
+		t.Errorf("fmtSmall CPU = %q", got)
 	}
 }

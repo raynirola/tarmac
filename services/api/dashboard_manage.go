@@ -934,6 +934,143 @@ const dashboardJS = `"use strict";
     });
   }
 
+  // Log viewer: wraps each pre.log in a panel with a toolbar (filter, wrap, follow, copy,
+  // download) and splits its text into lines, also as live.js appends to it: numbered,
+  // ANSI codes dropped, timestamps dimmed, errors and warnings marked.
+  const ansi = /\x1b\[[0-9;?]*[ -\/]*[@-~]/g;
+  const stamp = /^\s*(\[?\d{4}-\d{2}-\d{2}[T ][\d:.,]+(Z|[+-]\d{2}:?\d{2})?\]?|\[?\d{2}:\d{2}:\d{2}(\.\d+)?\]?|[A-Z][a-z]{2} \d{1,2} \d{2}:\d{2}:\d{2})\s+/;
+  const levelOf = (t) =>
+    /\b(error|fatal|panic|exception|traceback|failed|failure|uncaught)\b|^\s*ERR\b/i.test(t) ? "error" :
+    /\b(warn|warning|deprecated)\b/i.test(t) ? "warn" : /^(==>|✓|✔)/.test(t) ? "step" : "";
+  const raw = new WeakMap(), full = new WeakMap(); // a line's message text (for highlighting), and all of it
+  const fill = (msg, text, q) => {
+    msg.replaceChildren();
+    if (!q) return msg.append(text);
+    const lower = text.toLowerCase();
+    let at = 0;
+    for (let i = lower.indexOf(q); i >= 0; i = lower.indexOf(q, at)) {
+      msg.append(text.slice(at, i), Object.assign(document.createElement("mark"), { textContent: text.slice(i, i + q.length) }));
+      at = i + q.length;
+    }
+    msg.append(text.slice(at));
+  };
+  for (const pre of document.querySelectorAll("pre.log")) {
+    // Live: a service's output always streams; a deploy's or run's only while it's in progress.
+    const live = !!pre.dataset.log && (pre.dataset.log.startsWith("service-logs:") || document.body.dataset.live === "1");
+    const newest = pre.dataset.order === "newest";
+    const view = Object.assign(document.createElement("div"), { className: "logview" });
+    const bar = Object.assign(document.createElement("div"), { className: "logbar" });
+    const meta = Object.assign(document.createElement("span"), { className: "logmeta" });
+    const title = Object.assign(document.createElement("strong"), { textContent: pre.dataset.title || "Output" });
+    const count = document.createElement("span");
+    meta.append(title, count);
+    if (live) meta.append(Object.assign(document.createElement("span"), { className: "live", textContent: "Live" }));
+    const filter = Object.assign(document.createElement("input"), { type: "search", placeholder: "Filter lines", ariaLabel: "Filter lines" });
+    const button = (label, pressed) => {
+      const b = Object.assign(document.createElement("button"), { type: "button", textContent: label });
+      if (pressed != null) b.setAttribute("aria-pressed", pressed);
+      return b;
+    };
+    const wrap = button("Wrap", true), follow = live ? button("Follow", true) : null, copy = button("Copy"), save = button("Download");
+    bar.append(meta, filter, wrap, ...(follow ? [follow] : []), copy, save);
+    const none = Object.assign(document.createElement("div"), { className: "lognone", textContent: "No lines match.", hidden: true });
+    const jump = Object.assign(button("↓ Latest"), { className: "logjump", hidden: true });
+    pre.before(view);
+    view.append(bar, pre, none, jump);
+    if (!newest) pre.classList.add("numbered");
+
+    let open = null; // the last line, while its newline hasn't arrived
+    const lines = () => pre.querySelectorAll(".ln");
+    const q = () => filter.value.trim().toLowerCase();
+    const show = (ln) => {
+      const text = raw.get(ln) ?? ln.textContent, match = !q() || text.toLowerCase().includes(q());
+      ln.hidden = !match;
+      const msg = ln.querySelector(".msg");
+      if (msg) fill(msg, raw.get(ln) ?? msg.textContent, match ? q() : "");
+    };
+    const tally = () => {
+      const all = lines().length, shown = q() ? [...lines()].filter((l) => !l.hidden).length : all;
+      count.textContent = q() ? shown + " of " + all + " lines" : all + (all === 1 ? " line" : " lines");
+      none.hidden = !(q() && all && !shown);
+    };
+    const render = (ln, text) => {
+      text = text.replace(ansi, "").replace(/\r$/, "");
+      full.set(ln, text);
+      ln.replaceChildren();
+      const ts = text.match(stamp);
+      if (ts) ln.append(Object.assign(document.createElement("span"), { className: "ts", textContent: ts[0].trim() }));
+      const body = ts ? text.slice(ts[0].length) : text;
+      const msg = Object.assign(document.createElement("span"), { className: "msg" });
+      ln.append(msg);
+      raw.set(ln, body);
+      const level = levelOf(body);
+      if (level) ln.dataset.level = level; else delete ln.dataset.level;
+      show(ln);
+    };
+    const add = (text) => { // text arriving in order; may end mid-line
+      if (open && !open.isConnected) open = null;
+      if (open) text = (full.get(open) ?? "") + text, open.remove(), open = null;
+      const parts = text.split("\n");
+      const tail = parts.pop(); // "" when the text ended with a newline
+      const frag = document.createDocumentFragment();
+      for (const t of parts) { const ln = Object.assign(document.createElement("span"), { className: "ln" }); render(ln, t); frag.append(ln); }
+      if (tail) { open = Object.assign(document.createElement("span"), { className: "ln" }); render(open, tail); frag.append(open); }
+      return frag;
+    };
+    // Server-rendered lines (search results) are already split; plain text gets split here.
+    for (const ln of pre.querySelectorAll(".ln")) {
+      const msg = ln.querySelector(".msg");
+      if (msg) { raw.set(ln, msg.textContent); const level = levelOf(msg.textContent); if (level) ln.dataset.level = level; }
+    }
+    if (!pre.querySelector(".ln")) { const text = pre.textContent; pre.textContent = ""; pre.append(add(text)); }
+    if (!pre.dataset.offset) open = null; // a snapshot's last line is whole; only byte-offset streams resume mid-line
+    tally();
+    if (!newest) pre.scrollTop = pre.scrollHeight;
+
+    const atBottom = () => pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
+    new MutationObserver((records) => {
+      let added = false;
+      for (const r of records) for (const node of r.addedNodes) {
+        if (node.nodeType !== Node.TEXT_NODE) continue;
+        const text = node.data;
+        node.replaceWith(add(text));
+        added = true;
+      }
+      if (!added) return;
+      tally();
+      if (follow && follow.getAttribute("aria-pressed") === "true") pre.scrollTop = pre.scrollHeight;
+      else if (live) jump.hidden = false;
+    }).observe(pre, { childList: true });
+    pre.addEventListener("scroll", () => {
+      if (!follow) return;
+      const bottom = atBottom();
+      follow.setAttribute("aria-pressed", bottom);
+      if (bottom) jump.hidden = true;
+    }, { passive: true });
+    jump.addEventListener("click", () => { pre.scrollTop = pre.scrollHeight; follow?.setAttribute("aria-pressed", true); jump.hidden = true; });
+    follow?.addEventListener("click", () => {
+      const on = follow.getAttribute("aria-pressed") !== "true";
+      follow.setAttribute("aria-pressed", on);
+      if (on) { pre.scrollTop = pre.scrollHeight; jump.hidden = true; }
+    });
+    wrap.addEventListener("click", () => wrap.setAttribute("aria-pressed", !pre.classList.toggle("nowrap")));
+    filter.addEventListener("input", () => { for (const ln of lines()) show(ln); tally(); });
+    filter.addEventListener("keydown", (e) => { if (e.key === "Escape") { filter.value = ""; filter.dispatchEvent(new Event("input")); } });
+    const lineText = (l) => full.get(l) ?? [...l.children].map((c) => c.textContent).join("  ");
+    const text = () => [...lines()].filter((l) => !l.hidden).map(lineText).join("\n");
+    copy.addEventListener("click", () => navigator.clipboard?.writeText(text()).then(() => {
+      copy.textContent = "Copied"; setTimeout(() => (copy.textContent = "Copy"), 1200);
+    }));
+    save.addEventListener("click", () => {
+      const a = Object.assign(document.createElement("a"), {
+        href: URL.createObjectURL(new Blob([text() + "\n"], { type: "text/plain" })),
+        download: (pre.dataset.log || pre.dataset.title || "logs").replace(/[^a-z0-9_-]+/gi, "-").toLowerCase() + ".txt",
+      });
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    });
+  }
+
   // Charts: a crosshair snaps to the nearest point, with a dot on the line and a tooltip
   // (value first, then time). Arrow keys step through points when a chart has focus.
   for (const plot of document.querySelectorAll(".plot[data-ys]")) {
@@ -969,8 +1106,22 @@ const dashboardJS = `"use strict";
       e.preventDefault();
       show((i < 0 ? n - 1 : i) + (e.key === "ArrowLeft" ? -1 : 1));
     });
-    const card = plot.closest(".pcard"); // a project card's trend still opens the project
-    if (card) plot.addEventListener("click", () => card.querySelector(".pcard-name").click());
+  }
+
+  // Grid or list: [data-views=key] buttons switch [data-view-target=key], remembered per browser.
+  for (const seg of document.querySelectorAll("[data-views]")) {
+    const key = seg.dataset.views, target = document.querySelector('[data-view-target="' + key + '"]');
+    if (!target) continue;
+    const buttons = seg.querySelectorAll("[data-view]");
+    const set = (view) => {
+      target.classList.toggle("list", view === "list");
+      for (const b of buttons) b.setAttribute("aria-pressed", b.dataset.view === view);
+      try { localStorage.setItem("tarmac:" + key + "-view", view); } catch {}
+    };
+    let saved = "grid";
+    try { saved = localStorage.getItem("tarmac:" + key + "-view") || "grid"; } catch {}
+    set(saved);
+    for (const b of buttons) b.addEventListener("click", () => set(b.dataset.view));
   }
 
   // A folder upload: skip what deploys never need, like tarmac deploy does. With a
