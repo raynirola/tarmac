@@ -134,9 +134,19 @@ func (s *server) dumpTo(ctx context.Context, svc Service, b engines.Backuper, ke
 	}
 	defer os.Remove(f.Name())
 	var stderr bytes.Buffer
-	cmd := dockerCmd(ctx, append([]string{"exec", svc.Container}, b.BackupCommand(svc.Credentials)...)...)
-	cmd.Stdout, cmd.Stderr = f, &stderr
-	err = cmd.Run()
+	args := append([]string{"exec", svc.Container}, b.BackupCommand(svc.Credentials)...)
+	for attempt := 0; ; attempt++ { // a dropped link to the node: wait for it, start over
+		stderr.Reset()
+		f.Truncate(0)
+		f.Seek(0, io.SeekStart)
+		cmd := dockerCmd(ctx, args...)
+		cmd.Stdout, cmd.Stderr = f, &stderr
+		err = cmd.Run()
+		if err == nil || attempt == 2 || !isNodeConnError(stderr.String()) || !waitForNode(ctx, nodeOfCmd(ctx, args), nodeWait) {
+			break
+		}
+		slog.Warn("a node's link dropped during a backup; starting it over", "service", svc.Name)
+	}
 	if err := errors.Join(err, f.Close()); err != nil {
 		return 0, fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
 	}

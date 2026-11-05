@@ -185,3 +185,20 @@ func TestExecEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestIsNodeConnError(t *testing.T) {
+	for _, msg := range []string{
+		"exit status 1: Cannot connect to the Docker daemon at unix:///x/var/nodes/node-3.sock. Is the docker daemon running?",
+		`error during connect: Post "http://%2Fx%2Fnode-2.sock/v1.54/images/load": write unix ->/x/node-2.sock: write: broken pipe`,
+		"dial unix /x/var/nodes/node-1.sock: connect: no such file or directory",
+	} {
+		if !isNodeConnError(msg) {
+			t.Errorf("not seen as a link error: %s", msg)
+		}
+	}
+	for _, msg := range []string{"Error response from daemon: No such container: x", "exit status 1: ERROR 1045 (28000): Access denied", "build failed: npm ERR!"} {
+		if isNodeConnError(msg) {
+			t.Errorf("wrongly seen as a link error: %s", msg)
+		}
+	}
+}

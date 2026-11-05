@@ -255,6 +255,9 @@ func retry(ctx context.Context, attempts int, what string, fn func() error) erro
 			return err
 		}
 		if i < attempts-1 {
+			if isNodeConnError(err.Error()) { // the platform's link to a node: wait for it to return
+				waitForRemoteNodes(ctx, nodeWait)
+			}
 			wait := time.Duration(i+1) * 3 * time.Second
 			slog.Warn("retrying", "what", what, "attempt", i+2, "of", attempts, "in", wait, "err", lastLine(err.Error()))
 			select {

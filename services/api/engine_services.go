@@ -118,6 +118,7 @@ func (s *server) provisionEngine(id string) {
 	var err error
 	// Starting is repeatable (the container is recreated on the same data), so a failure
 	// that may be passing (a node briefly unreachable, an image pull) is retried.
+	linkWaits := 0
 	for attempt := 1; ; attempt++ {
 		if svc, err = s.serviceByID(ctx, id); errors.Is(err, errNotFound) {
 			return // deleted meanwhile
@@ -130,6 +131,15 @@ func (s *server) provisionEngine(id string) {
 			break
 		}
 		slog.Error("starting a database", "service", id, "attempt", attempt, "err", err)
+		if isNodeConnError(err.Error()) && linkWaits < 10 {
+			// The platform's link to a node dropped, not the database: wait for the nodes
+			// and try again without counting it against the database's tries.
+			linkWaits++
+			s.setServiceState(ctx, id, svcProvisioning, "waiting for the link to its node to come back")
+			waitForRemoteNodes(ctx, nodeWait)
+			attempt--
+			continue
+		}
 		docker(ctx, io.Discard, "rm", "-f", engineContainer(svc))
 		if attempt > len(startRetries) {
 			s.setServiceState(ctx, id, svcFailed, err.Error())

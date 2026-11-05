@@ -229,26 +229,35 @@ func (e *env) createEngine(engine, name string) {
 		map[string]string{"engine": engine, "name": name}, nil)
 }
 
-// waitReady waits for an engine-backed service to be ready, restarting it once if it
-// failed for the platform's reasons (a node that dropped out) rather than its own.
+// waitReady waits for an engine-backed service to be ready.
 func (e *env) waitReady(name string, timeout time.Duration) service {
 	e.t.Helper()
-	restarted := false
 	var s service
 	ok := eventually(timeout, 3*time.Second, func() bool {
 		s = e.service(name)
-		if s.Status == "failed" && !restarted && strings.Contains(s.Error, "Docker daemon") {
-			e.t.Logf("%s failed on the platform (%s); restarting it", name, s.Error)
-			e.api("POST", e.svcPath(name)+"/restart", nil, nil)
-			restarted = true
-			return false
-		}
 		return s.Status == "ready" || s.Status == "failed"
 	})
 	if !ok || s.Status != "ready" {
 		e.t.Fatalf("%s isn't ready after %s: %s %s", name, timeout, s.Status, s.Error)
 	}
 	return s
+}
+
+// chaos kills the SSH tunnel to the nodes every interval (E2E_CHAOS=1), the way a flaky
+// network does, until stop is closed: the platform should wait it out, not fail.
+func chaos(t *testing.T, interval time.Duration, stop <-chan struct{}) {
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-tick.C:
+			if err := exec.Command("pkill", "-f", "ssh .*var/nodes/.*\\.sock").Run(); err == nil {
+				t.Log("chaos: dropped the tunnel to the nodes")
+			}
+		}
+	}
 }
 
 // connectionPassword is a database's password, from its connection URL.

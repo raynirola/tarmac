@@ -25,6 +25,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -100,12 +101,34 @@ func (s *server) runTunnel() {
 			killStaleTunnels(remote[0].dockerHost[len("unix://"):]) // something took the ports since
 		}
 		slog.Warn("the tunnel to the nodes closed; reconnecting", "err", err, "ssh", lastLine(stderr.String()), "retry_in", backoff)
+		tunnelDrops.Lock()
+		tunnelDrops.at = append(tunnelDrops.at, time.Now())
+		tunnelDrops.Unlock()
 		if time.Since(started) > time.Minute {
 			backoff = 2 * time.Second // it was up for a while: retry quickly
 		}
 		time.Sleep(backoff)
 		backoff = min(backoff*2, 30*time.Second)
 	}
+}
+
+// tunnelDrops are when the tunnel closed, for the platform checks.
+var tunnelDrops struct {
+	sync.Mutex
+	at []time.Time
+}
+
+func tunnelDropsSince(d time.Duration) int {
+	tunnelDrops.Lock()
+	defer tunnelDrops.Unlock()
+	n := 0
+	for i := len(tunnelDrops.at) - 1; i >= 0 && time.Since(tunnelDrops.at[i]) < d; i-- {
+		n++
+	}
+	if len(tunnelDrops.at) > 100 {
+		tunnelDrops.at = tunnelDrops.at[len(tunnelDrops.at)-100:]
+	}
+	return n
 }
 
 // waitForNodes waits (briefly) until the remote nodes answer, so start-up work that

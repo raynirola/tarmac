@@ -253,7 +253,7 @@ func dockerCmd(ctx context.Context, args ...string) *exec.Cmd {
 func (f *nodeFleet) refresh(ctx context.Context) {
 	for _, n := range f.all() {
 		nctx := withNode(ctx, n)
-		ctrs, err := dockerOutput(nctx, "ps", "-a", "--format", "{{.Names}}")
+		ctrs, err := dockerOutputOnce(nctx, "ps", "-a", "--format", "{{.Names}}")
 		if err != nil {
 			if n.up.Swap(false) {
 				slog.Warn("node unreachable", "node", n.ID, "err", lastLine(err.Error()))
@@ -264,10 +264,10 @@ func (f *nodeFleet) refresh(ctx context.Context) {
 			slog.Info("node reachable", "node", n.ID)
 			if f.onReturn != nil {
 				f.onReturn(ctx, n)
-				ctrs, _ = dockerOutput(nctx, "ps", "-a", "--format", "{{.Names}}")
+				ctrs, _ = dockerOutputOnce(nctx, "ps", "-a", "--format", "{{.Names}}")
 			}
 		}
-		vols, _ := dockerOutput(nctx, "volume", "ls", "-q")
+		vols, _ := dockerOutputOnce(nctx, "volume", "ls", "-q")
 		f.mu.Lock()
 		for name, id := range f.where { // forget what's gone from this node
 			if id == n.ID && time.Since(f.recorded[name]) > time.Minute {
@@ -633,4 +633,61 @@ func withExecEnv(args []string) ([]string, []string) {
 		return args, nil
 	}
 	return append(append([]string{"exec"}, keys...), out[1:]...), env
+}
+
+// isNodeConnError says an error is the platform's link to a node failing (the SSH
+// tunnel dropping and reconnecting), not the command: worth waiting out and retrying.
+// A request that never reached the node's Docker is safe to send again.
+func isNodeConnError(msg string) bool {
+	for _, s := range []string{"Cannot connect to the Docker daemon", "error during connect", "connect: no such file or directory",
+		"connect: connection refused", "broken pipe", "unexpected EOF"} {
+		if strings.Contains(msg, s) && (strings.Contains(msg, ".sock") || strings.Contains(msg, "Docker daemon") || strings.Contains(msg, "during connect")) {
+			return true
+		}
+	}
+	return false
+}
+
+// nodeWait is how long a command waits for a node to come back before failing.
+const nodeWait = 90 * time.Second
+
+// waitForNode waits until node n answers again (a quick docker version through its
+// socket), for up to max. The local node never needs it.
+func waitForNode(ctx context.Context, n *node, max time.Duration) bool {
+	if n == nil || !n.remote() {
+		return false
+	}
+	deadline := time.Now().Add(max)
+	for time.Now().Before(deadline) {
+		pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		probe := exec.CommandContext(pctx, "docker", "version", "--format", "{{.Server.Version}}")
+		probe.Env = append(os.Environ(), "DOCKER_HOST="+n.dockerHost)
+		err := probe.Run()
+		cancel()
+		if err == nil {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(time.Second):
+		}
+	}
+	return false
+}
+
+// waitForNodes waits for every remote node that doesn't answer, e.g. before retrying
+// something whose node isn't known.
+func waitForRemoteNodes(ctx context.Context, max time.Duration) {
+	for _, n := range fleet.remoteNodes() {
+		waitForNode(ctx, n, max)
+	}
+}
+
+// nodeOfCmd is the node a docker command goes to, as dockerCmd picks it.
+func nodeOfCmd(ctx context.Context, args []string) *node {
+	if n := nodeFrom(ctx); n != nil {
+		return n
+	}
+	return fleet.locate(args)
 }

@@ -8,12 +8,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -202,10 +204,23 @@ func (s *server) health(ctx context.Context) (checks map[string]string, healthy 
 	if !s.nc.IsConnected() {
 		checks["nats"] = s.nc.Status().String()
 	}
+	// Remote nodes, over the SSH tunnel: down is unhealthy; reconnects are worth knowing.
+	for _, n := range fleet.remoteNodes() {
+		checks["node "+n.ID] = "ok"
+		if !n.up.Load() {
+			checks["node "+n.ID] = "unreachable: commands for it wait up to " + nodeWait.String() + " for it to return"
+		}
+	}
+	if len(fleet.remoteNodes()) > 0 {
+		checks["tunnel"] = "ok"
+		if n := tunnelDropsSince(time.Hour); n > 0 {
+			checks["tunnel"] = fmt.Sprintf("ok · dropped and reconnected %d times in the last hour", n)
+		}
+	}
 
 	healthy = true
 	for _, v := range checks {
-		if v != "ok" {
+		if !strings.HasPrefix(v, "ok") {
 			healthy = false
 		}
 	}

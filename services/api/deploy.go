@@ -781,16 +781,55 @@ func fields(line string, n int) []string {
 }
 
 // docker runs a docker command on the right node (nodes.go).
+// docker runs a docker command, writing its output to out. If the link to its node
+// drops (the tunnel reconnecting), it waits for the node and tries again, twice at most.
 func docker(ctx context.Context, out io.Writer, args ...string) error {
-	cmd := dockerCmd(ctx, args...)
-	cmd.Stdout, cmd.Stderr = out, out
-	return cmd.Run()
+	for attempt := 0; ; attempt++ {
+		var tail tailBuffer
+		cmd := dockerCmd(ctx, args...)
+		cmd.Stdout, cmd.Stderr = io.MultiWriter(out, &tail), io.MultiWriter(out, &tail)
+		err := cmd.Run()
+		if err == nil || attempt == 2 || !isNodeConnError(tail.String()) || !waitForNode(ctx, nodeOfCmd(ctx, args), nodeWait) {
+			return err
+		}
+		slog.Warn("a node's link dropped mid-command; retrying", "cmd", args[0], "attempt", attempt+2)
+	}
 }
 
-func dockerOutput(ctx context.Context, args ...string) (string, error) {
+// tailBuffer keeps the last few KB written to it, for error checks on long output.
+type tailBuffer struct{ b []byte }
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.b = append(t.b, p...)
+	if len(t.b) > 4096 {
+		t.b = t.b[len(t.b)-4096:]
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string { return string(t.b) }
+
+// dockerOutputOnce is dockerOutput without waiting for a node: for checking whether
+// nodes answer at all (fleet.refresh), which mustn't stall on one that doesn't.
+func dockerOutputOnce(ctx context.Context, args ...string) (string, error) {
 	out, err := dockerCmd(ctx, args...).CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("%w: %s", err, bytes.TrimSpace(out))
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+// dockerOutput runs a docker command and returns its output; like docker, it waits out
+// a node whose link dropped and tries again.
+func dockerOutput(ctx context.Context, args ...string) (string, error) {
+	for attempt := 0; ; attempt++ {
+		out, err := dockerCmd(ctx, args...).CombinedOutput()
+		if err == nil {
+			return strings.TrimSpace(string(out)), nil
+		}
+		if attempt == 2 || !isNodeConnError(string(out)) || !waitForNode(ctx, nodeOfCmd(ctx, args), nodeWait) {
+			return "", fmt.Errorf("%w: %s", err, bytes.TrimSpace(out))
+		}
+		slog.Warn("a node's link dropped mid-command; retrying", "cmd", args[0], "attempt", attempt+2)
+	}
 }

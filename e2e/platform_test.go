@@ -37,6 +37,11 @@ var engines = []struct {
 func TestPlatform(t *testing.T) {
 	e := newEnv(t)
 	t.Logf("project %s on %s", e.project, apiURL)
+	if envOr("E2E_CHAOS", "") != "" {
+		stop := make(chan struct{})
+		defer close(stop)
+		go chaos(t, 2*time.Minute, stop)
+	}
 
 	if only("databases") || only("source") {
 		for _, db := range engines {
