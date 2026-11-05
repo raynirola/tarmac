@@ -1037,6 +1037,13 @@ const dashboardJS = `"use strict";
     });
   }
 
+  // Switches remembered per browser: <input data-remember="key">.
+  for (const input of document.querySelectorAll("input[data-remember]")) {
+    const key = "tarmac:" + input.dataset.remember;
+    try { input.checked = localStorage.getItem(key) === "1"; } catch {}
+    input.addEventListener("change", () => { try { localStorage.setItem(key, input.checked ? "1" : "0"); } catch {} });
+  }
+
   // Grid or list: [data-views=key] buttons switch [data-view-target=key], remembered per browser.
   for (const seg of document.querySelectorAll("[data-views]")) {
     const key = seg.dataset.views, target = document.querySelector('[data-view-target="' + key + '"]');

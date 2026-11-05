@@ -326,6 +326,13 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 			env[i].Value, env[i].Raw = "", ""
 		}
 		data["Deployments"], data["Env"], data["OwnVars"] = deps, env, visibleVars(own, false)
+		var inherited []EnvVar // what it gets from elsewhere: shared, environment, links, platform
+		for _, v := range env {
+			if v.Source != "service" {
+				inherited = append(inherited, v)
+			}
+		}
+		data["Inherited"] = inherited
 		data["Refresh"] = svc.Latest != nil && inProgress(svc.Latest.Status)
 		if svc.Type == typeCron {
 			runs, err := s.listRuns(r.Context(), svc.ID, 20)
@@ -1072,6 +1079,22 @@ func render(w http.ResponseWriter, t *template.Template, data map[string]any) {
 	}
 }
 
+// varSource names where a variable comes from, for its chip: shared, the environment's
+// name, a linked service's name, or tarmac for platform variables.
+func varSource(source, env string) string {
+	switch {
+	case source == "project":
+		return "shared"
+	case source == "environment":
+		return env
+	case source == "platform":
+		return "tarmac"
+	case strings.HasPrefix(source, "link:"):
+		return strings.TrimPrefix(source, "link:")
+	}
+	return source
+}
+
 // decimalBytes writes sizes in powers of 1000, like volume limits and Docker: 52.4 MB.
 func decimalBytes(n int64) string {
 	switch {
@@ -1132,7 +1155,7 @@ func ago(t time.Time) string {
 }
 
 func page(content string) *template.Template {
-	funcs := template.FuncMap{"list": func(v ...string) []string { return v }, "icon": serviceIcon, "ago": ago, "inProgress": inProgress, "duration": duration, "num": num, "bytes": humanBytes, "dbytes": decimalBytes, "gb": func(mb int) float64 { return float64(mb) / 1000 },
+	funcs := template.FuncMap{"list": func(v ...string) []string { return v }, "icon": serviceIcon, "ago": ago, "inProgress": inProgress, "duration": duration, "num": num, "bytes": humanBytes, "dbytes": decimalBytes, "varSource": varSource, "gb": func(mb int) float64 { return float64(mb) / 1000 },
 		"utc": func(t time.Time) string { return t.UTC().Format("Jan 2 15:04 UTC") }, "join": strings.Join,
 		"dict": func(kv ...any) map[string]any { // arguments for a sub-template
 			m := map[string]any{}
@@ -1597,6 +1620,20 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
   ul.varnames li { break-inside: avoid; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .cfg-foot { margin: 0; padding: .7rem 1rem; border-top: 1px solid var(--line); background: var(--subtle); font-size: 12.5px; color: var(--muted); border-radius: 0 0 var(--r) var(--r); }
   @media (max-width: 640px) { .cfg-row { grid-template-columns: 1fr; gap: .3rem; } }
+  /* Variables with an Inherited switch: inherited rows join the same table (CSS only). */
+  .switch { display: inline-flex; align-items: center; gap: .5rem; font-size: 13px; color: var(--mid); cursor: pointer; user-select: none; }
+  .switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  .switch .track { position: relative; width: 1.9rem; height: 1.1rem; border-radius: 999px; background: var(--line); transition: background .15s; flex: none; }
+  .switch .track::after { content: ""; position: absolute; top: 2px; left: 2px; width: calc(1.1rem - 4px); height: calc(1.1rem - 4px); border-radius: 50%;
+    background: var(--card); box-shadow: 0 1px 2px rgb(0 0 0 / .25); transition: transform .15s; }
+  .switch input:checked + .track { background: var(--accent); } .switch input:checked + .track::after { transform: translateX(.8rem); }
+  .switch input:focus-visible + .track { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .switch .count { font: 500 10.5px/1.6 var(--mono); padding: 0 .4rem; border-radius: 4px; background: var(--subtle); box-shadow: inset 0 0 0 1px var(--line); }
+  table.vars tr.inherited { display: none; } table.vars tr.inherited code { color: var(--mid); }
+  table.vars .src { width: 1%; white-space: nowrap; } table.vars .src, table.vars .end:empty { display: none; }
+  .vars-block:has(.switch input:checked) table.vars tr.inherited { display: table-row; }
+  .vars-block:has(.switch input:checked) table.vars .src { display: table-cell; }
+  .vars-block:has(.switch input:checked) table.vars tr.own-empty { display: none; }
 </style>
 </head>
 <body{{if .Topics}} data-topics="{{.Topics}}"{{end}}{{if .Refresh}} data-live="1"{{end}}>
@@ -1740,14 +1777,21 @@ document.addEventListener("click", (e) => { for (const m of document.querySelect
   {{if .SizeMB}}<div class="meter" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{printf "%.0f" .UsedPct}}" aria-label="{{.Name}} usage"><span style="width:{{printf "%.1f" .UsedPct}}%"></span></div>{{end}}
   <span class="amount">{{dbytes .UsedBytes}}{{if .SizeMB}} <span class="muted">of {{.Size}}</span>{{end}}</span></div>{{end}}{{end}}
 {{define "modal-actions"}}<div class="modal-actions"><button type="button" data-close>Cancel</button><button class="primary">{{.}}</button></div>{{end}}
-{{define "vars"}}<div class="section-head">{{if eq .Level "h2"}}<h2 id="variables">{{.Title}}</h2>{{else}}<h3>{{.Title}}</h3>{{end}}
-  {{if .Edit}}<button type="button" data-modal="{{.ID}}">Add variable</button>{{end}}</div>
-<div class="card">{{if .Vars}}<table class="kv">{{range .Vars}}<tr><td><code>{{.Key}}</code></td><td class="muted">••••••</td>
+{{define "vars"}}<div class="vars-block">
+<div class="section-head">{{if eq .Level "h2"}}<h2 id="variables">{{.Title}}</h2>{{else}}<h3>{{.Title}}</h3>{{end}}
+  <div class="head-actions">{{with .Inherited}}<label class="switch" title="Also list what it gets from shared, environment and linked services, and from tarmac">
+    <input type="checkbox" role="switch" data-remember="vars-inherited"><span class="track" aria-hidden="true"></span>Inherited <span class="count">{{len .}}</span></label>{{end}}
+  {{if .Edit}}<button type="button" data-modal="{{.ID}}">Add variable</button>{{end}}</div></div>
+<div class="card">{{if or .Vars .Inherited}}<table class="kv vars">
+{{range .Vars}}<tr><td><code>{{.Key}}</code></td><td class="muted">••••••</td>{{if $.Inherited}}<td class="src"><span class="type">{{$.What}}</span></td>{{end}}
   {{if $.Edit}}<td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions for {{.Key}}">⋯</summary><div class="menu-body">
     <button type="button" class="link" data-modal="{{$.ID}}-update" data-key="{{.Key}}">Update value</button>
     <form method="post" action="{{$.Action}}" onsubmit="return confirm('Remove ' + {{.Key}} + '? Live services that use it redeploy.')">
-    <input type="hidden" name="unset" value="{{.Key}}"><input type="hidden" name="back" value="{{$.Back}}"><button class="link bad">Remove</button></form></div></details></td>{{end}}</tr>{{end}}</table>
-{{else}}<p class="pad muted">No {{.What}} variables yet.</p>{{end}}</div>
+    <input type="hidden" name="unset" value="{{.Key}}"><input type="hidden" name="back" value="{{$.Back}}"><button class="link bad">Remove</button></form></div></details></td>{{end}}</tr>{{end}}
+{{if not .Vars}}<tr class="own-empty"><td colspan="4" class="muted">No {{.What}} variables yet.{{if .Inherited}} Turn on Inherited to see the {{len .Inherited}} it gets from elsewhere.{{end}}</td></tr>{{end}}
+{{range .Inherited}}<tr class="inherited"><td><code>{{.Key}}</code></td><td class="muted">{{if .Problem}}<span class="err">{{.Problem}}</span>{{else}}••••••{{end}}</td>
+  <td class="src"><span class="type">{{varSource .Source $.EnvName}}</span></td>{{if $.Edit}}<td class="end"></td>{{end}}</tr>{{end}}
+</table>{{else}}<p class="pad muted">No {{.What}} variables yet.</p>{{end}}</div></div>
 {{if .Edit}}<dialog class="modal wide" id="{{.ID}}" aria-labelledby="{{.ID}}-title"><form class="form" method="post" action="{{.Action}}"><input type="hidden" name="back" value="{{.Back}}">
   <h2 id="{{.ID}}-title">Add a {{.What}} variable</h2>
   <label>Name<input name="key" placeholder="e.g. API_KEY" autocomplete="off" spellcheck="false"></label>
@@ -2166,10 +2210,7 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
 </section>{{end}}
 {{if not .Svc.Engine}}<section class="tab" data-tab="vars">
 {{template "vars" (dict "Vars" .OwnVars "Edit" .CanEdit "Action" (print $svc "/variables") "Back" $svc "What" "service"
-  "ID" "service-vars" "Level" "h2" "Title" "Variables")}}
-{{if .Env}}<details class="panel"><summary>All {{len .Env}} variables {{.Svc.Name}} gets, with shared and {{.Svc.Environment}} ones</summary><table class="kv"><tr><th>Variable</th><th>From</th></tr>
-{{range .Env}}<tr><td><code>{{.Key}}</code></td><td class="muted wrap">{{.Source}}{{if .Problem}} <span class="err">{{.Problem}}</span>{{end}}</td></tr>{{end}}
-</table></details>{{end}}
+  "ID" "service-vars" "Level" "h2" "Title" "Variables" "Inherited" .Inherited "EnvName" .Svc.Environment)}}
 <div class="section-head"><h2 id="links">Databases and caches</h2>{{if and .CanEdit .LinkChoices}}<button type="button" data-modal="link-db">Link</button>{{end}}</div>
 <div class="card">{{if .Svc.Links}}<table class="kv">{{range .Svc.Links}}<tr><td><a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{.Target}}">{{.Target}}</a></td>
   <td class="muted">{{.Engine}}{{if .Prefix}} · variables prefixed {{.Prefix}}_{{end}}</td>
