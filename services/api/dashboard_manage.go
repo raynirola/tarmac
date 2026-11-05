@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html/template"
 	"io"
 	"io/fs"
 	"mime/multipart"
@@ -46,6 +47,7 @@ func (s *server) manageRoutes(mux *router) {
 	mux.HandleFunc("POST /p/{project}/{env}/settings", s.actionUpdateEnvironment)
 	mux.HandleFunc("POST /p/{project}/{env}/delete", s.actionDeleteEnvironment)
 	mux.HandleFunc("POST /p/{project}/{env}/variables", s.actionVariables(scopeEnvironment))
+	mux.HandleFunc("GET /p/{project}/{env}/services/new", s.pageNewService)
 	mux.HandleFunc("POST /p/{project}/{env}/services", s.actionCreateService)
 	const svc = "POST /p/{project}/{env}/{service}"
 	mux.HandleFunc(svc+"/deploy", s.actionDeploy)
@@ -124,7 +126,11 @@ func done(w http.ResponseWriter, r *http.Request, to string, err error, msg stri
 		q.Set("flash", msg)
 	}
 	if len(q) > 0 {
-		to += "?" + q.Encode()
+		sep := "?"
+		if strings.Contains(to, "?") {
+			sep = "&"
+		}
+		to += sep + q.Encode()
 	}
 	if frag != "" {
 		to += "#" + frag
@@ -273,7 +279,7 @@ func (s *server) actionCreateService(w http.ResponseWriter, r *http.Request) {
 	}
 	var svc Service
 	if err := s.viaAPI(r, s.handleCreateService, body, &svc); err != nil {
-		done(w, r, pathURL(r)+"#new-service", err, "")
+		done(w, r, pathURL(r)+"/services/new?kind="+url.QueryEscape(kind), err, "")
 		return
 	}
 	msg := "Created " + svc.Name + ". Deploy its code below."
@@ -769,6 +775,86 @@ func engineChoices() []engineChoice {
 	return out
 }
 
+// Short is the name a tile has room for: "SeaweedFS" for "S3-compatible object storage (SeaweedFS)",
+// "Valkey" for "Valkey (Redis-compatible)".
+func (e engineChoice) Short() string {
+	name, paren, ok := strings.Cut(e.Name, " (")
+	if ok && strings.Contains(strings.ToLower(name), "storage") {
+		return strings.TrimSuffix(paren, ")")
+	}
+	return name
+}
+
+// Blurb says what the engine is for, under its name.
+func (e engineChoice) Blurb() string {
+	if _, paren, ok := strings.Cut(e.Name, " ("); ok && !strings.Contains(strings.ToLower(e.Name), "storage") {
+		return strings.TrimSuffix(paren, ")")
+	}
+	return map[string]string{"database": "SQL database", "cache": "In-memory key-value", "queue": "Message broker", "storage": "S3-compatible buckets"}[e.Category]
+}
+
+// Icon is a logo URL, or a lettered data: URL that html/template would otherwise refuse.
+func (e engineChoice) Icon() template.URL { return template.URL(iconURL(e.Type)) }
+
+// engineCategories are the managed tabs on the new-service page, in order, with the ones
+// no engine offers left out.
+func engineCategories(choices []engineChoice) [][2]string {
+	var out [][2]string
+	for _, c := range [][2]string{{"database", "Databases"}, {"cache", "Caches"}, {"queue", "Queues"}, {"storage", "Storage"}} {
+		if slices.ContainsFunc(choices, func(e engineChoice) bool { return e.Category == c[0] }) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// codeKind is a service that runs your code, as a tile on the new-service page.
+type codeKind struct {
+	Value, Name, Blurb string
+	Icon               template.HTML
+}
+
+var codeKinds = []codeKind{
+	{"app", "App", "Serves HTTP and gets a URL", template.HTML(`<svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="7.25"/><path d="M2.75 10h14.5M10 2.75c2 2 3 4.4 3 7.25s-1 5.25-3 7.25c-2-2-3-4.4-3-7.25s1-5.25 3-7.25z"/></svg>`)},
+	{"worker", "Worker", "Runs in the background, no URL", template.HTML(`<svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="4.75" y="4.75" width="10.5" height="10.5" rx="1.5"/><rect x="8" y="8" width="4" height="4" rx=".5"/><path d="M8 2v2.75M12 2v2.75M8 15.25V18M12 15.25V18M2 8h2.75M2 12h2.75M15.25 8H18M15.25 12H18"/></svg>`)},
+	{"cron", "Scheduled job", "Runs to completion on a cron schedule", template.HTML(`<svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10.5" r="6.75"/><path d="M10 6.75v3.75l2.5 1.5M7.5 2.25h5"/></svg>`)},
+}
+
+// pageNewService is the full-page form for adding a service to an environment: what
+// kind (your code, or a managed engine), then its details. ?kind= preselects one.
+func (s *server) pageNewService(w http.ResponseWriter, r *http.Request) {
+	e, err := s.pathEnv(r)
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	p, err := s.getProject(r.Context(), e.project.Name)
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	svcs, err := s.describeAll(r.Context(), e)
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	var apps []string // for linking a new database
+	for _, svc := range svcs {
+		if runsCode(svc.Type) {
+			apps = append(apps, svc.Name)
+		}
+	}
+	choices := engineChoices()
+	kind := r.URL.Query().Get("kind")
+	if !runsCode(kind) && !slices.ContainsFunc(choices, func(c engineChoice) bool { return c.Type == kind }) {
+		kind = "app"
+	}
+	s.render(w, r, newServicePage, map[string]any{
+		"Title": "New service · " + p.Name + " · " + e.Name, "Project": p, "Env": e, "Kind": kind,
+		"CodeKinds": codeKinds, "Engines": choices, "Categories": engineCategories(choices), "Apps": apps, "Link": r.URL.Query().Get("link"),
+	})
+}
+
 // kv is a variable as the dashboard shows it; Value is empty for viewers.
 type kv struct{ Key, Value string }
 
@@ -816,21 +902,36 @@ const dashboardJS = `"use strict";
     history.replaceState(null, "", here);
   }
 
-  const kind = document.getElementById("svc-kind");
-  if (kind) {
-    const form = kind.form, version = form.elements.version;
+  // The new-service page: show the fields for the chosen kind, fill an engine's versions,
+  // sum the choice up in the bar, and filter engines by category.
+  const create = document.getElementById("create-service");
+  if (create) {
+    const form = create, version = form.elements.version, summary = form.querySelector("[data-summary]");
+    let last = "";
     const sync = () => {
-      const k = kind.value, code = ["app", "worker", "cron"].includes(k);
-      for (const el of form.querySelectorAll("[data-for]")) {
-        const f = el.dataset.for;
-        el.hidden = !(f === k || (f === "code" && code) || (f === "engine" && !code));
+      const input = form.querySelector("input[name=kind]:checked");
+      if (!input) return;
+      const k = input.value, code = ["app", "worker", "cron"].includes(k);
+      if (k !== last) {
+        last = k;
+        for (const el of form.querySelectorAll("[data-for]")) {
+          const f = el.dataset.for;
+          el.hidden = !(f === k || (f === "code" && code) || (f === "engine" && !code));
+        }
+        const versions = (input.dataset.versions || "").split(",").filter(Boolean);
+        version.replaceChildren(new Option("latest (" + (versions[0] || "default") + ")", ""), ...versions.map(v => new Option(v, v)));
+        form.elements.name.placeholder = { app: "web", worker: "worker", cron: "nightly" }[k] || k;
       }
-      const versions = (kind.selectedOptions[0].dataset.versions || "").split(",").filter(Boolean);
-      version.replaceChildren(new Option("latest (" + (versions[0] || "default") + ")", ""), ...versions.map(v => new Option(v, v)));
-      form.elements.name.placeholder = code ? "web" : k;
+      summary.textContent = input.dataset.label + (code ? "" : " " + (version.value || version.options[0].text.replace(/^latest \((.*)\)$/, "$1")));
     };
-    kind.addEventListener("change", sync);
+    form.addEventListener("change", sync);
     sync();
+    const cats = form.querySelectorAll("[data-cat]");
+    for (const tab of cats) tab.addEventListener("click", (e) => {
+      e.preventDefault();
+      for (const t of cats) t.classList.toggle("on", t === tab);
+      for (const tile of form.querySelectorAll("[data-category]")) tile.hidden = tab.dataset.cat !== "" && tile.dataset.category !== tab.dataset.cat;
+    });
   }
 
   // A folder upload: skip what deploys never need, like tarmac deploy does. With a
