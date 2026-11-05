@@ -241,6 +241,7 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 	if err := s.setStatus(ctx, d.ID, statusDeploying, ""); err != nil {
 		return err
 	}
+	log.step("deploying %s", image) // where the dashboard splits the build log from the deploy log
 	envFile, cleanup, err := writeEnvFile(cfg.Variables)
 	if err != nil {
 		return err

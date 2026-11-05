@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -94,48 +95,40 @@ func (s *server) pageProject(w http.ResponseWriter, r *http.Request) {
 	}
 	data := map[string]any{"Title": p.Name, "Project": p, "Envs": envs, "AnyProtected": protected,
 		"Shared": visibleVars(shared, false), "Approvals": approvals}
-	s.projectMetrics(r, all, data)
+	s.projectStats(r, p, all, len(approvals), data)
 	s.render(w, r, projectPage, data)
 }
 
-// projectMetrics adds up the project's services over a range, narrowed to one
-// environment (?env=) and one service name (?svc=). Without ClickHouse there are none.
-func (s *server) projectMetrics(r *http.Request, all []Service, data map[string]any) {
-	q := r.URL.Query()
-	rng := metricRanges[0]
-	for _, m := range metricRanges {
-		if m.Key == q.Get("range") {
-			rng = m
-		}
-	}
-	env, name := q.Get("env"), q.Get("svc")
-	var scope []Service
-	var names []string // the service filter's choices: names in the chosen environment
+// projectStats is how the project did over the last 24 hours: requests by hour (with
+// errors), deploys (and how many failed), and what needs attention. Without ClickHouse
+// the traffic numbers show as dashes.
+func (s *server) projectStats(r *http.Request, p Project, all []Service, awaiting int, data map[string]any) {
+	ctx := r.Context()
+	failing := 0
+	ids := make([]string, 0, len(all))
 	for _, svc := range all {
-		if env != "" && svc.Environment != env {
-			continue
-		}
-		if !slices.Contains(names, svc.Name) {
-			names = append(names, svc.Name)
-		}
-		if name == "" || svc.Name == name {
-			scope = append(scope, svc)
+		ids = append(ids, svc.ID)
+		if svc.Status == svcFailed {
+			failing++
 		}
 	}
-	slices.Sort(names)
-	ids, http := make([]string, len(scope)), false
-	for i, svc := range scope {
-		ids[i], http = svc.ID, http || svc.Type == typeApp
+	data["Requests"], data["ErrorRate"], data["Errors"] = "–", "–", 0
+	if len(ids) > 0 {
+		if points, err := s.metricSeriesFor(ctx, ids, 24*time.Hour, time.Hour); err == nil {
+			requests, errors := 0, 0
+			series := make([]float64, len(points))
+			for i, pt := range points {
+				requests, errors, series[i] = requests+pt.Requests, errors+pt.Errors, float64(pt.Requests)
+			}
+			data["Requests"], data["ErrorRate"], data["Errors"] = compact(requests), percent(errors, requests), errors
+			data["Trend"] = sparkline("Requests", "the last 24 hours", points, series, func(v float64) string { return compact(int(v)) + " requests" })
+		}
 	}
-	data["Range"], data["Ranges"], data["MetricEnv"], data["MetricSvc"], data["MetricNames"], data["MetricCount"] = rng, metricRanges, env, name, names, len(scope)
-	if len(ids) == 0 {
-		return
-	}
-	if points, err := s.metricSeriesFor(r.Context(), ids, rng.Span, rng.Step); err == nil {
-		data["Tiles"] = metricTiles(http, points, rng)
-	} else {
-		data["MetricErr"] = "Metrics are unavailable right now."
-	}
+	var deploys, failed int
+	s.db.QueryRow(ctx, `SELECT count(*) FILTER (WHERE d.created_at > now() - interval '24 hours'),
+			count(*) FILTER (WHERE d.created_at > now() - interval '24 hours' AND d.status = $2)`+deploymentFrom+` WHERE p.id = $1`,
+		p.ID, statusFailed).Scan(&deploys, &failed)
+	data["Deploys"], data["FailedDeploys"], data["Failing"], data["Awaiting"], data["Attention"] = deploys, failed, failing, awaiting, failing+awaiting
 }
 
 func (s *server) pageEnvironment(w http.ResponseWriter, r *http.Request) {
@@ -356,6 +349,16 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 		data["Logs"], _ = dockerOutput(r.Context(), "logs", "--tail", "100", logsFrom)
 	}
 	// Metrics and network logs come from ClickHouse; the page works without them.
+	rng := metricRanges[0]
+	for _, m := range metricRanges {
+		if m.Key == r.URL.Query().Get("range") {
+			rng = m
+		}
+	}
+	data["Range"], data["Ranges"] = rng, metricRanges
+	if points, err := s.metricSeries(r.Context(), svc.ID, rng.Span, rng.Step); err == nil {
+		data["Tiles"] = metricTiles(svc.Type == typeApp, points, rng)
+	}
 	if svc.engineBacked() && svc.Container != "" { // how much of the disk its data takes
 		if e, ok := engines.Get(svc.Engine); ok {
 			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
@@ -477,10 +480,31 @@ func (s *server) showDeployment(w http.ResponseWriter, r *http.Request, d Deploy
 			}
 		}
 	}
+	build, deploy := splitDeployLog(string(log))
+	hasBuild := build != "" && (buildStarted.MatchString(build) || (inProgress(d.Status) && deploy == ""))
+	if !hasBuild { // a redeploy, rollback or image: nothing was built
+		build, deploy = "", string(log)
+	}
 	s.render(w, r, deploymentPage, map[string]any{
 		"Title": d.Service + " · " + d.ID, "Refresh": inProgress(d.Status), "Topics": "deployment:" + d.ID + " deploy-logs:" + d.ID, "D": d, "PromoteTo": others, "CanApprove": need(r.Context(), roleAdmin) == nil,
-		"Log": string(log), "Runtime": runtime,
+		"Log": string(log), "BuildLog": build, "DeployLog": deploy, "HasBuild": hasBuild, "Runtime": runtime,
 	})
+}
+
+// deployStarted matches the first line of a deployment's deploy phase: the marker written
+// once the image is ready, or, in logs from before it, the first step that only deploys do.
+var deployStarted = regexp.MustCompile(`(?m)^==> (deploying |reusing image |restoring image |copying |copied the image |pulling |running pre-deploy|the service has volumes|starting (app|worker|cron) |scheduled job ready)`)
+
+// buildStarted matches a log that built something.
+var buildStarted = regexp.MustCompile(`(?m)^==> (building|no Dockerfile found)`)
+
+// splitDeployLog splits a deployment's log where its deploy phase starts: the build
+// before, the deploy from there on (empty while it's still building).
+func splitDeployLog(log string) (build, deploy string) {
+	if loc := deployStarted.FindStringIndex(log); loc != nil {
+		return log[:loc[0]], log[loc[0]:]
+	}
+	return log, ""
 }
 
 func (s *server) actionRestart(w http.ResponseWriter, r *http.Request) {
@@ -1540,7 +1564,7 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
   dialog.modal .modal-head .hint { margin: 0; font-size: 13px; color: var(--muted); }
   .deploy-src { padding: .9rem 1.4rem 1.3rem; }
   .choices.src { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .6rem; }
-  .choices.src .choice { flex-direction: column; gap: .5rem; padding: .85rem .9rem; }
+  .choices.src .choice { flex-direction: row; align-items: center; gap: .6rem; padding: .8rem .95rem; }
   .choices.src .choice strong { font-size: 13.5px; } .choices.src .choice .d { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .choices.src .choice .ico { margin: 0; }
   .deploy-src .pane { display: none; margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--line); }
@@ -1562,6 +1586,17 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
   dd.vol-list > div { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .5rem; } dd.vol-list > div + div { margin-top: .35rem; }
   dd.vol-list .usage { flex: 1 1 14rem; margin-left: .5rem; }
   .vols-note { margin-top: .5rem !important; }
+  /* A deployment's configuration: label column, values, variable names in columns. */
+  .card.cfg { overflow: visible; }
+  .cfg-row { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: 1rem; padding: .8rem 1rem; align-items: baseline; }
+  .cfg-row + .cfg-row { border-top: 1px solid var(--line); }
+  .cfg-k { color: var(--muted); font-size: 13px; display: inline-flex; align-items: center; gap: .45rem; }
+  .cfg-k .count { font: 500 10.5px/1.6 var(--mono); padding: 0 .4rem; border-radius: 4px; background: var(--subtle); box-shadow: inset 0 0 0 1px var(--line); color: var(--mid); }
+  .cfg-v { min-width: 0; overflow-wrap: anywhere; }
+  ul.varnames { list-style: none; margin: 0; padding: 0; columns: 3 12rem; column-gap: 1.5rem; font: 12.5px/1.9 var(--mono); }
+  ul.varnames li { break-inside: avoid; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cfg-foot { margin: 0; padding: .7rem 1rem; border-top: 1px solid var(--line); background: var(--subtle); font-size: 12.5px; color: var(--muted); border-radius: 0 0 var(--r) var(--r); }
+  @media (max-width: 640px) { .cfg-row { grid-template-columns: 1fr; gap: .3rem; } }
 </style>
 </head>
 <body{{if .Topics}} data-topics="{{.Topics}}"{{end}}{{if .Refresh}} data-live="1"{{end}}>
@@ -1729,7 +1764,14 @@ document.addEventListener("click", (e) => { for (const m of document.querySelect
 const projectHTML = `{{define "crumbs"}}<span class="sep">/</span><span>{{.Project.Name}}</span>{{end}}
 {{define "content"}}{{$p := .Project.Name}}
 <h1>{{$p}}</h1>
-<nav class="tabbar" aria-label="Sections"><a href="#environments">Environments</a><a href="#metrics">Metrics</a><a href="#shared">Shared variables</a>{{if .CanEdit}}<a href="#config">Settings</a>{{end}}</nav>
+<div class="tiles stats">
+  <div class="tile"><div class="label">Requests · 24h</div><div class="value">{{.Requests}}</div>{{.Trend}}</div>
+  <div class="tile"><div class="label">Error rate · 24h</div><div class="value{{if .Errors}} bad{{end}}">{{.ErrorRate}}</div><div class="sub">{{.Errors}} server errors (5xx)</div></div>
+  <div class="tile"><div class="label">Deploys · 24h</div><div class="value">{{.Deploys}}</div><div class="sub{{if .FailedDeploys}} bad{{end}}">{{if .FailedDeploys}}{{.FailedDeploys}} failed{{else}}none failed{{end}}</div></div>
+  <div class="tile"><div class="label">Needs attention</div><div class="value{{if .Attention}} bad{{end}}">{{.Attention}}</div>
+    <div class="sub">{{if .Attention}}{{.Failing}} failing · {{.Awaiting}} awaiting approval{{else}}All clear{{end}}</div></div>
+</div>
+<nav class="tabbar" aria-label="Sections"><a href="#environments">Environments</a><a href="#shared">Shared variables</a>{{if .CanEdit}}<a href="#config">Settings</a>{{end}}</nav>
 <section class="tab" data-tab="environments">
 {{if .Approvals}}<h2>Awaiting approval</h2><div class="card"><table>
 <tr><th>Deployment</th><th>Environment</th><th>Service</th><th>Trigger</th><th>Requested</th></tr>
@@ -1758,28 +1800,6 @@ const projectHTML = `{{define "crumbs"}}<span class="sep">/</span><span>{{.Proje
   <p class="hint">A copy gets the services, variables and links, with empty databases. One with a lifetime is deleted with everything in it.</p>
   {{template "modal-actions" "Create environment"}}
 </form></dialog>{{end}}
-</section>
-<section class="tab" data-tab="metrics">
-<form class="filters" method="get" action="/p/{{$p}}#metrics">
-  <select name="env" aria-label="Environment" onchange="this.form.svc.value = ''; this.form.submit()"><option value="">All environments</option>
-    {{range .Project.Environments}}<option{{if eq .Name $.MetricEnv}} selected{{end}}>{{.Name}}</option>{{end}}</select>
-  <select name="svc" aria-label="Service" onchange="this.form.submit()"><option value="">All services</option>
-    {{range .MetricNames}}<option{{if eq . $.MetricSvc}} selected{{end}}>{{.}}</option>{{end}}</select>
-  <input type="hidden" name="range" value="{{.Range.Key}}">
-  <div class="seg" role="group" aria-label="Time range">{{range .Ranges}}<a href="?env={{$.MetricEnv}}&amp;svc={{$.MetricSvc}}&amp;range={{.Key}}#metrics"{{if eq .Key $.Range.Key}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}</div>
-  <noscript><button>Apply</button></noscript>
-  <span class="spacer"></span>
-  {{if .Tiles}}<div class="seg" role="group" aria-label="Layout" data-views="metrics">
-    <button type="button" data-view="grid" aria-pressed="true" title="Grid"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg></button>
-    <button type="button" data-view="list" aria-pressed="false" title="List"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="2" rx="1"/><rect x="2" y="7" width="12" height="2" rx="1"/><rect x="2" y="11" width="12" height="2" rx="1"/></svg></button></div>{{end}}
-</form>
-<p class="scope">{{.Range.Over}} · {{if .MetricSvc}}{{.MetricSvc}}{{else}}{{.MetricCount}} service{{if ne .MetricCount 1}}s{{end}}{{end}} in {{or .MetricEnv "every environment"}}{{if not .MetricSvc}}, added up{{end}}</p>
-{{if .Tiles}}<div class="tiles metrics" data-view-target="metrics">{{range .Tiles}}<div class="tile">
-  <div class="tile-head"><div><div class="label">{{.Label}}</div><div class="value">{{.Value}}</div></div>
-    {{if .Peak}}<dl class="range-stats"><dt>avg</dt><dd>{{.Avg}}</dd><dt>peak</dt><dd>{{.Peak}}</dd></dl>{{end}}</div>
-  {{.Chart}}</div>{{end}}</div>
-{{else if .MetricErr}}<div class="card empty"><p class="muted">{{.MetricErr}}</p></div>
-{{else}}<div class="card empty"><p class="muted">{{if .MetricSvc}}No service named {{.MetricSvc}} in {{or .MetricEnv "any environment"}}.{{else}}No services to measure yet.{{end}}</p></div>{{end}}
 </section>
 <section class="tab" data-tab="shared">
 {{template "vars" (dict "Vars" .Shared "Edit" .CanEdit "Action" (printf "/p/%s/variables" $p) "Back" (printf "/p/%s#shared" $p) "What" "shared"
@@ -1914,16 +1934,16 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
   <div class="choices src" role="radiogroup" aria-label="Source">
     <label class="choice"><input type="radio" name="src" value="github"{{if eq $src "github"}} checked{{end}}>
       <svg class="ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .2a8 8 0 0 0-2.5 15.6c.4 0 .5-.2.5-.4v-1.5c-2.2.5-2.7-1-2.7-1-.4-.9-.9-1.2-.9-1.2-.7-.5.1-.5.1-.5.8.1 1.2.8 1.2.8.7 1.3 1.9.9 2.3.7.1-.5.3-.9.5-1.1-1.8-.2-3.6-.9-3.6-4 0-.9.3-1.6.8-2.1-.1-.2-.4-1 .1-2.1 0 0 .7-.2 2.2.8a7.5 7.5 0 0 1 4 0c1.5-1 2.2-.8 2.2-.8.4 1.1.2 1.9.1 2.1.5.6.8 1.3.8 2.1 0 3.1-1.9 3.7-3.6 3.9.3.3.5.8.5 1.5v2.2c0 .2.1.5.6.4A8 8 0 0 0 8 .2z"/></svg>
-      <span><strong>GitHub</strong><span class="d">{{with .Svc.Repo}}{{.Repo}}{{else}}Every push deploys{{end}}</span></span></label>
+      <strong>GitHub</strong></label>
     <label class="choice"><input type="radio" name="src" value="git"{{if eq $src "git"}} checked{{end}}>
       <svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="15" r="2"/><circle cx="14" cy="8" r="2"/><path d="M6 7v6M14 10c0 3-4 2.5-7 4"/></svg>
-      <span><strong>Git repository</strong><span class="d">Any public HTTPS repo</span></span></label>
+      <strong>Git repository</strong></label>
     <label class="choice"><input type="radio" name="src" value="image"{{if eq $src "image"}} checked{{end}}>
       <svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 2.5 17 6v8l-7 3.5L3 14V6z"/><path d="M3 6l7 3.5L17 6M10 9.5v8"/></svg>
-      <span><strong>Docker image</strong><span class="d">Prebuilt, from a registry</span></span></label>
+      <strong>Docker image</strong></label>
     <label class="choice"><input type="radio" name="src" value="cli"{{if eq $src "cli"}} checked{{end}}>
       <svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2.75" y="3.75" width="14.5" height="12.5" rx="1.5"/><path d="M6 8l2.5 2L6 12M10.5 12.5H14"/></svg>
-      <span><strong>CLI</strong><span class="d">From a folder</span></span></label>
+      <strong>CLI</strong></label>
   </div>
 
   <div class="pane" data-pane="github">
@@ -1971,7 +1991,6 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
   {{if .Svc.Domains}}<dt>Custom domains</dt><dd>{{range $i, $d := .Svc.Domains}}{{if $i}}, {{end}}{{if $.Svc.Live}}<a href="https://{{$d}}" target="_blank">{{$d}}</a>{{else}}{{$d}}{{end}}{{end}}</dd>{{end}}
   <dt>Private address</dt><dd><code>{{.Svc.PrivateHost}}</code></dd>
   {{with .Disk}}<dt>Disk</dt><dd>{{.}} <span class="muted">of data, on its volume</span></dd>{{end}}
-  <dt>Metrics</dt><dd><a href="/p/{{.Svc.Project}}?env={{.Svc.Environment}}&amp;svc={{.Svc.Name}}#metrics">CPU, memory{{if eq .Svc.Type "app"}}, requests and latency{{end}} →</a></dd>
   {{with .Svc.RunsOn}}<dt>Runs on</dt><dd>{{range $i, $n := .}}{{if $i}}, {{end}}<code>{{$n}}</code>{{end}}</dd>{{end}}
   {{if gt .Svc.Replicas 1}}<dt>Replicas</dt><dd>{{.Svc.Replicas}}</dd>{{end}}
   {{if .MaskedURL}}<dt>From your Mac</dt><dd><code>{{.MaskedURL}}</code>{{with .Svc.ConnURL}}<br><details class="reveal"><summary>show the full URL</summary><code>{{.}}</code></details>{{end}}</dd>{{end}}
@@ -2008,6 +2027,15 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
 </tr>{{end}}
 </table></div>
 {{end}}
+{{if .Tiles}}<div class="section-head"><h2 id="metrics">Metrics <span class="muted" style="font-weight:400">· {{.Range.Over}}{{if not .Svc.Engine}}, all replicas{{end}}</span></h2>
+  <div class="head-actions"><div class="seg" role="group" aria-label="Time range">{{range .Ranges}}<a href="?range={{.Key}}#overview"{{if eq .Key $.Range.Key}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}</div>
+  <div class="seg" role="group" aria-label="Layout" data-views="metrics">
+    <button type="button" data-view="grid" aria-pressed="true" title="Grid"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg></button>
+    <button type="button" data-view="list" aria-pressed="false" title="List"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="2" rx="1"/><rect x="2" y="7" width="12" height="2" rx="1"/><rect x="2" y="11" width="12" height="2" rx="1"/></svg></button></div></div></div>
+<div class="tiles metrics" data-view-target="metrics">{{range .Tiles}}<div class="tile">
+  <div class="tile-head"><div><div class="label">{{.Label}}</div><div class="value">{{.Value}}</div></div>
+    {{if .Peak}}<dl class="range-stats"><dt>avg</dt><dd>{{.Avg}}</dd><dt>peak</dt><dd>{{.Peak}}</dd></dl>{{end}}</div>
+  {{.Chart}}</div>{{end}}</div>{{end}}
 {{if .Svc.Engine}}<div class="section-head"><h2 id="links">Used by</h2>{{if and .CanEdit .LinkChoices}}<button type="button" data-modal="link-app">Link a service</button>{{end}}</div>
 <div class="card">{{if .Svc.LinkedBy}}<table>{{range .Svc.LinkedBy}}<tr><td><a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{.}}">{{.}}</a></td>
   {{if $.CanEdit}}<td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions">⋯</summary><div class="menu-body"><form method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{.}}/links/{{$.Svc.Name}}/remove" onsubmit="return confirm('Unlink ' + {{.}} + '? It loses the variables and redeploys if it\'s live.')"><input type="hidden" name="back" value="{{$svc}}"><button class="link bad">Unlink</button></form></div></details></td>{{end}}</tr>{{end}}</table>
@@ -2396,14 +2424,17 @@ const deploymentHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p
   <dt>Started</dt><dd>{{ago .D.CreatedAt}}</dd>
   {{if .D.Image}}<dt>Image</dt><dd><code>{{.D.Image}}</code></dd>{{end}}
 </dl></div>
-<h2>Configuration snapshot</h2>
-<div class="card"><dl>
-  <dt>Variables</dt><dd>{{with .D.ConfigVars}}<div class="chips">{{range .}}<code>{{.}}</code>{{end}}</div>{{else}}<span class="muted">not resolved yet</span>{{end}}</dd>
-  {{if .D.StartCmd}}<dt>Start command</dt><dd><code>{{.D.StartCmd}}</code></dd>{{end}}
-  {{if .D.PreDeploy}}<dt>Pre-deploy</dt><dd><code>{{.D.PreDeploy}}</code></dd>{{end}}
-</dl></div>
-<p class="muted">Rolling back restores this image with exactly this configuration.</p>
-<h2>Build and deploy log</h2>
-<pre class="log" data-log="deploy-logs:{{.D.ID}}" data-offset="{{len .Log}}" data-title="Build and deploy">{{or .Log "Waiting to start..."}}</pre>
+<div class="section-head"><h2>Configuration</h2><span class="muted">what this deployment ran with</span></div>
+<div class="card cfg">
+  <div class="cfg-row"><span class="cfg-k">Start command</span><span class="cfg-v">{{with .D.StartCmd}}<code>{{.}}</code>{{else}}<span class="muted">the image's own</span>{{end}}</span></div>
+  {{with .D.PreDeploy}}<div class="cfg-row"><span class="cfg-k">Pre-deploy</span><span class="cfg-v"><code>{{.}}</code></span></div>{{end}}
+  <div class="cfg-row"><span class="cfg-k">Variables{{with .D.ConfigVars}} <span class="count">{{len .}}</span>{{end}}</span>
+    <span class="cfg-v">{{with .D.ConfigVars}}<ul class="varnames">{{range .}}<li>{{.}}</li>{{end}}</ul>{{else}}<span class="muted">not resolved yet</span>{{end}}</span></div>
+  <p class="cfg-foot">Values are kept sealed with the deployment. Rolling back restores this image with exactly this configuration.</p>
+</div>
+<h2 id="logs">Logs</h2>
+{{if .HasBuild}}<pre class="log" data-log="deploy-logs:{{.D.ID}}" data-offset="{{len .Log}}" data-title="Build" data-split-to="deploy-log"{{if .DeployLog}} data-split-done="1"{{end}}>{{or .BuildLog "Waiting to start..."}}</pre>
+<pre class="log" id="deploy-log" data-title="Deploy" data-empty="Starts once the build is done."{{if inProgress .D.Status}} data-live-part="1"{{end}}>{{.DeployLog}}</pre>
+{{else}}<pre class="log" data-log="deploy-logs:{{.D.ID}}" data-offset="{{len .Log}}" data-title="Deploy">{{or .DeployLog "Waiting to start..."}}</pre>{{end}}
 {{if .Runtime}}<h2>Runtime logs</h2><pre class="log" data-title="Runtime output">{{.Runtime}}</pre>{{end}}
 {{end}}`

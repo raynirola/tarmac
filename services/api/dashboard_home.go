@@ -1,8 +1,7 @@
 package main
 
-// The projects page: how the workspace is doing over the last day (traffic, errors,
-// deploys, what needs attention), each project's health and latest deploy, and the
-// newest deployments anywhere.
+// The projects page: each project's health, traffic and latest deploy, and the newest
+// deployments anywhere. (A project's own page has its 24-hour totals.)
 
 import (
 	"encoding/json"
@@ -38,7 +37,6 @@ func (s *server) pageHome(w http.ResponseWriter, r *http.Request) {
 	rows := make([]homeProject, len(projects))
 	owner := map[string]int{} // service ID → its project's row
 	svcIcons := map[string]template.HTML{}
-	failing := 0
 	for i, p := range projects {
 		row := homeProject{Project: p, State: "none", StateMsg: "No services yet", series: make([]float64, 24)}
 		var total, running, bad, busy int
@@ -83,7 +81,6 @@ func (s *server) pageHome(w http.ResponseWriter, r *http.Request) {
 		case total > 0:
 			row.State, row.StateMsg = "ok", fmt.Sprintf("%d of %d running", running, total)
 		}
-		failing += bad
 		rows[i] = row
 	}
 
@@ -93,8 +90,6 @@ func (s *server) pageHome(w http.ResponseWriter, r *http.Request) {
 	for i := range points {
 		points[i].T = from.Add(time.Duration(i) * time.Hour).Unix()
 	}
-	all := make([]float64, 24)
-	var requests, errors int
 	trafficErr := s.chQuery(ctx, `SELECT service_id s, toUnixTimestamp(toStartOfHour(ts)) t, count() n, countIf(status >= 500) e
 		FROM access_logs WHERE ts >= fromUnixTimestamp({from:UInt32}) GROUP BY s, t`,
 		map[string]string{"from": strconv.FormatInt(from.Unix(), 10)}, func(line []byte) error {
@@ -114,8 +109,6 @@ func (s *server) pageHome(w http.ResponseWriter, r *http.Request) {
 			rows[i].series[slot] += float64(v.N)
 			rows[i].Requests += v.N
 			rows[i].Errors += v.E
-			all[slot] += float64(v.N)
-			requests, errors = requests+v.N, errors+v.E
 			return nil
 		})
 	perHour := func(v float64) string { return compact(int(v)) + " requests" }
@@ -129,14 +122,6 @@ func (s *server) pageHome(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var deploys, failedDeploys, awaiting int
-	if err := s.db.QueryRow(ctx, `SELECT count(*) FILTER (WHERE d.created_at > now() - interval '24 hours'),
-			count(*) FILTER (WHERE d.created_at > now() - interval '24 hours' AND d.status = $2),
-			count(*) FILTER (WHERE d.status = $3)`+deploymentFrom+` WHERE p.workspace_id = $1`,
-		wsFrom(ctx), statusFailed, statusAwaiting).Scan(&deploys, &failedDeploys, &awaiting); err != nil {
-		pageErr(w, err)
-		return
-	}
 	recent, err := s.collectDeployments(s.db.Query(ctx,
 		`SELECT `+deploymentCols+deploymentFrom+` WHERE p.workspace_id = $1 ORDER BY d.created_at DESC LIMIT 8`, wsFrom(ctx)))
 	if err != nil {
@@ -148,13 +133,7 @@ func (s *server) pageHome(w http.ResponseWriter, r *http.Request) {
 		topics = append(topics, "deployment:"+d.ID)
 	}
 
-	data := map[string]any{"Title": "Projects", "Rows": rows, "Recent": recent, "Icons": svcIcons, "Topics": strings.Join(topics, " "),
-		"Deploys": deploys, "FailedDeploys": failedDeploys, "Failing": failing, "Awaiting": awaiting, "Attention": failing + awaiting,
-		"Requests": "–", "ErrorRate": "–", "Errors": 0}
-	if trafficErr == nil {
-		data["Requests"], data["ErrorRate"], data["Errors"] = compact(requests), percent(errors, requests), errors
-		data["Trend"] = sparkline("Requests", "the last 24 hours", points, all, perHour)
-	}
+	data := map[string]any{"Title": "Projects", "Rows": rows, "Recent": recent, "Icons": svcIcons, "Topics": strings.Join(topics, " ")}
 	data["Checks"], data["Healthy"] = s.health(ctx)
 	s.render(w, r, homePage, data)
 }
@@ -184,13 +163,6 @@ const homeHTML = `{{define "content"}}
     <button type="button" data-view="list" aria-pressed="false" title="List"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="2" rx="1"/><rect x="2" y="7" width="12" height="2" rx="1"/><rect x="2" y="11" width="12" height="2" rx="1"/></svg></button></div>{{end}}
   {{if .CanEdit}}<button type="button" class="primary" data-modal="new-project">New project</button>{{end}}</div></div>
 {{if .Rows}}
-<div class="tiles stats">
-  <div class="tile"><div class="label">Requests · 24h</div><div class="value">{{.Requests}}</div>{{.Trend}}</div>
-  <div class="tile"><div class="label">Error rate · 24h</div><div class="value{{if .Errors}} bad{{end}}">{{.ErrorRate}}</div><div class="sub">{{.Errors}} server errors (5xx)</div></div>
-  <div class="tile"><div class="label">Deploys · 24h</div><div class="value">{{.Deploys}}</div><div class="sub{{if .FailedDeploys}} bad{{end}}">{{if .FailedDeploys}}{{.FailedDeploys}} failed{{else}}none failed{{end}}</div></div>
-  <div class="tile"><div class="label">Needs attention</div><div class="value{{if .Attention}} bad{{end}}">{{.Attention}}</div>
-    <div class="sub">{{if .Attention}}{{.Failing}} failing · {{.Awaiting}} awaiting approval{{else}}All clear{{end}}</div></div>
-</div>
 <div class="pgrid">
 <div class="pgrid-head" aria-hidden="true"><span>Project</span><span>Requests · 24h</span><span></span></div>
 {{range .Rows}}<div class="pcard">

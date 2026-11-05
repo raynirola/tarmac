@@ -853,9 +853,24 @@ const dashboardJS = `"use strict";
     }
     msg.append(text.slice(at));
   };
+  // A deployment's log streams into its Build panel; from the first deploy step on, lines
+  // move to the Deploy panel (data-split-to). Same steps as splitDeployLog in Go.
+  const deployStep = /^==> (deploying |reusing image |restoring image |copying |copied the image |pulling |running pre-deploy|the service has volumes|starting (app|worker|cron) |scheduled job ready)/;
+  const viewers = new Map(), kept = new WeakSet(); // kept: build lines that stay
+  const route = (pre) => {
+    const target = document.getElementById(pre.dataset.splitTo);
+    if (!target) return;
+    let moving = pre.dataset.splitDone === "1", moved = false;
+    for (const ln of [...pre.querySelectorAll(".ln")]) {
+      if (kept.has(ln)) continue;
+      if (!moving && deployStep.test(full.get(ln) ?? ln.textContent)) { moving = true; pre.dataset.splitDone = "1"; }
+      if (moving) { target.append(ln); moved = true; } else kept.add(ln);
+    }
+    if (moved) { viewers.get(target)?.refresh(); viewers.get(pre)?.refresh(); }
+  };
   for (const pre of document.querySelectorAll("pre.log")) {
     // Live: a service's output always streams; a deploy's or run's only while it's in progress.
-    const live = !!pre.dataset.log && (pre.dataset.log.startsWith("service-logs:") || document.body.dataset.live === "1");
+    const live = (!!pre.dataset.log && (pre.dataset.log.startsWith("service-logs:") || document.body.dataset.live === "1")) || pre.dataset.livePart === "1";
     const newest = pre.dataset.order === "newest";
     const view = Object.assign(document.createElement("div"), { className: "logview" });
     const bar = Object.assign(document.createElement("div"), { className: "logbar" });
@@ -863,7 +878,8 @@ const dashboardJS = `"use strict";
     const title = Object.assign(document.createElement("strong"), { textContent: pre.dataset.title || "Output" });
     const count = document.createElement("span");
     meta.append(title, count);
-    if (live) meta.append(Object.assign(document.createElement("span"), { className: "live", textContent: "Live" }));
+    const liveTag = Object.assign(document.createElement("span"), { className: "live", textContent: "Live" });
+    if (live) meta.append(liveTag);
     const filter = Object.assign(document.createElement("input"), { type: "search", placeholder: "Filter lines", ariaLabel: "Filter lines" });
     const button = (label, pressed) => {
       const b = Object.assign(document.createElement("button"), { type: "button", textContent: label });
@@ -872,7 +888,7 @@ const dashboardJS = `"use strict";
     };
     const wrap = button("Wrap", true), follow = live ? button("Follow", true) : null, copy = button("Copy"), save = button("Download");
     bar.append(meta, filter, wrap, ...(follow ? [follow] : []), copy, save);
-    const none = Object.assign(document.createElement("div"), { className: "lognone", textContent: "No lines match.", hidden: true });
+    const none = Object.assign(document.createElement("div"), { className: "lognone", hidden: true });
     const jump = Object.assign(button("↓ Latest"), { className: "logjump", hidden: true });
     pre.before(view);
     view.append(bar, pre, none, jump);
@@ -890,7 +906,10 @@ const dashboardJS = `"use strict";
     const tally = () => {
       const all = lines().length, shown = q() ? [...lines()].filter((l) => !l.hidden).length : all;
       count.textContent = q() ? shown + " of " + all + " lines" : all + (all === 1 ? " line" : " lines");
-      none.hidden = !(q() && all && !shown);
+      none.textContent = q() ? "No lines match." : pre.dataset.empty || "No output yet.";
+      none.hidden = q() ? !(all && !shown) : all > 0;
+      pre.hidden = !all;
+      if (pre.dataset.splitDone) liveTag.remove(); // the build is over; the deploy panel streams now
     };
     const render = (ln, text) => {
       text = text.replace(ansi, "").replace(/\r$/, "");
@@ -936,6 +955,7 @@ const dashboardJS = `"use strict";
         added = true;
       }
       if (!added) return;
+      if (pre.dataset.splitTo) route(pre);
       tally();
       if (follow && follow.getAttribute("aria-pressed") === "true") pre.scrollTop = pre.scrollHeight;
       else if (live) jump.hidden = false;
@@ -946,6 +966,10 @@ const dashboardJS = `"use strict";
       follow.setAttribute("aria-pressed", bottom);
       if (bottom) jump.hidden = true;
     }, { passive: true });
+    viewers.set(pre, { refresh: () => {
+      tally();
+      if (!follow || follow.getAttribute("aria-pressed") === "true") pre.scrollTop = pre.scrollHeight;
+    } });
     jump.addEventListener("click", () => { pre.scrollTop = pre.scrollHeight; follow?.setAttribute("aria-pressed", true); jump.hidden = true; });
     follow?.addEventListener("click", () => {
       const on = follow.getAttribute("aria-pressed") !== "true";
@@ -968,6 +992,12 @@ const dashboardJS = `"use strict";
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     });
+  }
+
+  // The server split what was there already: those build lines stay; later ones route.
+  for (const pre of document.querySelectorAll("pre.log[data-split-to]")) {
+    if (pre.dataset.splitDone === "1") for (const ln of pre.querySelectorAll(".ln")) kept.add(ln);
+    else route(pre);
   }
 
   // Charts: a crosshair snaps to the nearest point, with a dot on the line and a tooltip
