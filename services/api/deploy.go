@@ -526,15 +526,19 @@ func (s *server) build(ctx context.Context, image, src string, config []string, 
 
 	log.step("no Dockerfile found, detecting the app with Railpack")
 	plan, info := filepath.Join(src, "railpack-plan.json"), filepath.Join(src, "railpack-info.json")
+	// Variables go to Railpack by name (--env KEY), their values in its environment, so
+	// secrets never show in a process listing; it reads them from there.
 	args := []string{"prepare", src, "--plan-out", plan, "--info-out", info, "--error-missing-start"}
+	env := append(os.Environ(), "NO_COLOR=1")
 	for _, kv := range config {
-		if k, v, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "RAILPACK_") {
+		k, v, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(k, "RAILPACK_") {
 			log.step("build config: %s=%s", k, v)
 		}
-		args = append(args, "--env", kv)
+		args, env = append(args, "--env", k), append(env, kv)
 	}
 	cmd := exec.CommandContext(ctx, s.railpack, args...)
-	cmd.Env = append(os.Environ(), "NO_COLOR=1")
+	cmd.Env = env
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("railpack: %w", err)
