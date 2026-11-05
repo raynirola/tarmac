@@ -3,8 +3,8 @@ package main
 import (
 	"errors"
 	"math"
-	"strings"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
