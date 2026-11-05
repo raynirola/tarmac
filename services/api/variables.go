@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"tarmac/api/engines"
 )
@@ -291,12 +292,9 @@ func checkVariables(set map[string]string, unset []string) error {
 	if len(set) == 0 && len(unset) == 0 {
 		return badRequestf("nothing to change")
 	}
-	for k, v := range set {
+	for k := range set {
 		if err := checkVariableKey(k); err != nil {
 			return err
-		}
-		if strings.ContainsAny(v, "\r\n") {
-			return badRequestf("%s: values can't contain newlines yet", k)
 		}
 	}
 	for _, k := range unset {
@@ -326,18 +324,54 @@ func prefixAll(prefix string, ss []string) []string {
 }
 
 // writeEnvFile writes env to a private temp file for `docker run --env-file`, so
-// values don't show up in process listings.
+// values don't show up in process listings. An env file holds one line per variable,
+// so values with newlines (a private key, a certificate) stay out of it: dockerCmd
+// passes those as -e KEY, with the value in the docker client's own environment.
 func writeEnvFile(env map[string]string) (path string, cleanup func(), err error) {
 	f, err := os.CreateTemp("", "tarmac-env-*")
 	if err != nil {
 		return "", nil, err
 	}
+	multiline := map[string]string{}
 	for _, k := range slices.Sorted(maps.Keys(env)) {
+		if strings.ContainsAny(env[k], "\r\n") {
+			multiline[k] = env[k]
+			continue
+		}
 		fmt.Fprintf(f, "%s=%s\n", k, env[k])
 	}
 	if err := f.Close(); err != nil {
 		os.Remove(f.Name())
 		return "", nil, err
 	}
-	return f.Name(), func() { os.Remove(f.Name()) }, nil
+	if len(multiline) > 0 {
+		multilineEnv.Store(f.Name(), multiline)
+	}
+	return f.Name(), func() { multilineEnv.Delete(f.Name()); os.Remove(f.Name()) }, nil
+}
+
+// multilineEnv holds, per env file, the values it can't: env file path → key → value.
+var multilineEnv sync.Map
+
+// withMultilineEnv adds -e KEY after each --env-file whose file left values out, and
+// returns those values as environment entries for the docker client to pass on.
+func withMultilineEnv(args []string) ([]string, []string) {
+	var env []string
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] != "--env-file" {
+			continue
+		}
+		m, ok := multilineEnv.Load(args[i+1])
+		if !ok {
+			continue
+		}
+		vals := m.(map[string]string)
+		extra := make([]string, 0, 2*len(vals))
+		for _, k := range slices.Sorted(maps.Keys(vals)) {
+			extra, env = append(extra, "-e", k), append(env, k+"="+vals[k])
+		}
+		args = slices.Insert(slices.Clone(args), i+2, extra...)
+		i += 1 + len(extra)
+	}
+	return args, env
 }

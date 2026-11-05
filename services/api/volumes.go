@@ -10,6 +10,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -150,7 +151,7 @@ func (s *server) volumeUsage(ctx context.Context) map[string]int64 {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			measureVolumes(context.WithoutCancel(ctx))
+			s.measureVolumes(context.WithoutCancel(ctx))
 		}()
 		if !have {
 			select {
@@ -165,7 +166,7 @@ func (s *server) volumeUsage(ctx context.Context) map[string]int64 {
 	return volumeSizes.bytes
 }
 
-func measureVolumes(ctx context.Context) {
+func (s *server) measureVolumes(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	all := map[string]int64{}
@@ -198,6 +199,66 @@ func measureVolumes(ctx context.Context) {
 	volumeSizes.Lock()
 	volumeSizes.bytes, volumeSizes.at, volumeSizes.running = all, time.Now(), false
 	volumeSizes.Unlock()
+	s.warnFullVolumes(ctx, all)
+}
+
+// watchVolumes measures usage every two minutes, so a filling volume is noticed (and
+// announced) even when nobody has its page open.
+func (s *server) watchVolumes() {
+	for range time.Tick(2 * time.Minute) {
+		volumeSizes.Lock()
+		running := volumeSizes.running
+		if !running {
+			volumeSizes.running = true
+		}
+		volumeSizes.Unlock()
+		if !running {
+			s.measureVolumes(context.Background())
+		}
+	}
+}
+
+// fullVolumes are the volumes announced as full, until they drop below 85% (so one
+// hovering at 90% isn't announced over and over). Kept in memory: a restart may
+// announce a still-full volume once more.
+var fullVolumes sync.Map
+
+// warnFullVolumes sends volume.full for each volume that has reached 90% of its limit.
+func (s *server) warnFullVolumes(ctx context.Context, usage map[string]int64) {
+	rows, err := s.db.Query(ctx, `SELECT id, service_id, name, mount_path, size_mb FROM volumes`)
+	if err != nil {
+		return
+	}
+	type vol struct {
+		Volume
+		serviceID string
+	}
+	vols, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (vol, error) {
+		var v vol
+		return v, row.Scan(&v.ID, &v.serviceID, &v.Name, &v.Path, &v.SizeMB)
+	})
+	if err != nil {
+		return
+	}
+	for _, v := range vols {
+		v.UsedBytes = usageOf(usage, volumeName(v.Volume))
+		pct := v.UsedPct()
+		_, announced := fullVolumes.Load(v.ID)
+		switch {
+		case pct >= 90 && !announced:
+			svc, err := s.serviceByID(ctx, v.serviceID)
+			if err != nil {
+				continue
+			}
+			fullVolumes.Store(v.ID, true)
+			s.emit(s.serviceEvent(svc, "volume.full", fmt.Sprintf("volume %s (%s) is %.0f%% full: %s of its %s limit",
+				v.Name, v.Path, pct, decimalBytes(v.UsedBytes), v.Size()),
+				fmt.Sprintf("/p/%s/%s/%s#volumes", svc.env.project.Name, svc.env.Name, svc.Name),
+				map[string]any{"volume": v.Name, "path": v.Path, "used_bytes": v.UsedBytes, "size_mb": v.SizeMB}))
+		case pct >= 0 && pct < 85 && announced:
+			fullVolumes.Delete(v.ID)
+		}
+	}
 }
 
 // parseDockerSize reads Docker's human sizes, like 29.83kB or 1.2GB (powers of 1000).

@@ -172,6 +172,7 @@ func main() {
 	go s.runFailover()
 	go s.runAutoscaler()
 	go s.runSleeper()
+	go s.watchVolumes()
 	if err := s.serveWakes(); err != nil {
 		fatal("wake-ups", err)
 	}

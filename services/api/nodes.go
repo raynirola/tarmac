@@ -222,9 +222,14 @@ func dockerCmd(ctx context.Context, args ...string) *exec.Cmd {
 	if n == nil {
 		n = fleet.locate(args)
 	}
+	args, extraEnv := withMultilineEnv(args) // values an env file can't hold (variables.go)
 	cmd := exec.CommandContext(ctx, "docker", args...)
-	if n.dockerHost != "" {
-		cmd.Env = append(os.Environ(), "DOCKER_HOST="+n.dockerHost)
+	if n.dockerHost != "" || len(extraEnv) > 0 {
+		cmd.Env = os.Environ()
+		if n.dockerHost != "" {
+			cmd.Env = append(cmd.Env, "DOCKER_HOST="+n.dockerHost)
+		}
+		cmd.Env = append(cmd.Env, extraEnv...)
 	}
 	// Remember where new containers and volumes are.
 	if len(args) > 0 && args[0] == "run" {

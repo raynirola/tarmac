@@ -353,7 +353,8 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if logsFrom != "" {
-		data["Logs"], _ = dockerOutput(r.Context(), "logs", "--tail", "100", logsFrom)
+		out, _ := dockerOutput(r.Context(), "logs", "--tail", "100", logsFrom)
+		data["Logs"] = terminalText(out)
 	}
 	// Metrics and network logs come from ClickHouse; the page works without them.
 	rng := metricRanges[0]
@@ -494,7 +495,7 @@ func (s *server) showDeployment(w http.ResponseWriter, r *http.Request, d Deploy
 	}
 	s.render(w, r, deploymentPage, map[string]any{
 		"Title": d.Service + " · " + d.ID, "Refresh": inProgress(d.Status), "Topics": "deployment:" + d.ID + " deploy-logs:" + d.ID, "D": d, "PromoteTo": others, "CanApprove": need(r.Context(), roleAdmin) == nil,
-		"Log": string(log), "BuildLog": build, "DeployLog": deploy, "HasBuild": hasBuild, "Runtime": runtime,
+		"Log": string(log), "BuildLog": terminalText(build), "DeployLog": terminalText(deploy), "HasBuild": hasBuild, "Runtime": terminalText(runtime),
 	})
 }
 
@@ -504,6 +505,22 @@ var deployStarted = regexp.MustCompile(`(?m)^==> (deploying |reusing image |rest
 
 // buildStarted matches a log that built something.
 var buildStarted = regexp.MustCompile(`(?m)^==> (building|no Dockerfile found)`)
+
+// terminalText shows output as a terminal would: a carriage return goes back to the
+// start of the line, so only what follows the last one shows (progress bars). Browsers
+// would otherwise read a lone \r in a page as a line break. The log viewer does the
+// same for streamed text.
+func terminalText(s string) string {
+	if !strings.Contains(s, "\r") {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		l = strings.TrimRight(l, "\r")
+		lines[i] = l[strings.LastIndexByte(l, '\r')+1:]
+	}
+	return strings.Join(lines, "\n")
+}
 
 // splitDeployLog splits a deployment's log where its deploy phase starts: the build
 // before, the deploy from there on (empty while it's still building).
@@ -877,7 +894,7 @@ func (s *server) showRun(w http.ResponseWriter, r *http.Request, run Run) {
 		pageErr(w, err)
 		return
 	}
-	s.render(w, r, runPage, map[string]any{"Title": run.Service + " · run " + run.ID, "Refresh": run.Status == runRunning, "Topics": "run:" + run.ID + " run-logs:" + run.ID, "Run": run, "Log": string(log)})
+	s.render(w, r, runPage, map[string]any{"Title": run.Service + " · run " + run.ID, "Refresh": run.Status == runRunning, "Topics": "run:" + run.ID + " run-logs:" + run.ID, "Run": run, "Log": string(log), "LogText": terminalText(string(log))})
 }
 
 func duration(start time.Time, end *time.Time) string {
@@ -1079,6 +1096,20 @@ func render(w http.ResponseWriter, t *template.Template, data map[string]any) {
 	}
 }
 
+// sleepText writes a sleep delay in seconds as people say it: 5 minutes, 1 hour.
+func sleepText(sec int) string {
+	switch d := time.Duration(sec) * time.Second; {
+	case d%time.Hour == 0:
+		if d == time.Hour {
+			return "1 hour"
+		}
+		return fmt.Sprintf("%d hours", d/time.Hour)
+	case d%time.Minute == 0:
+		return fmt.Sprintf("%d minutes", d/time.Minute)
+	}
+	return fmt.Sprintf("%d seconds", sec)
+}
+
 // varSource names where a variable comes from, for its chip: shared, the environment's
 // name, a linked service's name, or tarmac for platform variables.
 func varSource(source, env string) string {
@@ -1155,7 +1186,7 @@ func ago(t time.Time) string {
 }
 
 func page(content string) *template.Template {
-	funcs := template.FuncMap{"list": func(v ...string) []string { return v }, "icon": serviceIcon, "ago": ago, "inProgress": inProgress, "duration": duration, "num": num, "bytes": humanBytes, "dbytes": decimalBytes, "varSource": varSource, "gb": func(mb int) float64 { return float64(mb) / 1000 },
+	funcs := template.FuncMap{"list": func(v ...string) []string { return v }, "icon": serviceIcon, "ago": ago, "inProgress": inProgress, "duration": duration, "num": num, "bytes": humanBytes, "dbytes": decimalBytes, "varSource": varSource, "sleepText": sleepText, "atoi": func(v string) int { n, _ := strconv.Atoi(v); return n }, "gb": func(mb int) float64 { return float64(mb) / 1000 },
 		"utc": func(t time.Time) string { return t.UTC().Format("Jan 2 15:04 UTC") }, "join": strings.Join,
 		"dict": func(kv ...any) map[string]any { // arguments for a sub-template
 			m := map[string]any{}
@@ -1646,6 +1677,21 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
   .kv-more .hint { margin: 0; font-size: 12.5px; color: var(--muted); }
   .kv-row.flash-in input, .kv-row.flash-in textarea { animation: kvin .6s ease-out; }
   @keyframes kvin { from { background: var(--accent-bg); } }
+  /* Scaling: rows of controls; stacked rows put their fields under the description. */
+  .rows > .row.stack { flex-direction: column; align-items: stretch; gap: .8rem; } .rows > .row.stack > .what { flex: none; }
+  .row .how.wide { flex-wrap: wrap; gap: .75rem 1rem; align-items: flex-end; }
+  .row .how input.narrow, .row .how input.narrow:not([type=checkbox]) { width: 5.5rem; }
+  fieldset.autoscale-fields { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: .75rem 1rem; align-items: flex-end; min-width: 0; }
+  fieldset.autoscale-fields label { display: flex; flex-direction: column; gap: .3rem; font-size: 12.5px; font-weight: 500; color: var(--mid); }
+  .unit { display: inline-flex; align-items: center; gap: .4rem; font-weight: 400; color: var(--muted); }
+  .row .how.wide .switch { align-self: center; margin-right: .5rem; }
+  .row.stack:has(input[name=autoscale]:not(:checked)) .autoscale-fields { opacity: .45; pointer-events: none; }
+  code.mount-sub { display: none; }
+  @media (max-width: 640px) {
+    table.volumes .mount { display: none; } table.volumes code.mount-sub { display: block; margin-top: .15rem; font-size: 11.5px; color: var(--muted); }
+    table.volumes td { white-space: normal; } td.usage-cell { width: auto; min-width: 7.5rem; }
+    td.usage-cell .usage { flex-direction: column; align-items: stretch; gap: .35rem; } td.usage-cell .meter { flex: none; width: 100%; max-width: none; }
+  }
 </style>
 </head>
 <body{{if .Topics}} data-topics="{{.Topics}}"{{end}}{{if .Refresh}} data-live="1"{{end}}>
@@ -1914,10 +1960,10 @@ const envHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{.Pro
 </section>
 <section class="tab" data-tab="volumes">
 <h2 id="env-volumes">Volumes</h2>
-{{if .Volumes}}<div class="card"><table class="volumes"><tr><th>Volume</th><th>Service</th><th>Mounted at</th><th>Usage</th></tr>
-{{range .Volumes}}<tr><td><strong>{{.Name}}</strong>{{if not .SizeMB}} <span class="type">managed</span>{{end}}</td>
+{{if .Volumes}}<div class="card"><table class="volumes"><tr><th>Volume</th><th>Service</th><th class="mount">Mounted at</th><th>Usage</th></tr>
+{{range .Volumes}}<tr><td><strong>{{.Name}}</strong>{{if not .SizeMB}} <span class="type">managed</span>{{end}}<code class="mount-sub">{{.Path}}</code></td>
   <td><a class="svc-name" href="/p/{{$.Project.Name}}/{{$.Env.Name}}/{{.Service}}{{if .SizeMB}}#volumes{{end}}">{{.Service}}</a></td>
-  <td><code>{{.Path}}</code></td><td class="usage-cell">{{template "meter" .}}</td></tr>{{end}}</table></div>
+  <td class="mount"><code>{{.Path}}</code></td><td class="usage-cell">{{template "meter" .}}</td></tr>{{end}}</table></div>
 <p class="muted">Apps, workers and jobs get volumes from their Settings, or when they're created; databases, caches and queues keep their data on volumes their engine manages. Usage is measured every minute.</p>
 {{else}}<div class="card empty"><p class="muted">No volumes in {{.Env.Name}}. Add one to a service for files that should outlive a deploy, like uploads or SQLite databases.</p></div>{{end}}
 </section>
@@ -2284,7 +2330,6 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
   <label class="grow">{{if eq .Svc.Type "cron"}}Command{{else}}Start command{{end}}<input name="start_command" value="{{.Svc.StartCommand}}" placeholder="detected from the code"></label>
   <label class="full">Pre-deploy command<input name="pre_deploy" value="{{.Svc.PreDeploy}}" placeholder="runs once before traffic switches, e.g. php artisan migrate --force"></label>
   {{if eq .Svc.Type "app"}}<label>Healthcheck path<input name="healthcheck_path" value="{{.Svc.HealthcheckPath}}" placeholder="/up"></label>{{end}}
-  {{if ne .Svc.Type "cron"}}<label>Replicas<input name="replicas" type="number" min="1" max="10" value="{{or .Svc.Replicas 1}}" style="width:6rem"></label>{{end}}
   <button class="primary">Save</button>{{if .Svc.Live}}<button name="redeploy" value="1">Save and redeploy</button>{{end}}
   <p class="hint">{{if eq .Svc.Type "cron"}}A new schedule applies at once; the rest from the next deploy.{{else}}Changes apply from the next deploy.{{end}}</p>
 </form>{{end}}{{end}}
@@ -2360,8 +2405,8 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
 {{else}}<p class="muted">Connect GitHub on the <a href="/workspace#github">workspace page</a> to deploy this service on every push.</p>{{end}}{{end}}
 {{end}}
 {{if not .Svc.Engine}}<div class="section-head"><h2 id="volumes">Volumes</h2>{{if .CanEdit}}<button type="button" data-modal="add-volume">Add volume</button>{{end}}</div>
-<div class="card">{{if .Svc.Volumes}}<table class="volumes"><tr><th>Volume</th><th>Mounted at</th><th>Usage</th>{{if $.CanEdit}}<th></th>{{end}}</tr>
-{{range .Svc.Volumes}}<tr><td><strong>{{.Name}}</strong></td><td><code>{{.Path}}</code></td><td class="usage-cell">{{template "meter" .}}</td>
+<div class="card">{{if .Svc.Volumes}}<table class="volumes"><tr><th>Volume</th><th class="mount">Mounted at</th><th>Usage</th>{{if $.CanEdit}}<th></th>{{end}}</tr>
+{{range .Svc.Volumes}}<tr><td><strong>{{.Name}}</strong><code class="mount-sub">{{.Path}}</code></td><td class="mount"><code>{{.Path}}</code></td><td class="usage-cell">{{template "meter" .}}</td>
   {{if $.CanEdit}}<td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions for {{.Name}}">⋯</summary><div class="menu-body">
     <button type="button" class="link" data-modal="edit-{{.ID}}">Rename or resize</button>
     <form method="post" action="{{$svc}}/volumes/remove?path={{.Path}}" onsubmit="return confirm('Remove ' + {{.Name}} + '? Its data is deleted, and ' + {{$.Svc.Name}} + ' redeploys without it.')"><button class="link bad">Remove</button></form></div></details>
@@ -2388,13 +2433,40 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
   <label>Hostname<input name="hostname" required placeholder="shop.localhost or www.example.com"></label>
   <p class="hint">Any <code>*.localhost</code> name works with no DNS setup; others need a DNS record pointing here. Served over HTTPS too.</p>
   {{template "modal-actions" "Add domain"}}</form></dialog>{{end}}{{end}}{{end}}
-<h2 id="resources">Resources</h2>
-{{if .CanEdit}}<form class="card form" method="post" action="{{$svc}}/settings">
-  <label>CPU (vCPU)<input name="cpu_limit" type="number" step="0.1" min="0" max="16" value="{{if .Svc.CPULimit}}{{.Svc.CPULimit}}{{end}}" placeholder="{{if .Svc.Engine}}no limit{{else}}1{{end}}" style="width:8rem"></label>
-  <label>Memory (MB)<input name="memory_limit_mb" type="number" step="64" min="0" max="65536" value="{{if .Svc.MemoryLimitMB}}{{.Svc.MemoryLimitMB}}{{end}}" placeholder="{{if .Svc.Engine}}no limit{{else}}512{{end}}" style="width:8rem"></label>
-  <button class="primary">Save</button>
-  <p class="hint">Now: {{.Svc.LimitsText}}{{if not .Svc.Engine}}, for each replica{{end}}. Changes apply to running containers at once; empty is the default{{if .Svc.Engine}} (no limit){{end}}.</p></form>
-{{else}}<div class="card"><p class="pad">{{.Svc.LimitsText}}</p></div>{{end}}
+<div class="section-head"><h2 id="scaling">Scaling</h2>{{if .Svc.Sleeping}}<span class="badge">asleep</span>{{end}}</div>
+{{$scales := or (eq .Svc.Type "app") (eq .Svc.Type "worker")}}{{$auto := gt .Svc.MaxReplicas 0}}
+{{if not .CanEdit}}<div class="card rows scaling">
+  {{if $scales}}<p class="row"><span class="what"><strong>Replicas</strong><span>{{or .Svc.Replicas 1}} running{{if $auto}}, autoscaling between {{or .Svc.MinReplicas 1}} and {{.Svc.MaxReplicas}} at {{or .Svc.TargetCPU 70}}% CPU{{if .Svc.TargetRPS}} or {{.Svc.TargetRPS}} requests/s{{end}}{{end}}.</span></span></p>{{end}}
+  {{if eq .Svc.Type "app"}}<p class="row"><span class="what"><strong>Sleep when idle</strong><span>{{if .Svc.SleepAfter}}After {{sleepText .Svc.SleepAfter}} without requests.{{else}}Never.{{end}}</span></span></p>{{end}}
+  <p class="row"><span class="what"><strong>Resources</strong><span>{{.Svc.LimitsText}}{{if not .Svc.Engine}}, for each replica{{end}}.</span></span></p>
+</div>{{else}}
+<div class="card rows scaling">
+{{if $scales}}<form class="row" method="post" action="{{$svc}}/scale">
+  <div class="what"><strong>Replicas</strong><span>{{if $auto}}Autoscaling sets them now: {{or .Svc.Replicas 1}} running, between {{or .Svc.MinReplicas 1}} and {{.Svc.MaxReplicas}}.{{else}}Containers running {{.Svc.Name}}, with requests spread across them. Changes apply at once{{if .Svc.Volumes}}; services with volumes run one{{end}}.{{end}}</span></div>
+  <div class="how"><input name="replicas" type="number" min="1" max="10" value="{{or .Svc.Replicas 1}}" aria-label="Replicas" class="narrow"{{if or $auto (not $.CanEdit) .Svc.Volumes}} disabled{{end}}>{{if .CanEdit}}<button{{if or $auto .Svc.Volumes}} disabled{{end}}>Scale</button>{{end}}</div></form>
+<form class="row stack" method="post" action="{{$svc}}/settings"><input type="hidden" name="section" value="scaling"><input type="hidden" name="autoscale_form" value="1">
+  <div class="what"><strong>Autoscaling</strong><span>Adds replicas within a minute when they're busy; removes one at a time after five quiet minutes.</span></div>
+  <div class="how wide">
+    <label class="switch"><input type="checkbox" name="autoscale" value="1" role="switch"{{if $auto}} checked{{end}}{{if not $.CanEdit}} disabled{{end}}><span class="track" aria-hidden="true"></span>On</label>
+    <fieldset class="autoscale-fields"{{if not $.CanEdit}} disabled{{end}}>
+      <label>Min<input name="min_replicas" type="number" min="1" max="10" value="{{or .Svc.MinReplicas 1}}" class="narrow"></label>
+      <label>Max<input name="max_replicas" type="number" min="1" max="10" value="{{or .Svc.MaxReplicas 3}}" class="narrow"></label>
+      <label>CPU target<span class="unit"><input name="target_cpu" type="number" min="10" max="95" value="{{or .Svc.TargetCPU 70}}" class="narrow">%</span></label>
+      {{if eq .Svc.Type "app"}}<label>Requests/s per replica<input name="target_rps" type="number" min="0" value="{{if .Svc.TargetRPS}}{{.Svc.TargetRPS}}{{end}}" placeholder="off" class="narrow"></label>{{end}}
+    </fieldset>
+    {{if .CanEdit}}<button>Save</button>{{end}}</div></form>
+{{end}}
+{{if eq .Svc.Type "app"}}<form class="row" method="post" action="{{$svc}}/settings"><input type="hidden" name="section" value="scaling">
+  <div class="what"><strong>Sleep when idle</strong><span>{{if .Svc.SleepAfter}}Stops after {{sleepText .Svc.SleepAfter}} without requests; the next request wakes it, usually in under a second.{{else}}Off: it runs all the time. Sleeping saves resources for apps that are rarely used.{{end}}</span></div>
+  <div class="how"><select name="sleep_after_s" aria-label="Sleep after"{{if not $.CanEdit}} disabled{{end}}>
+    {{range (list "0" "300" "600" "1800" "3600")}}<option value="{{.}}"{{if eq . (printf "%d" $.Svc.SleepAfter)}} selected{{end}}>{{if eq . "0"}}Never{{else}}after {{sleepText (atoi .)}}{{end}}</option>{{end}}</select>{{if .CanEdit}}<button>Save</button>{{end}}</div></form>{{end}}
+<form class="row stack" method="post" action="{{$svc}}/settings"><input type="hidden" name="section" value="scaling">
+  <div class="what"><strong>Resources</strong><span>Now {{.Svc.LimitsText}}{{if not .Svc.Engine}}, for each replica{{end}}. Changes apply to running containers at once; empty is the default{{if .Svc.Engine}} (no limit){{end}}.</span></div>
+  <div class="how wide"><fieldset class="autoscale-fields"{{if not $.CanEdit}} disabled{{end}}>
+    <label>CPU<span class="unit"><input name="cpu_limit" type="number" step="0.1" min="0" max="16" value="{{if .Svc.CPULimit}}{{.Svc.CPULimit}}{{end}}" placeholder="{{if .Svc.Engine}}no limit{{else}}1{{end}}" class="narrow">vCPU</span></label>
+    <label>Memory<span class="unit"><input name="memory_limit_mb" type="number" step="64" min="0" max="65536" value="{{if .Svc.MemoryLimitMB}}{{.Svc.MemoryLimitMB}}{{end}}" placeholder="{{if .Svc.Engine}}no limit{{else}}512{{end}}" class="narrow">MB</span></label></fieldset>
+    {{if .CanEdit}}<button>Save</button>{{end}}</div></form>
+</div>{{end}}
 {{if or .Alerts .CanEdit}}<div class="section-head"><h2 id="alerts">Alerts</h2>{{if .CanEdit}}<button type="button" data-modal="add-alert">Add alert</button>{{end}}</div>
 <div class="card">{{if .Alerts}}<table><tr><th>Rule</th><th>State</th><th>Last value</th><th>Changed</th>{{if .CanEdit}}<th></th>{{end}}</tr>
 {{range .Alerts}}<tr><td><code>{{.Metric}} &gt; {{.Threshold}}</code> <span class="muted">{{.Unit}}, over {{.WindowMinutes}}m</span></td>
@@ -2455,7 +2527,7 @@ const runHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{.Run
   {{with .Run.ExitCode}}<dt>Exit code</dt><dd>{{.}}</dd>{{end}}
 </dl></div>
 <h2>Output</h2>
-<pre class="log" data-log="run-logs:{{.Run.ID}}" data-offset="{{len .Log}}" data-title="Run output">{{or .Log "Starting..."}}</pre>
+<pre class="log" data-log="run-logs:{{.Run.ID}}" data-offset="{{len .Log}}" data-title="Run output">{{or .LogText "Starting..."}}</pre>
 {{end}}`
 
 const deploymentHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{.D.Project}}">{{.D.Project}}</a><span class="sep">/</span><a href="/p/{{.D.Project}}/{{.D.Environment}}">{{.D.Environment}}</a><span class="sep">/</span><a href="/p/{{.D.Project}}/{{.D.Environment}}/{{.D.Service}}">{{.D.Service}}</a><span class="sep">/</span><span>{{.D.ID}}</span>{{end}}

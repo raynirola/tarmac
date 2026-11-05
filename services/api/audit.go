@@ -133,6 +133,7 @@ var auditActions = map[string]string{
 	"POST /p/{project}/{env}/{service}/volumes":                   "volume.add",
 	"POST /p/{project}/{env}/{service}/volumes/remove":            "volume.remove",
 	"POST /p/{project}/{env}/{service}/volumes/update":            "volume.update",
+	"POST /p/{project}/{env}/{service}/scale":                     "service.scale",
 	"POST /p/{project}/{env}/{service}/domains":                   "domain.add",
 	"POST /p/{project}/{env}/{service}/domains/{hostname}/remove": "domain.remove",
 	"POST /p/{project}/{env}/{service}/alerts":                    "alert.add",

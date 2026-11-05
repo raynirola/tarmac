@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -125,5 +126,31 @@ func TestSplitDeployLog(t *testing.T) {
 	}
 	if build, deploy = splitDeployLog("==> building image\n#3 running\n"); deploy != "" || !buildStarted.MatchString(build) {
 		t.Fatalf("still building: %q / %q", build, deploy)
+	}
+}
+
+func TestMultilineEnv(t *testing.T) {
+	key := "-----BEGIN KEY-----\nabc\n-----END KEY-----"
+	path, cleanup, err := writeEnvFile(map[string]string{"A": "1", "PRIVATE_KEY": key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(path)
+	if string(b) != "A=1\n" {
+		t.Fatalf("env file = %q", b)
+	}
+	args, env := withMultilineEnv([]string{"run", "--env-file", path, "nginx"})
+	if strings.Join(args, " ") != "run --env-file "+path+" -e PRIVATE_KEY nginx" || len(env) != 1 || env[0] != "PRIVATE_KEY="+key {
+		t.Fatalf("args %q env %q", args, env)
+	}
+	cleanup()
+	if args, env := withMultilineEnv([]string{"run", "--env-file", path, "nginx"}); len(args) != 4 || env != nil {
+		t.Fatalf("after cleanup: %q %q", args, env)
+	}
+}
+
+func TestTerminalText(t *testing.T) {
+	if got := terminalText("a\r\nbuilding 10%\rbuilding 100%\r\nc"); got != "a\nbuilding 100%\nc" {
+		t.Fatalf("terminalText = %q", got)
 	}
 }

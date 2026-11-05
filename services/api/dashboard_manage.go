@@ -57,6 +57,7 @@ func (s *server) manageRoutes(mux *router) {
 	mux.HandleFunc(svc+"/volumes", s.actionAddVolume)
 	mux.HandleFunc(svc+"/volumes/remove", s.simpleAction(s.handleRemoveVolume, "Volume removed; its data is deleted."))
 	mux.HandleFunc(svc+"/volumes/update", s.actionUpdateVolume)
+	mux.HandleFunc(svc+"/scale", s.actionScale)
 	mux.HandleFunc(svc+"/domains", s.actionAddDomain)
 	mux.HandleFunc(svc+"/domains/{hostname}/remove", s.simpleAction(s.handleRemoveDomain, "Domain removed."))
 	mux.HandleFunc(svc+"/alerts", s.actionAddAlert)
@@ -312,6 +313,10 @@ func (s *server) actionDeleteService(w http.ResponseWriter, r *http.Request) {
 // actionServiceSettings saves whichever settings the form sends; with redeploy=1 it then
 // redeploys, so start commands, healthchecks and replicas take effect now.
 func (s *server) actionServiceSettings(w http.ResponseWriter, r *http.Request) {
+	frag := "#settings"
+	if r.FormValue("section") == "scaling" { // the Scaling section's forms
+		frag = "#scaling"
+	}
 	svc, err := s.pathService(r)
 	if err == nil {
 		svc, err = s.describe(r.Context(), svc, false)
@@ -341,7 +346,22 @@ func (s *server) actionServiceSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	set := serviceSettings{StartCommand: str("start_command"), PreDeploy: str("pre_deploy"), Schedule: str("schedule"),
 		HealthcheckPath: str("healthcheck_path"), BackupSchedule: str("backup_schedule"),
-		Replicas: num("replicas"), BackupRetention: num("backup_retention"), ReadReplicas: num("read_replicas")}
+		Replicas: num("replicas"), BackupRetention: num("backup_retention"), ReadReplicas: num("read_replicas"),
+		SleepAfter: num("sleep_after_s")}
+	if r.PostForm.Has("autoscale_form") { // the Scaling section: off sets max to 0
+		zero := 0
+		if r.PostFormValue("autoscale") == "1" {
+			set.MinReplicas, set.MaxReplicas, set.TargetCPU = num("min_replicas"), num("max_replicas"), num("target_cpu")
+			if r.PostForm.Has("target_rps") {
+				set.TargetRPS = num("target_rps")
+				if set.TargetRPS == nil {
+					set.TargetRPS = &zero // emptied: stop scaling on requests
+				}
+			}
+		} else {
+			set.MaxReplicas = &zero
+		}
+	}
 	if r.PostForm.Has("cpu_limit") { // empty resets to the default
 		v, perr := strconv.ParseFloat(cmpOr(strings.TrimSpace(r.PostFormValue("cpu_limit")), "0"), 64)
 		if perr != nil {
@@ -375,23 +395,25 @@ func (s *server) actionServiceSettings(w http.ResponseWriter, r *http.Request) {
 		err = s.viaAPI(r, s.handleUpdateService, set, nil)
 	}
 	if err != nil {
-		done(w, r, pathURL(r)+"#settings", err, "")
+		done(w, r, pathURL(r)+frag, err, "")
 		return
 	}
 	if r.PostFormValue("redeploy") == "1" && svc.Live != nil {
 		d, err := s.redeploy(context.WithoutCancel(r.Context()), svc)
 		if err != nil {
-			done(w, r, pathURL(r)+"#settings", err, "")
+			done(w, r, pathURL(r)+frag, err, "")
 			return
 		}
 		http.Redirect(w, r, deploymentURL(*d), http.StatusSeeOther)
 		return
 	}
 	msg := "Saved."
-	if runsCode(svc.Type) && svc.Live != nil {
+	if frag == "#scaling" {
+		msg = "Saved; it applies to what's running now."
+	} else if runsCode(svc.Type) && svc.Live != nil {
 		msg = "Saved. Schedules apply now; everything else applies from the next deploy."
 	}
-	done(w, r, pathURL(r)+"#settings", nil, msg)
+	done(w, r, pathURL(r)+frag, nil, msg)
 }
 
 // actionVariables sets variables pasted as KEY=value lines (a .env file works) and
@@ -483,6 +505,17 @@ func (s *server) actionAddVolume(w http.ResponseWriter, r *http.Request) {
 			"name": strings.TrimSpace(r.FormValue("name")), "size_mb": mb}, nil)
 	}
 	done(w, r, pathURL(r)+"#volumes", err, "Volume added; it's mounted from the next deploy.")
+}
+
+func (s *server) actionScale(w http.ResponseWriter, r *http.Request) {
+	n, err := strconv.Atoi(strings.TrimSpace(r.FormValue("replicas")))
+	if err != nil {
+		err = badRequestf("replicas: a whole number, please")
+	}
+	if err == nil {
+		err = s.viaAPI(r, s.handleScale, map[string]int{"replicas": n}, nil)
+	}
+	done(w, r, pathURL(r)+"#scaling", err, fmt.Sprintf("Scaling to %d replicas.", n))
 }
 
 func (s *server) actionUpdateVolume(w http.ResponseWriter, r *http.Request) {
@@ -931,7 +964,8 @@ const dashboardJS = `"use strict";
       if (pre.dataset.splitDone) liveTag.remove(); // the build is over; the deploy panel streams now
     };
     const render = (ln, text) => {
-      text = text.replace(ansi, "").replace(/\r$/, "");
+      text = text.replace(ansi, "").replace(/\r+$/, "");
+      if (text.includes("\r")) text = text.slice(text.lastIndexOf("\r") + 1); // a terminal's carriage return
       full.set(ln, text);
       ln.replaceChildren();
       const ts = text.match(stamp);
