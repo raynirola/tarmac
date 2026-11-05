@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -241,6 +242,36 @@ func Types() []string {
 }
 
 // Password returns a random URL-safe password.
+// ExecEnv sets an environment variable for a command run inside a container, as an
+// element at the start of the command: dockerCmd turns it into docker exec -e KEY,
+// with the value in the docker client's environment, so secrets reach the command
+// without being in any process's arguments.
+func ExecEnv(key, value string) string { return execEnvMark + key + "=" + value }
+
+const execEnvMark = "\x00tarmac-env:"
+
+// SplitExecEnv reads an ExecEnv element.
+func SplitExecEnv(arg string) (key, value string, ok bool) {
+	rest, ok := strings.CutPrefix(arg, execEnvMark)
+	if !ok {
+		return "", "", false
+	}
+	key, value, _ = strings.Cut(rest, "=")
+	return key, value, true
+}
+
+// Redact is a command as it may be shown: ExecEnv values replaced.
+func Redact(cmd []string) []string {
+	out := make([]string, len(cmd))
+	for i, a := range cmd {
+		if k, _, ok := SplitExecEnv(a); ok {
+			a = k + "=…"
+		}
+		out[i] = a
+	}
+	return out
+}
+
 func Password() string {
 	b := make([]byte, 16)
 	rand.Read(b)

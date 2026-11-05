@@ -34,9 +34,22 @@ func (k keyValue) Container(version string, c Credentials) Container {
 		Image:   k.image + ":" + version + "-alpine",
 		Port:    6379,
 		DataDir: "/data",
-		// DEBUG, for restores (RestoreCommand), only from inside the container.
-		Args: []string{k.server, "--requirepass", c["password"], "--enable-debug-command", "local", "--appendonly", "yes"},
+		// The password goes in a config file written from the environment, not in the
+		// server's arguments (where any process listing shows it); the image's entrypoint
+		// then starts the server as its own user. DEBUG, for restores (RestoreCommand),
+		// only from inside the container.
+		Env:  map[string]string{"TARMAC_KV_PASSWORD": c["password"]},
+		Args: []string{"sh", "-c", `printf 'requirepass %s\n' "$TARMAC_KV_PASSWORD" > /tmp/tarmac-auth.conf && chmod 644 /tmp/tarmac-auth.conf && exec docker-entrypoint.sh ` + k.server + ` /tmp/tarmac-auth.conf "$@"`, "sh",
+			"--enable-debug-command", "local", "--appendonly", "yes"},
 	}
+}
+
+// kvArgs is how many of the server's arguments stay fixed; Configure appends after them.
+const kvArgs = 6
+
+// auth gives the client the password through its environment.
+func (k keyValue) auth(c Credentials) []string {
+	return []string{ExecEnv("REDISCLI_AUTH", c["password"]), ExecEnv("VALKEYCLI_AUTH", c["password"])}
 }
 
 func (keyValue) BuildHints() map[string]string {
@@ -44,7 +57,7 @@ func (keyValue) BuildHints() map[string]string {
 }
 
 func (k keyValue) ReadyCheck(c Credentials) []string {
-	return []string{k.cli, "--no-auth-warning", "-a", c["password"], "ping"}
+	return append(k.auth(c), k.cli, "ping")
 }
 
 func (keyValue) URL(c Credentials, host string, port int) string {
@@ -71,7 +84,7 @@ func (keyValue) Settings() []Setting {
 }
 
 func (keyValue) Configure(spec *Container, _ Credentials, s map[string]string) {
-	spec.Args = append(spec.Args[:5:5], "--maxmemory", s["maxmemory"], "--maxmemory-policy", s["maxmemory-policy"])
+	spec.Args = append(spec.Args[:kvArgs:kvArgs], "--maxmemory", s["maxmemory"], "--maxmemory-policy", s["maxmemory-policy"])
 	switch s["persistence"] {
 	case "aof":
 		spec.Args = append(spec.Args, "--appendonly", "yes")
@@ -88,19 +101,19 @@ func (keyValue) ApplyCommands(Credentials, map[string]string) [][]string { retur
 
 // Backups are RDB snapshots, streamed by the client from the server.
 func (k keyValue) BackupCommand(c Credentials) []string {
-	return []string{k.cli, "--no-auth-warning", "-a", c["password"], "--rdb", "-"}
+	return append(k.auth(c), k.cli, "--rdb", "-")
 }
 
 // RestoreCommand writes the snapshot as the server's data file and loads it in place
 // (DEBUG RELOAD NOSAVE: without saving the current data over it first), then rewrites
 // the append-only log from it, so the restored data is what a restart loads too.
 func (k keyValue) RestoreCommand(c Credentials) []string {
-	cli := k.cli + " --no-auth-warning -a " + c["password"] // the password is hex
-	return []string{"sh", "-c", `set -e
+	cli := k.cli // authenticated by its environment
+	return append(k.auth(c), "sh", "-c", `set -e
 cat > /data/dump.rdb.restoring
 mv /data/dump.rdb.restoring /data/dump.rdb
 ` + cli + ` DEBUG RELOAD NOSAVE | grep -qx OK || { echo "reloading the snapshot failed" >&2; exit 1; }
-if [ "$(` + cli + ` CONFIG GET appendonly | tail -1)" = yes ]; then ` + cli + ` BGREWRITEAOF >/dev/null; fi`}
+if [ "$(` + cli + ` CONFIG GET appendonly | tail -1)" = yes ]; then ` + cli + ` BGREWRITEAOF >/dev/null; fi`)
 }
 
 func (keyValue) BackupExtension() string { return "rdb" }

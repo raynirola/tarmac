@@ -150,7 +150,7 @@ func runInContainer(ctx context.Context, container string, cmds [][]string) erro
 	for _, cmd := range cmds {
 		var out bytes.Buffer
 		if err := docker(ctx, &out, append([]string{"exec", container}, cmd...)...); err != nil {
-			return fmt.Errorf("%s: %w: %s", strings.Join(cmd, " "), err, strings.TrimSpace(out.String()))
+			return fmt.Errorf("%s: %w: %s", strings.Join(engines.Redact(cmd), " "), err, strings.TrimSpace(out.String()))
 		}
 	}
 	return nil

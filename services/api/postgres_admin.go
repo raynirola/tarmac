@@ -33,17 +33,23 @@ func needPostgres(svc Service) error {
 }
 
 // psql runs one statement in the database and returns what it prints, unaligned.
+// psql runs one statement. It reaches psql through the environment and stdin, not its
+// arguments, since some set passwords (rotations, replicas' connection info).
 func psql(ctx context.Context, svc Service, container, stmt string) (string, error) {
 	var out bytes.Buffer
-	err := docker(ctx, &out, "exec", container, "psql", "-U", svc.Credentials["user"], "-d", svc.Credentials["database"],
-		"-XAtq", "-v", "ON_ERROR_STOP=1", "-c", stmt)
+	err := docker(ctx, &out, "exec", container, engines.ExecEnv("TARMAC_SQL", stmt), "sh", "-c",
+		`printf '%s\n' "$TARMAC_SQL" | exec psql -U "$1" -d "$2" -XAtq -v ON_ERROR_STOP=1 -f -`, "sh", svc.Credentials["user"], svc.Credentials["database"])
 	if err != nil {
 		msg := strings.TrimSpace(out.String())
+		msg = psqlPrefix.ReplaceAllString(msg, "")
 		msg = strings.TrimPrefix(msg, "ERROR:  ")
 		return "", badRequestf("%s", msg)
 	}
 	return strings.TrimSpace(out.String()), nil
 }
+
+// psqlPrefix is where psql says an error came from when it reads stdin.
+var psqlPrefix = regexp.MustCompile(`(?m)^psql:<stdin>:\d+: `)
 
 // psqlJSON runs a query and decodes its rows, as a JSON array, into v.
 func psqlJSON(ctx context.Context, svc Service, query string, v any) error {
@@ -316,7 +322,7 @@ func (s *server) rotatePassword(ctx context.Context, svc Service) error {
 		return err
 	}
 	svc.Credentials = creds
-	if svc.Engine != "postgres" && svc.Engine != "mysql" { // their password is in the server's arguments
+	if svc.Engine != "postgres" && svc.Engine != "mysql" { // they read their password when they start
 		if _, err := s.restartService(ctx, svc); err != nil {
 			return err
 		}

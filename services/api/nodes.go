@@ -32,6 +32,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"tarmac/api/engines"
 	"time"
 )
 
@@ -223,6 +224,8 @@ func dockerCmd(ctx context.Context, args ...string) *exec.Cmd {
 		n = fleet.locate(args)
 	}
 	args, extraEnv := withMultilineEnv(args) // values an env file can't hold (variables.go)
+	args, execEnv := withExecEnv(args)       // secrets for commands in a container (engines.ExecEnv)
+	extraEnv = append(extraEnv, execEnv...)
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	if n.dockerHost != "" || len(extraEnv) > 0 {
 		cmd.Env = os.Environ()
@@ -609,4 +612,25 @@ func (s *server) placeReplicas(ctx context.Context, svc Service, replicas int) (
 		return out, nil
 	}
 	return fleet.placeOn(svc.env.Cluster, replicas)
+}
+
+// withExecEnv turns engines.ExecEnv elements of a docker exec command into -e KEY
+// options, returning their KEY=value pairs for the docker client's environment.
+func withExecEnv(args []string) ([]string, []string) {
+	if len(args) == 0 || args[0] != "exec" {
+		return args, nil
+	}
+	var keys, env []string
+	out := make([]string, 0, len(args))
+	for _, a := range args {
+		if k, v, ok := engines.SplitExecEnv(a); ok {
+			keys, env = append(keys, "-e", k), append(env, k+"="+v)
+			continue
+		}
+		out = append(out, a)
+	}
+	if env == nil {
+		return args, nil
+	}
+	return append(append([]string{"exec"}, keys...), out[1:]...), env
 }

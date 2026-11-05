@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"tarmac/api/engines"
 	"testing"
 )
 
@@ -152,5 +153,35 @@ func TestMultilineEnv(t *testing.T) {
 func TestTerminalText(t *testing.T) {
 	if got := terminalText("a\r\nbuilding 10%\rbuilding 100%\r\nc"); got != "a\nbuilding 100%\nc" {
 		t.Fatalf("terminalText = %q", got)
+	}
+}
+
+func TestExecEnv(t *testing.T) {
+	args, env := withExecEnv([]string{"exec", "-i", "c1", engines.ExecEnv("REDISCLI_AUTH", "pw"), "valkey-cli", "ping"})
+	if strings.Join(args, " ") != "exec -e REDISCLI_AUTH -i c1 valkey-cli ping" || len(env) != 1 || env[0] != "REDISCLI_AUTH=pw" {
+		t.Fatalf("args %q env %q", args, env)
+	}
+	if args, env := withExecEnv([]string{"logs", "c1"}); len(args) != 2 || env != nil {
+		t.Fatalf("not exec: %q %q", args, env)
+	}
+	if got := strings.Join(engines.Redact([]string{engines.ExecEnv("MYSQL_PWD", "secret"), "mysqladmin"}), " "); strings.Contains(got, "secret") {
+		t.Fatalf("Redact = %q", got)
+	}
+	// No engine command carries a password in plain sight any more.
+	for _, typ := range []string{"redis", "valkey", "mysql", "mongodb"} {
+		e, _ := engines.Get(typ)
+		c := e.NewCredentials("db")
+		c["password"], c["root_password"] = "pw-0123456789", "root-0123456789"
+		cmds := [][]string{e.ReadyCheck(c), e.Container("1", c).Args}
+		if b, ok := e.(engines.Backuper); ok {
+			cmds = append(cmds, b.BackupCommand(c), b.RestoreCommand(c))
+		}
+		for _, cmd := range cmds {
+			for _, a := range cmd {
+				if _, _, isEnv := engines.SplitExecEnv(a); !isEnv && strings.Contains(a, "0123456789") {
+					t.Errorf("%s: a password in %q", typ, engines.Redact(cmd))
+				}
+			}
+		}
 	}
 }

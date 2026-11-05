@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"strconv"
+	"strings"
 )
 
 func dbConnect(t target, tunnelOnly bool, port int) error {
@@ -52,20 +53,25 @@ func dbConnect(t target, tunnelOnly bool, port int) error {
 	}
 	if _, err := exec.LookPath(client[0]); err != nil {
 		// No client here: run the database's own, inside its container.
-		inside := map[string][]string{"postgres": {"psql", "-U", info.User, "-d", info.Database}}
-		if u, err := url.Parse(info.URL); err == nil && (info.Engine == "redis" || info.Engine == "valkey") {
-			pass, _ := u.User.Password()
-			inside[info.Engine] = []string{info.Engine + "-cli", "--no-auth-warning", "-a", pass}
-		} else if err == nil && info.Engine == "mongodb" {
-			pass, _ := u.User.Password()
-			inside["mongodb"] = []string{"mongosh", "--username", info.User, "--password", pass, "--authenticationDatabase", "admin", info.Database}
-		} else if err == nil && info.Engine == "mysql" {
-			pass, _ := u.User.Password() // from the URL: the container's MYSQL_PASSWORD predates rotations
-			inside["mysql"] = []string{"sh", "-c", `MYSQL_PWD="$1" exec mysql -u "$2" "$3"`, "sh", pass, info.User, info.Database}
+		// Each is one shell string (tarmac shell joins its arguments with spaces) that puts
+		// the password in the client's environment and execs it, so the password is gone
+		// from the process list the moment the client starts.
+		inside := map[string]string{"postgres": "exec psql -U " + shq(info.User) + " -d " + shq(info.Database)}
+		if u, err := url.Parse(info.URL); err == nil {
+			pass, _ := u.User.Password() // from the URL: containers' own variables predate rotations
+			switch info.Engine {
+			case "redis", "valkey":
+				inside[info.Engine] = "REDISCLI_AUTH=" + shq(pass) + " VALKEYCLI_AUTH=" + shq(pass) + " exec " + info.Engine + "-cli"
+			case "mongodb":
+				inside["mongodb"] = "TARMAC_MONGO_PASSWORD=" + shq(pass) + " exec mongosh " + shq("mongodb://localhost/"+info.Database) +
+					" --eval " + shq(fmt.Sprintf("db.getSiblingDB('admin').auth(%q, process.env.TARMAC_MONGO_PASSWORD)", info.User)) + " --shell"
+			case "mysql":
+				inside["mysql"] = "MYSQL_PWD=" + shq(pass) + " exec mysql -u " + shq(info.User) + " " + shq(info.Database)
+			}
 		}
 		if cmd, ok := inside[info.Engine]; ok {
 			fmt.Fprintf(os.Stderr, "%s isn't installed here; using the database's own.\n", client[0])
-			return shell(append([]string{"-p", t.Project, "-e", t.Environment, "-s", t.Service, "--"}, cmd...))
+			return shell([]string{"-p", t.Project, "-e", t.Environment, "-s", t.Service, "--", cmd})
 		}
 		return fmt.Errorf("%s isn't installed; use --tunnel and connect to the URL it prints", client[0])
 	}
@@ -126,3 +132,6 @@ func tunnelConn(t target, local net.Conn) {
 	go func() { io.Copy(local, remote); done <- struct{}{} }()
 	<-done
 }
+
+// shq quotes s for a POSIX shell.
+func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

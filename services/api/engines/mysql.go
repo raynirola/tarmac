@@ -73,10 +73,11 @@ func (mysql) ApplyCommands(c Credentials, s map[string]string) [][]string {
 	return [][]string{MySQLAsRoot(strings.Join(stmts, "; "))}
 }
 
-// MySQLAsRoot runs SQL as root inside the container; the password comes from its
-// environment, so it isn't in the command line.
+// MySQLAsRoot runs SQL as root inside the container. The SQL (which may set a password)
+// comes in through the environment and reaches mysql on stdin, and the root password
+// through MYSQL_PWD, so neither is in any process's arguments.
 func MySQLAsRoot(sql string) []string {
-	return []string{"sh", "-c", `MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -N -B --raw -u root -e "$1"`, "sh", sql}
+	return []string{ExecEnv("TARMAC_SQL", sql), "sh", "-c", `printf '%s' "$TARMAC_SQL" | MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -N -B --raw -u root`}
 }
 
 // UpgradesInPlace: MySQL upgrades an older version's data directory when it starts.
@@ -86,20 +87,21 @@ func (mysql) BuildHints() map[string]string {
 	return map[string]string{"RAILPACK_PHP_EXTENSIONS": "pdo_mysql,mysqli"}
 }
 
-// The root password comes from the container's environment, so it isn't in the command line.
+// The root password reaches the client as MYSQL_PWD, from the container's environment,
+// so it isn't in any process's arguments.
 func (mysql) BackupCommand(c Credentials) []string {
-	return []string{"sh", "-c", `exec mysqldump --single-transaction --routines --triggers -u root -p"$MYSQL_ROOT_PASSWORD" ` + c["database"]}
+	return []string{"sh", "-c", `MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysqldump --single-transaction --routines --triggers -u root ` + c["database"]}
 }
 
 func (mysql) RestoreCommand(c Credentials) []string {
-	return []string{"sh", "-c", `exec mysql -u root -p"$MYSQL_ROOT_PASSWORD" ` + c["database"]}
+	return []string{"sh", "-c", `MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -u root ` + c["database"]}
 }
 
 func (mysql) BackupExtension() string { return "sql" }
 
 func (mysql) ReadyCheck(c Credentials) []string {
 	// Over TCP: the image's temporary init server runs with networking off.
-	return []string{"mysqladmin", "ping", "-h", "127.0.0.1", "-u", c["user"], "-p" + c["password"], "--silent"}
+	return []string{ExecEnv("MYSQL_PWD", c["password"]), "mysqladmin", "ping", "-h", "127.0.0.1", "-u", c["user"], "--silent"}
 }
 
 func (mysql) URL(c Credentials, host string, port int) string {

@@ -39,9 +39,22 @@ func (mongodb) Container(version string, c Credentials) Container {
 	}
 }
 
-// mongosh runs a script as the root user.
+// mongosh runs a script as the root user. The password comes in through the
+// environment and the script logs in with it, so it's in no process's arguments.
 func mongosh(c Credentials, script string) []string {
-	return []string{"mongosh", "--quiet", "--username", c["user"], "--password", c["password"], "--authenticationDatabase", "admin", "--eval", script}
+	return []string{ExecEnv("TARMAC_MONGO_PASSWORD", c["password"]), "mongosh", "--quiet", "--eval",
+		fmt.Sprintf("db.getSiblingDB('admin').auth(%q, process.env.TARMAC_MONGO_PASSWORD); %s", c["user"], script)}
+}
+
+// mongoTool runs mongodump or mongorestore with the password in a config file written
+// from the environment (by the shell's printf, a builtin), not in its arguments.
+func mongoTool(c Credentials, tool string, args string) []string {
+	return []string{ExecEnv("TARMAC_MONGO_PASSWORD", c["password"]), "sh", "-c", `set -e
+umask 077
+conf=$(mktemp)
+trap 'rm -f "$conf"' EXIT
+printf 'password: %s\n' "$TARMAC_MONGO_PASSWORD" > "$conf"
+` + tool + ` --config "$conf" --username ` + c["user"] + ` --authenticationDatabase admin ` + args}
 }
 
 // ReadyCheck waits for the real server: on first start the image runs a temporary one,
@@ -79,13 +92,11 @@ func (mongodb) BuildHints() map[string]string {
 // Backups are mongodump archives, gzipped: every database on the server. Restoring drops
 // each collection before loading it, so the data matches the backup.
 func (mongodb) BackupCommand(c Credentials) []string {
-	return []string{"mongodump", "--quiet", "--archive", "--gzip",
-		"--username", c["user"], "--password", c["password"], "--authenticationDatabase", "admin"}
+	return mongoTool(c, "mongodump", "--quiet --archive --gzip")
 }
 
 func (mongodb) RestoreCommand(c Credentials) []string {
-	return []string{"mongorestore", "--quiet", "--archive", "--gzip", "--drop",
-		"--username", c["user"], "--password", c["password"], "--authenticationDatabase", "admin"}
+	return mongoTool(c, "mongorestore", "--quiet --archive --gzip --drop")
 }
 
 func (mongodb) BackupExtension() string { return "archive.gz" }
