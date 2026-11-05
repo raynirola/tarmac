@@ -20,8 +20,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -207,39 +205,11 @@ func sampleContainers(ctx context.Context) ([][]byte, error) {
 		if !ok {
 			continue
 		}
-		mem, limit := splitPair(st.MemUsage)
-		rx, tx := splitPair(st.NetIO)
-		cpu, _ := strconv.ParseFloat(strings.TrimSuffix(st.CPUPerc, "%"), 64)
 		row, _ := json.Marshal(map[string]any{
-			"ts": now, "service_id": owner[0], "deployment_id": owner[1], "container": st.Name, "cpu_pct": cpu,
-			"mem_bytes": mem, "mem_limit": limit, "net_rx": rx, "net_tx": tx,
+			"ts": now, "service_id": owner[0], "deployment_id": owner[1], "container": st.Name, "cpu_pct": st.CPUPerc,
+			"mem_bytes": st.MemBytes, "mem_limit": st.MemLimit, "net_rx": st.NetRx, "net_tx": st.NetTx,
 		})
 		rows = append(rows, row)
 	}
 	return rows, nil
-}
-
-// splitPair parses docker stats' "12.5MiB / 512MiB" into bytes.
-func splitPair(s string) (uint64, uint64) {
-	a, b, _ := strings.Cut(s, "/")
-	return parseSize(a), parseSize(b)
-}
-
-func parseSize(s string) uint64 {
-	s = strings.TrimSpace(s)
-	units := []struct {
-		suffix string
-		mult   float64
-	}{{"KiB", 1 << 10}, {"MiB", 1 << 20}, {"GiB", 1 << 30}, {"TiB", 1 << 40},
-		{"kB", 1e3}, {"KB", 1e3}, {"MB", 1e6}, {"GB", 1e9}, {"TB", 1e12}, {"B", 1}}
-	for _, u := range units {
-		if num, ok := strings.CutSuffix(s, u.suffix); ok {
-			f, err := strconv.ParseFloat(strings.TrimSpace(num), 64)
-			if err != nil {
-				return 0
-			}
-			return uint64(f * u.mult)
-		}
-	}
-	return 0
 }

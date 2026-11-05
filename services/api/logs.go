@@ -96,28 +96,23 @@ func (c *logCollector) follow(meta logLine) {
 		c.mu.Unlock()
 	}()
 	since := c.lastSeen(meta.Container)
-	cmd := runner.FollowLogs(context.Background(), meta.Container, since) // on the container's node
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return
-	}
-	if err := cmd.Start(); err != nil {
-		slog.Warn("following a container's logs", "container", meta.Container, "err", err)
-		return
-	}
 	var wg sync.WaitGroup
-	var problem atomic.Value // the first line that wasn't log output (docker's own errors)
-	for stream, r := range map[string]io.Reader{"stdout": stdout, "stderr": stderr} {
-		wg.Go(func() { c.read(meta, stream, r, since, &problem) })
+	var problem atomic.Value // the first line that wasn't log output
+	outR, outW := io.Pipe()
+	errR, errW := io.Pipe()
+	for stream, r := range map[string]io.Reader{"stdout": outR, "stderr": errR} {
+		wg.Go(func() {
+			c.read(meta, stream, r, since, &problem)
+			io.Copy(io.Discard, r) // a line too long to scan mustn't stall the other stream
+		})
 	}
+	err := runner.FollowLogs(context.Background(), meta.Container, since, outW, errW) // on the container's node
+	outW.Close()
+	errW.Close()
 	wg.Wait()
-	if err := cmd.Wait(); err != nil {
+	if err != nil {
 		p, _ := problem.Load().(string)
-		slog.Warn("following a container's logs stopped", "container", meta.Container, "node", fleet.nodeOf(meta.Container).ID, "err", err, "docker", p)
+		slog.Warn("following a container's logs stopped", "container", meta.Container, "node", fleet.nodeOf(meta.Container).ID, "err", err, "line", p)
 	}
 }
 

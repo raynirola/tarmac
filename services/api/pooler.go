@@ -42,8 +42,26 @@ func (s *server) syncPooler(ctx context.Context, svc Service) (changed bool, err
 		return false, nil
 	}
 	name := poolerContainer(svc)
-	had := len(labelledNames(ctx, "tarmac.pooler-of="+svc.ID)) > 0
-	removeLabelled(ctx, "tarmac.pooler-of="+svc.ID)
+	label := "tarmac.pooler-of=" + svc.ID
+	had := len(labelledNames(ctx, label)) > 0
+	removeLabelled(ctx, label) // on the nodes that answer (one may be left from before a failover)
+	if svc.NodeID != "" {
+		// Its own node's above all, even if that node's link is reconnecting: a pooler
+		// left there would outlive pooling, or block the next one's name.
+		home, err := s.pinnedNode(ctx, svc)
+		if err != nil {
+			return false, err
+		}
+		hctx := withNode(ctx, home)
+		if left, err := runner.List(hctx, label, true); err == nil && len(left) > 0 {
+			had = true
+			for _, in := range left {
+				if err := runner.Remove(hctx, in.Name); err != nil {
+					return false, fmt.Errorf("removing the old pooler: %w", err)
+				}
+			}
+		}
+	}
 	if !poolingOn(svc) {
 		return had, nil
 	}
@@ -72,7 +90,9 @@ func (s *server) syncPooler(ctx context.Context, svc Service) (changed bool, err
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		check := []string{engines.ExecEnv("PGPASSWORD", svc.Credentials["password"]), "psql", "-h", poolerHost(svc), "-U", svc.Credentials["user"], "-d", svc.Credentials["database"], "-XAtc", "select 1"}
-		out, err := runner.ExecOutput(withNode(ctx, fleet.nodeOf(svc.Container)), svc.Container, check)
+		cctx, cancel := context.WithTimeout(withNode(ctx, fleet.nodeOf(svc.Container)), 15*time.Second)
+		out, err := runner.ExecOutput(cctx, svc.Container, check)
+		cancel()
 		if err == nil && strings.TrimSpace(out) == "1" {
 			break
 		}

@@ -12,18 +12,15 @@ package main
 // commands. Instance and volume names are unique across the fleet.
 
 import (
-	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os/exec"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -60,8 +57,9 @@ type Runtime interface {
 
 	// Logs writes an instance's last lines of output, then, with follow, what follows.
 	Logs(ctx context.Context, name string, tail int, follow bool, out io.Writer) error
-	// FollowLogs streams an instance's output, timestamped, from since (zero: all).
-	FollowLogs(ctx context.Context, name string, since time.Time) *exec.Cmd
+	// FollowLogs streams an instance's output, each line timestamped (RFC 3339), from
+	// since (zero: all) until it stops.
+	FollowLogs(ctx context.Context, name string, since time.Time, stdout, stderr io.Writer) error
 	Stats(ctx context.Context, names []string) ([]InstanceStats, error)
 	// Limits are an instance's CPU (in billionths of a core) and memory (bytes) limits.
 	Limits(ctx context.Context, name string) (nanoCPUs, memory int64, err error)
@@ -154,10 +152,10 @@ type InstanceInfo struct {
 
 // InstanceStats are a sample of an instance's use, as the runtime reports it.
 type InstanceStats struct {
-	Name     string
-	CPUPerc  string // e.g. 1.25%
-	MemUsage string // e.g. 21.5MiB / 512MiB
-	NetIO    string // e.g. 1.2kB / 3.4kB
+	Name               string
+	CPUPerc            float64 // of one core: 150 is a core and a half
+	MemBytes, MemLimit uint64  // in use (not counting reclaimable cache) and the limit
+	NetRx, NetTx       uint64  // bytes since it started
 }
 
 // runner is the runtime in use.
@@ -202,95 +200,6 @@ func (spec InstanceSpec) args() []string {
 	return append(append(args, spec.Image), spec.Command...)
 }
 
-func (dockerRuntime) Start(ctx context.Context, spec InstanceSpec, log io.Writer) error {
-	args := []string{"run", "-d", "--name", spec.Name}
-	if !spec.NoRestart {
-		args = append(args, "--restart", "unless-stopped")
-	}
-	err := docker(ctx, log, append(args, spec.args()...)...)
-	if err != nil {
-		docker(context.WithoutCancel(ctx), io.Discard, "rm", "-f", spec.Name) // a created-but-unstarted one
-	}
-	return err
-}
-
-func (dockerRuntime) Run(ctx context.Context, spec InstanceSpec, out io.Writer) error {
-	err := docker(ctx, out, append([]string{"run", "--rm", "--name", spec.Name}, spec.args()...)...)
-	if err != nil {
-		docker(context.WithoutCancel(ctx), io.Discard, "rm", "-f", spec.Name)
-	}
-	return err
-}
-
-func (dockerRuntime) Stop(ctx context.Context, grace time.Duration, names ...string) error {
-	if len(names) == 0 {
-		return nil
-	}
-	args := []string{"stop"}
-	if grace > 0 {
-		args = append(args, "-t", strconv.Itoa(int(grace.Seconds())))
-	}
-	return docker(ctx, io.Discard, append(args, names...)...)
-}
-
-func (dockerRuntime) Resume(ctx context.Context, names ...string) error {
-	if len(names) == 0 {
-		return nil
-	}
-	return docker(ctx, io.Discard, append([]string{"start"}, names...)...)
-}
-
-func (dockerRuntime) Restart(ctx context.Context, name string) error {
-	return docker(ctx, io.Discard, "restart", name)
-}
-
-func (dockerRuntime) Remove(ctx context.Context, names ...string) error {
-	if len(names) == 0 {
-		return nil
-	}
-	return docker(ctx, io.Discard, append([]string{"rm", "-f"}, names...)...)
-}
-
-func (dockerRuntime) State(ctx context.Context, name string) (InstanceState, error) {
-	var st InstanceState
-	out, err := dockerOutput(ctx, "inspect", "-f", "{{.State.Status}} {{.State.ExitCode}} {{.RestartCount}} {{.Image}}", name)
-	if err != nil {
-		return st, err
-	}
-	_, err = fmt.Sscan(out, &st.Status, &st.ExitCode, &st.Restarts, &st.Image)
-	return st, err
-}
-
-func (dockerRuntime) List(ctx context.Context, label string, all bool) ([]InstanceInfo, error) {
-	args := []string{"ps", "--format", "{{.Names}}\t{{.Labels}}\t{{.Ports}}"}
-	if label != "" {
-		args = append(args, "--filter", "label="+label)
-	}
-	if all {
-		args = append(args, "-a")
-	}
-	out, err := dockerOutput(ctx, args...)
-	if err != nil || out == "" {
-		return nil, err
-	}
-	var list []InstanceInfo
-	for _, line := range strings.Split(out, "\n") {
-		f := strings.SplitN(line, "\t", 3)
-		for len(f) < 3 {
-			f = append(f, "")
-		}
-		name, labels := f[0], f[1]
-		info := InstanceInfo{Name: name, Labels: map[string]string{}, Ports: f[2]}
-		for _, kv := range strings.Split(labels, ",") { // tarmac's label values have no commas
-			if k, v, ok := strings.Cut(kv, "="); ok {
-				info.Labels[k] = v
-			}
-		}
-		list = append(list, info)
-	}
-	return list, nil
-}
-
 func execArgs(name string, cmd []string, opts ExecOpts) []string {
 	args := []string{"exec"}
 	if opts.Stdin || opts.TTY {
@@ -305,18 +214,6 @@ func execArgs(name string, cmd []string, opts ExecOpts) []string {
 	return append(append(args, name), cmd...)
 }
 
-func (dockerRuntime) Exec(ctx context.Context, name string, cmd []string, out io.Writer, opts ...ExecOpts) error {
-	var o ExecOpts
-	if len(opts) > 0 {
-		o = opts[0]
-	}
-	return docker(ctx, out, execArgs(name, cmd, o)...)
-}
-
-func (dockerRuntime) ExecOutput(ctx context.Context, name string, cmd []string) (string, error) {
-	return dockerOutput(ctx, execArgs(name, cmd, ExecOpts{})...)
-}
-
 func (dockerRuntime) ExecCommand(ctx context.Context, name string, cmd []string, opts ExecOpts) *exec.Cmd {
 	return dockerCmd(ctx, execArgs(name, cmd, opts)...)
 }
@@ -325,174 +222,9 @@ func (dockerRuntime) RunCommand(ctx context.Context, spec InstanceSpec) *exec.Cm
 	return dockerCmd(ctx, append([]string{"run", "--rm", "--name", spec.Name}, spec.args()...)...)
 }
 
-func (dockerRuntime) Logs(ctx context.Context, name string, tail int, follow bool, out io.Writer) error {
-	args := []string{"logs", "--tail", strconv.Itoa(tail)}
-	if follow {
-		args = append(args, "-f")
-	}
-	return docker(ctx, out, append(args, name)...)
-}
-
-func (dockerRuntime) FollowLogs(ctx context.Context, name string, since time.Time) *exec.Cmd {
-	args := []string{"logs", "--follow", "--timestamps"}
-	if !since.IsZero() {
-		args = append(args, "--since", since.Format(time.RFC3339Nano))
-	}
-	return dockerCmd(ctx, append(args, name)...)
-}
-
-func (dockerRuntime) Stats(ctx context.Context, names []string) ([]InstanceStats, error) {
-	if len(names) == 0 {
-		return nil, nil
-	}
-	out, err := dockerOutput(ctx, append([]string{"stats", "--no-stream", "--format", "{{json .}}"}, names...)...)
-	if err != nil {
-		return nil, err
-	}
-	var stats []InstanceStats
-	sc := bufio.NewScanner(strings.NewReader(out))
-	for sc.Scan() {
-		var st InstanceStats
-		if json.Unmarshal(sc.Bytes(), &st) == nil {
-			stats = append(stats, st)
-		}
-	}
-	return stats, nil
-}
-
-func (dockerRuntime) Limits(ctx context.Context, name string) (int64, int64, error) {
-	var cpu, mem int64
-	out, err := dockerOutput(ctx, "inspect", "-f", "{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}", name)
-	if err == nil {
-		_, err = fmt.Sscan(out, &cpu, &mem)
-	}
-	return cpu, mem, err
-}
-
-func (dockerRuntime) SetLimits(ctx context.Context, cpu float64, memoryMB int, names ...string) error {
-	limits := InstanceSpec{CPU: cpu, MemoryMB: memoryMB}.args()
-	limits = limits[:len(limits)-1] // args ends with the (empty) image
-	if len(limits) == 0 {
-		return nil
-	}
-	for _, name := range names {
-		if name == "" {
-			continue
-		}
-		if err := docker(ctx, io.Discard, append(append([]string{"update"}, limits...), name)...); err != nil {
-			return fmt.Errorf("applying limits to %s: %w", name, err)
-		}
-	}
-	return nil
-}
-
-func (dockerRuntime) CreateVolume(ctx context.Context, name string, labels ...string) error {
-	args := []string{"volume", "create"}
-	for _, l := range labels {
-		args = append(args, "--label", l)
-	}
-	_, err := dockerOutput(ctx, append(args, name)...)
-	return err
-}
-
-func (dockerRuntime) RemoveVolumes(ctx context.Context, names ...string) error {
-	if len(names) == 0 {
-		return nil
-	}
-	return docker(ctx, io.Discard, append([]string{"volume", "rm", "-f"}, names...)...)
-}
-
-func (dockerRuntime) ListVolumes(ctx context.Context, label string) ([]string, error) {
-	args := []string{"volume", "ls", "-q"}
-	if label != "" {
-		args = append(args, "--filter", "label="+label)
-	}
-	out, err := dockerOutput(ctx, args...)
-	return strings.Fields(out), err
-}
-
-func (dockerRuntime) VolumeExists(ctx context.Context, name string) bool {
-	return docker(ctx, io.Discard, "volume", "inspect", name) == nil
-}
-
-func (dockerRuntime) InstanceVolumes(ctx context.Context, name string) ([]string, error) {
-	out, err := dockerOutput(ctx, "inspect", "-f", "{{range .Mounts}}{{if .Name}}{{.Name}} {{end}}{{end}}", name)
-	return strings.Fields(out), err
-}
-
-func (dockerRuntime) UsingVolume(ctx context.Context, volume string) ([]string, error) {
-	out, err := dockerOutput(ctx, "ps", "-a", "--format", "{{.Names}}", "--filter", "volume="+volume)
-	return strings.Fields(out), err
-}
-
-func (dockerRuntime) VolumeUsage(ctx context.Context) (map[string]int64, error) {
-	out, err := dockerOutput(ctx, "system", "df", "-v", "--format", "{{range .Volumes}}{{.Name}} {{.Size}}\n{{end}}")
-	if err != nil {
-		return nil, err
-	}
-	usage := map[string]int64{}
-	for _, line := range strings.Split(out, "\n") {
-		if name, size, ok := strings.Cut(strings.TrimSpace(line), " "); ok {
-			if n, ok := parseDockerSize(size); ok {
-				usage[name] = n
-			}
-		}
-	}
-	return usage, nil
-}
-
-func (dockerRuntime) EnsureNetwork(ctx context.Context, name string) error {
-	if _, err := dockerOutput(ctx, "network", "inspect", name); err == nil {
-		return nil
-	}
-	_, err := dockerOutput(ctx, "network", "create", "--label", "tarmac.network=environment", name)
-	if err != nil && strings.Contains(err.Error(), "already exists") {
-		return nil
-	}
-	return err
-}
-
-func (dockerRuntime) EnsureClusterNetwork(ctx context.Context, name string) error {
-	if _, err := dockerOutput(ctx, "network", "inspect", name); err == nil {
-		return nil
-	}
-	_, err := dockerOutput(ctx, "network", "create", "-d", "overlay", "--attachable", "--label", "tarmac.network=environment", name)
-	if err != nil && strings.Contains(err.Error(), "already exists") {
-		return nil
-	}
-	return err
-}
-
-func (dockerRuntime) RemoveNetwork(ctx context.Context, name string) error {
-	return docker(ctx, io.Discard, "network", "rm", name)
-}
-
-func (dockerRuntime) HasImage(ctx context.Context, image string) bool {
-	return docker(ctx, io.Discard, "image", "inspect", image) == nil
-}
-
 func (dockerRuntime) PullImage(ctx context.Context, image string) error {
 	_, err := dockerOutput(ctx, "pull", "--quiet", image)
 	return err
-}
-
-func (dockerRuntime) ImageID(ctx context.Context, image string) string {
-	id, _ := dockerOutput(ctx, "image", "inspect", "-f", "{{.Id}}", image)
-	return id
-}
-
-func (dockerRuntime) RemoveImage(ctx context.Context, image string) error {
-	return docker(ctx, io.Discard, "rmi", "-f", image)
-}
-
-func (dockerRuntime) ImageConfig(ctx context.Context, image string) (ImageConfig, error) {
-	var c ImageConfig
-	out, err := dockerOutput(ctx, "image", "inspect", "-f", "{{json .Config}}", image)
-	if err != nil {
-		return c, err
-	}
-	err = json.Unmarshal([]byte(out), &c)
-	return c, err
 }
 
 // TransferImage sends an image built here to a node: through the registry when the tunnel
@@ -557,15 +289,6 @@ func ensureRegistryRelay(ctx context.Context) error {
 	return docker(ctx, io.Discard, "run", "-d", "--name", registryRelay, "--network", "host", "--restart", "unless-stopped",
 		"--label", "tarmac.registry-relay=1", registryRelayImage,
 		"TCP-LISTEN:"+portOf(registryHere)+",bind=127.0.0.1,fork,reuseaddr", "TCP:"+fleet.cfg.Relay.Registry)
-}
-
-func (dockerRuntime) Inventory(ctx context.Context) ([]string, []string, error) {
-	ctrs, err := dockerOutputOnce(ctx, "ps", "-a", "--format", "{{.Names}}")
-	if err != nil {
-		return nil, nil, err
-	}
-	vols, _ := dockerOutputOnce(ctx, "volume", "ls", "-q")
-	return strings.Fields(ctrs), strings.Fields(vols), nil
 }
 
 // labelsOf is a service instance's labels: what it belongs to, for listing and cleanup.

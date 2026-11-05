@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -186,7 +185,7 @@ func (s *server) executeRun(run Run, svc Service, d Deployment) {
 	if err == nil {
 		defer f.Close()
 		err = s.runJob(ctx, run, svc, d, deployLog{s.liveLog(f, runLogSubject(run.ID))})
-		var exit *exec.ExitError
+		var exit interface{ ExitCode() int } // the runtime's exit status
 		if errors.As(err, &exit) {
 			code := exit.ExitCode()
 			exitCode = &code

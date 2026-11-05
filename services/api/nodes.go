@@ -356,7 +356,7 @@ func (f *nodeFleet) placeOn(clusterID string, count int) ([]*node, error) {
 func (s *server) pinnedNode(ctx context.Context, svc Service) (*node, error) {
 	if svc.NodeID != "" {
 		n := fleet.node(svc.NodeID)
-		if !n.up.Load() {
+		if !n.up.Load() && !waitForNode(ctx, n, nodeWait) { // its link may be reconnecting
 			return nil, fmt.Errorf("%s's data is on node %s, which isn't reachable", svc.Name, n.ID)
 		}
 		return n, nil
@@ -616,8 +616,8 @@ func isNodeConnError(msg string) bool {
 // nodeWait is how long a command waits for a node to come back before failing.
 const nodeWait = 90 * time.Second
 
-// waitForNode waits until node n answers again (a quick docker version through its
-// socket), for up to max. The local node never needs it.
+// waitForNode waits until node n answers again (a ping to its Docker through its
+// socket's /_ping), for up to max. The local node never needs it.
 func waitForNode(ctx context.Context, n *node, max time.Duration) bool {
 	if n == nil || !n.remote() {
 		return false
@@ -625,9 +625,7 @@ func waitForNode(ctx context.Context, n *node, max time.Duration) bool {
 	deadline := time.Now().Add(max)
 	for time.Now().Before(deadline) {
 		pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		probe := exec.CommandContext(pctx, "docker", "version", "--format", "{{.Server.Version}}")
-		probe.Env = append(os.Environ(), "DOCKER_HOST="+n.dockerHost)
-		err := probe.Run()
+		err := ping(pctx, n)
 		cancel()
 		if err == nil {
 			return true
