@@ -89,6 +89,13 @@ type Service struct {
 	MemoryLimitMB    int                 `json:"memory_limit_mb,omitempty"`     // 0 is the type's default
 	Failover         bool                `json:"failover,omitempty"`            // promote a read replica when the primary fails
 	DataVolume       string              `json:"-"`                             // a database's volume, if not the usual one
+	Port             int                 `json:"port,omitempty"`                // apps: the port they listen on; 0 is $PORT (8080)
+	MinReplicas      int                 `json:"min_replicas,omitempty"`        // autoscaling (autoscale.go): bounds, on when max > 0
+	MaxReplicas      int                 `json:"max_replicas,omitempty"`
+	TargetCPU        int                 `json:"target_cpu,omitempty"`    // % of the CPU limit per replica; 0 is 70
+	TargetRPS        int                 `json:"target_rps,omitempty"`    // requests/s per replica; 0 doesn't scale on requests
+	SleepAfter       int                 `json:"sleep_after_s,omitempty"` // apps: seconds idle before sleeping (sleep.go); 0 never
+	Sleeping         bool                `json:"sleeping,omitempty"`      // stopped for being idle; the next request wakes it
 	Status           string              `json:"status"`
 	Error            string              `json:"error,omitempty"`
 	CreatedAt        time.Time           `json:"created_at"`
@@ -120,6 +127,9 @@ type Service struct {
 }
 
 func (s Service) engineBacked() bool { return s.Engine != "" }
+
+// listenPort is the port an app's containers listen on.
+func (s Service) listenPort() int { return cmpOr(s.Port, appPort) }
 
 // Link injects an engine-backed service's variables into a service, optionally prefixed.
 type Link struct {

@@ -62,7 +62,7 @@ func (s *server) resolveEnv(ctx context.Context, svc Service, depth int) ([]EnvV
 	add(own, "service")
 
 	platform := map[string]string{
-		"PORT":                strconv.Itoa(appPort),
+		"PORT":                strconv.Itoa(svc.listenPort()),
 		"TARMAC_PROJECT":      svc.env.project.Name,
 		"TARMAC_ENVIRONMENT":  svc.env.Name,
 		"TARMAC_SERVICE":      svc.Name,
@@ -148,6 +148,9 @@ func linkEnv(target Service, prefix string) map[string]string {
 	env := e.AppEnv(target.Credentials, target.Name, port)
 	if rep, ok := e.(engines.Replicable); ok && target.ReadReplicas > 0 {
 		maps.Copy(env, rep.ReplicaEnv(target.Credentials, replicaHost(target), port))
+	}
+	if pool, ok := e.(engines.Poolable); ok && poolingOn(target) {
+		maps.Copy(env, pool.PoolerEnv(target.Credentials, poolerHost(target), port))
 	}
 	if prefix == "" {
 		return env

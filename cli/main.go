@@ -37,6 +37,7 @@ account and workspace
   tarmac notify test <name> / tarmac notify rm <name>
 
   tarmac deploy [dir] [--worker]             build and deploy a folder (creates what's missing)
+  tarmac deploy --image <image>              deploy a prebuilt public image, e.g. nginx:1.27 (no build)
   tarmac github link owner/repo [--branch b] [--dir d] [--previews] [--wait-for-ci]
                                           deploy on every push (and preview PRs); [skip deploy] skips one
   tarmac github deploy [ref]                 deploy a branch, tag or commit now
@@ -52,21 +53,23 @@ projects and environments (name environments whatever you like)
   tarmac project delete <name> [--yes]
   tarmac env                                 list the project's environments (★ = default)
   tarmac env create <name> [--from env] [--default] [--cluster c]   the cluster: which nodes it runs on
-  tarmac env clone <from> <name> [--default] copy services, variables and links; fresh databases
+  tarmac env clone <from> <name> [--default] [--data]   copy services, variables and links; fresh
+                                          databases, or with --data a copy of their data
   tarmac env rename <name> <new-name>        its apps' URLs follow
   tarmac env default <name>                  short URLs, and used when -e is omitted
   tarmac env delete <name> [--yes]
   tarmac env protect|unprotect <name>        protected: deployments wait for approval, deletes refused
   tarmac env ttl <name> <48h|7d|"">          a preview environment, deleted later ("" = permanent)
-  tarmac preview <name> [--from env] [--ttl 48h]   clone an environment as a self-deleting preview
+  tarmac preview <name> [--from env] [--ttl 48h] [--data]   clone an environment as a self-deleting preview
 
 services
   tarmac services                            list services in the environment
   tarmac service create <name> [--worker | --cron "<schedule>"] [--start "cmd"] [--healthcheck /up]
   tarmac service delete <name> [--yes]
   tarmac config                              show the service's settings
-  tarmac config set start|pre-deploy|schedule|healthcheck "<value>"
-                                          e.g. pre-deploy "php artisan migrate --force"
+  tarmac config set start|pre-deploy|schedule|healthcheck|port|sleep "<value>"
+                                          e.g. pre-deploy "php artisan migrate --force", port 80
+                                          (images that ignore $PORT), sleep 10m (scale to zero when idle)
   tarmac volume [add <path> | rm <path>]     persistent directories, e.g. /data
 
 scheduled jobs (cron services; schedules are UTC)
@@ -104,7 +107,8 @@ databases, caches, queues and storage
 
 operations
   tarmac shell [--replica n] [-- command]    a shell (or one command) inside the service
-  tarmac scale <replicas>                    run N replicas behind the edge router, and redeploy
+  tarmac scale <replicas>                    run N replicas behind the edge router (in place, no restart)
+  tarmac autoscale --min 1 --max 5 [--cpu 70] [--rps 50]   follow load between bounds (off: tarmac autoscale off)
   tarmac limits [service] [--cpu 1.5] [--memory 1024]   CPU and memory; 0 is the default (apps 1 vCPU, 512 MB; databases none)
   tarmac domain [add <host> | rm <host>]     custom domains, e.g. shop.localhost or www.example.com
   tarmac ca                                  save the local HTTPS CA and show how to trust it
@@ -149,7 +153,7 @@ func main() {
 		"config": configCmd, "vars": varsCmd, "db": dbCmd, "volume": volumeCmd, "volumes": volumeCmd,
 		"add":  func(args []string) error { return dbCmd(append([]string{"create"}, args...)) },
 		"runs": runs, "run": runNow,
-		"shell": shell, "domain": domainCmd, "domains": domainCmd, "scale": scale, "limits": limits,
+		"shell": shell, "domain": domainCmd, "domains": domainCmd, "scale": scale, "autoscale": autoscale, "limits": limits,
 		"requests": requests, "metrics": metrics, "alert": alertCmd, "alerts": alertCmd, "ca": caCmd,
 		"approve": approve, "reject": reject, "approvals": approvals, "promote": promoteCmd, "rebuild": rebuild,
 		"preview": preview,

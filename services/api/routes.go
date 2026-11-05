@@ -19,10 +19,11 @@ type route struct {
 	Service    string   `json:"service"`
 	Deployment string   `json:"deployment"`
 	Targets    []string `json:"targets"`
+	Sleeping   bool     `json:"sleeping,omitempty"` // the edge asks for a wake-up first (sleep.go)
 }
 
 func routeValue(svc Service, d Deployment) []byte {
-	r := route{Service: svc.ID, Deployment: d.ID}
+	r := route{Service: svc.ID, Deployment: d.ID, Sleeping: svc.Sleeping}
 	for _, in := range d.Instances {
 		if in.HostPort > 0 {
 			r.Targets = append(r.Targets, hostPortAddr(fleet.node(in.Node), in.HostPort)) // remote ones via the edge's SOCKS proxy
@@ -73,7 +74,7 @@ func (s *server) deleteRoutes(ctx context.Context, svc Service) error {
 // liveRoutes is what the routes bucket should hold: every hostname of every live app.
 func (s *server) liveRoutes(ctx context.Context) (map[string][]byte, error) {
 	rows, err := s.db.Query(ctx,
-		`SELECT s.id, s.domain, d.id, d.instances,
+		`SELECT s.id, s.domain, s.sleeping, d.id, d.instances,
 			ARRAY(SELECT hostname FROM domains WHERE service_id = s.id)
 		 FROM deployments d JOIN services s ON s.id = d.service_id
 		 WHERE d.status = 'live' AND s.type = 'app'`)
@@ -85,7 +86,7 @@ func (s *server) liveRoutes(ctx context.Context) (map[string][]byte, error) {
 	var d Deployment
 	var domain *string
 	var custom []string
-	_, err = pgx.ForEachRow(rows, []any{&svc.ID, &domain, &d.ID, &d.Instances, &custom}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&svc.ID, &domain, &svc.Sleeping, &d.ID, &d.Instances, &custom}, func() error {
 		value := routeValue(svc, d)
 		if domain != nil {
 			routes[*domain] = value

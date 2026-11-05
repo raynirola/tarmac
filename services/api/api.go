@@ -322,6 +322,7 @@ func (s *server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request)
 		Name, From, TTL string // ttl makes it a preview environment, deleted once it passes
 		Cluster         string // the nodes it runs on (default: the platform's default cluster)
 		Default         bool
+		Data            bool // with from: copy its databases' data too (branch.go)
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, err)
@@ -343,6 +344,16 @@ func (s *server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request)
 			err = notFoundf("project %s has no environment named %s", p.Name, req.From)
 		}
 		if err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	if req.Data && req.From == "" {
+		writeErr(w, badRequestf("data is copied from another environment: pass from"))
+		return
+	}
+	if req.Data {
+		if err := need(ctx, roleAdmin); err != nil { // like restoring a backup elsewhere
 			writeErr(w, err)
 			return
 		}
@@ -376,7 +387,7 @@ func (s *server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	if err == nil && req.From != "" {
-		err = s.cloneEnvironment(ctx, src, e)
+		err = s.cloneEnvironment(ctx, src, e, req.Data)
 	}
 	if err == nil && req.Default {
 		e, err = s.makeDefault(ctx, p, e)
@@ -530,7 +541,8 @@ func (s *server) refreshDomains(ctx context.Context, e Environment) error {
 	return nil
 }
 
-func (s *server) cloneEnvironment(ctx context.Context, src, dst Environment) error {
+// With data, each database starts with a copy of its source's data (branch.go).
+func (s *server) cloneEnvironment(ctx context.Context, src, dst Environment, data bool) error {
 	vars, err := s.variables(ctx, scopeEnvironment, src.ID)
 	if err != nil {
 		return err
@@ -589,10 +601,16 @@ func (s *server) cloneEnvironment(ctx context.Context, src, dst Environment) err
 			}
 		}
 	}
-	for _, c := range clones {
-		if c.engineBacked() {
-			go s.provisionEngine(c.ID)
+	for srcID, c := range clones {
+		if !c.engineBacked() {
+			continue
 		}
+		if data {
+			if _, err := s.db.Exec(ctx, `UPDATE services SET branch_from = $2 WHERE id = $1`, c.ID, srcID); err != nil {
+				return err
+			}
+		}
+		go s.provisionEngine(c.ID)
 	}
 	return nil
 }
@@ -735,6 +753,9 @@ func (s *server) handleUpdateService(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = checkLimits(req)
 	}
+	if err == nil {
+		err = checkScaling(svc, req)
+	}
 	if err == nil && !svc.engineBacked() && req.Failover != nil {
 		err = badRequestf("automatic failover is for databases with read replicas")
 	}
@@ -756,6 +777,9 @@ func (s *server) handleUpdateService(w http.ResponseWriter, r *http.Request) {
 		}
 		if err == nil && req.ReadReplicas != nil {
 			err = s.setReadReplicas(ctx, svc)
+		}
+		if err == nil && len(req.Settings) > 0 {
+			err = s.syncPoolerAndUsers(ctx, svc)
 		}
 	}
 	if err == nil && (req.CPULimit != nil || req.MemoryLimitMB != nil) {
@@ -798,8 +822,8 @@ func checkSettings(typ string, set serviceSettings) error {
 		if typ != typeApp && typ != typeWorker {
 			return badRequestf("only apps and workers run replicas")
 		}
-		if *n < 1 || *n > 10 {
-			return badRequestf("replicas: 1 to 10")
+		if *n < 1 || *n > maxReplicas {
+			return badRequestf("replicas: 1 to %d", maxReplicas)
 		}
 	}
 	if h := set.HealthcheckPath; h != nil && *h != "" {
@@ -811,6 +835,56 @@ func checkSettings(typ string, set serviceSettings) error {
 		}
 	}
 	return nil
+}
+
+// checkScaling validates the port, autoscaling and sleep settings against the service's
+// current ones (min and max are checked together).
+func checkScaling(svc Service, set serviceSettings) error {
+	if set.Port != nil && *set.Port != 0 {
+		if svc.Type != typeApp {
+			return badRequestf("only apps listen on a port")
+		}
+		if *set.Port < 1 || *set.Port > 65535 {
+			return badRequestf("port: 1 to 65535 (0 goes back to $PORT, %d)", appPort)
+		}
+	}
+	if set.MinReplicas != nil || set.MaxReplicas != nil || set.TargetCPU != nil || set.TargetRPS != nil {
+		if svc.Type != typeApp && svc.Type != typeWorker {
+			return badRequestf("only apps and workers autoscale")
+		}
+		lo, hi := cmpOr(derefOr(set.MinReplicas, svc.MinReplicas), 1), derefOr(set.MaxReplicas, svc.MaxReplicas)
+		switch {
+		case hi < 0 || hi > maxReplicas:
+			return badRequestf("max replicas: 1 to %d (0 turns autoscaling off)", maxReplicas)
+		case hi > 0 && (lo < 1 || lo > hi):
+			return badRequestf("min replicas: 1 to max replicas (%d)", hi)
+		}
+		if c := derefOr(set.TargetCPU, 0); c != 0 && (c < 10 || c > 95) {
+			return badRequestf("target CPU: 10 to 95 (%% of the CPU limit per replica)")
+		}
+		if r := derefOr(set.TargetRPS, 0); r < 0 {
+			return badRequestf("target requests per second can't be negative")
+		}
+		if svc.Type == typeWorker && derefOr(set.TargetRPS, 0) > 0 {
+			return badRequestf("workers don't serve requests; scale them on CPU")
+		}
+	}
+	if set.SleepAfter != nil && *set.SleepAfter != 0 {
+		if svc.Type != typeApp {
+			return badRequestf("only apps sleep: they're woken by a request")
+		}
+		if *set.SleepAfter < 60 {
+			return badRequestf("sleep after: at least 60 seconds (0 never sleeps)")
+		}
+	}
+	return nil
+}
+
+func derefOr[T any](p *T, fallback T) T {
+	if p != nil {
+		return *p
+	}
+	return fallback
 }
 
 func (s *server) handleDeleteService(w http.ResponseWriter, r *http.Request) {
@@ -862,6 +936,7 @@ func (s *server) handleDeleteService(w http.ResponseWriter, r *http.Request) {
 func (s *server) teardownService(ctx context.Context, svc Service) error {
 	if svc.engineBacked() {
 		removeReplicas(ctx, svc)
+		removeLabelled(ctx, "tarmac.pooler-of="+svc.ID) // its connection pooler (pooler.go)
 		docker(ctx, io.Discard, "rm", "-f", engineContainer(svc))
 		for v, n := range oldVolumesByNode(ctx, svc) { // left by upgrades and failovers
 			docker(withNode(ctx, n), io.Discard, "volume", "rm", v)

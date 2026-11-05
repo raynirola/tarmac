@@ -279,6 +279,9 @@ func (s *server) reportToGitHub(ctx context.Context, d Deployment, event string)
 			}
 		case "deploy.failed":
 			state, ghState, desc = "failure", "failure", firstLine(d.Error)
+		case "deploy.superseded":
+			// A newer push to the branch carries this commit too.
+			state, ghState, desc = "success", "inactive", "skipped: a newer commit was deployed instead"
 		case "deploy.rejected":
 			state, ghState, desc = "error", "error", "rejected"
 		default:
@@ -550,7 +553,7 @@ func (s *server) previewFor(ctx context.Context, base Environment, repoID int64,
 		e.ID, base.ID, repoID, pr, sha); err != nil {
 		return e, err
 	}
-	if err := s.cloneEnvironment(ctx, base, e); err != nil {
+	if err := s.cloneEnvironment(ctx, base, e, false); err != nil {
 		return e, err
 	}
 	s.auditSystem(base.project.WorkspaceID, "github.preview_create", base.project.Name+"/"+name, map[string]any{"pr": pr})

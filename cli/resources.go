@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -38,6 +39,13 @@ type service struct {
 	LinkedBy       []string          `json:"linked_by"`
 	Domains        []string          `json:"domains"`
 	Replicas       int               `json:"replicas"`
+	Port           int               `json:"port"`
+	MinReplicas    int               `json:"min_replicas"`
+	MaxReplicas    int               `json:"max_replicas"`
+	TargetCPU      int               `json:"target_cpu"`
+	TargetRPS      int               `json:"target_rps"`
+	SleepAfter     int               `json:"sleep_after_s"`
+	Sleeping       bool              `json:"sleeping"`
 	BackupSchedule string            `json:"backup_schedule"`
 	ReadReplicas   int               `json:"read_replicas"`
 	PITR           bool              `json:"pitr"`
@@ -176,7 +184,7 @@ func projectCmd(args []string) error {
 const envUsage = `usage:
   tarmac env                                  list the project's environments
   tarmac env create <name> [--from env] [--default]
-  tarmac env clone <from> <name> [--default]  copy services, variables and links; fresh databases
+  tarmac env clone <from> <name> [--default] [--data]   copy services, variables, links (--data: and database data)
   tarmac env rename <name> <new-name>         its apps' URLs follow
   tarmac env default <name>                   make it the default (short URLs, used when -e is omitted)
   tarmac env delete <name> [--yes]
@@ -190,6 +198,7 @@ func envCmd(args []string) error {
 	makeDefault := flags.Bool("default", false, "make the new environment the project's default")
 	clusterFlag := flags.String("cluster", "", "the nodes it runs on (default: the platform's default cluster; see tarmac nodes)")
 	ttl := flags.String("ttl", "", "make it a preview environment, deleted after this long (e.g. 48h, 7d)")
+	data := flags.Bool("data", false, "clone: copy the databases' data too (Postgres, MySQL), not just empty ones")
 	yes := flags.Bool("yes", false, "don't ask for confirmation")
 	pos := parseFlags(flags, args)
 	t := tf.resolve(".")
@@ -226,7 +235,7 @@ func envCmd(args []string) error {
 		}
 		var e environment
 		if err := sendJSON(http.MethodPost, t.projectPath()+"/environments",
-			map[string]any{"name": name, "from": src, "default": *makeDefault, "ttl": *ttl, "cluster": *clusterFlag}, &e); err != nil {
+			map[string]any{"name": name, "from": src, "default": *makeDefault, "ttl": *ttl, "cluster": *clusterFlag, "data": *data}, &e); err != nil {
 			return err
 		}
 		note := ""
@@ -238,7 +247,11 @@ func envCmd(args []string) error {
 		}
 		fmt.Printf("Created environment %s in %s%s.\n", e.Name, t.Project, note)
 		if src != "" {
-			fmt.Printf("Copied %s's services, variables and links; its databases are provisioning fresh and empty.\n", src)
+			if *data {
+				fmt.Printf("Copied %s's services, variables and links; its databases are provisioning, then get a copy of %s's data.\n", src, src)
+			} else {
+				fmt.Printf("Copied %s's services, variables and links; its databases are provisioning fresh and empty.\n", src)
+			}
 			fmt.Printf("Deploy apps into it with: tarmac deploy -e %s\n", e.Name)
 		}
 		return nil
@@ -389,20 +402,46 @@ func configCmd(args []string) error {
 			return err
 		}
 	} else {
-		usage := errors.New(`usage: tarmac config set start|pre-deploy|schedule|healthcheck "<value>" (empty to clear)`)
+		usage := errors.New(`usage: tarmac config set start|pre-deploy|schedule|healthcheck|port|sleep "<value>" (empty to clear)`)
 		if len(pos) < 2 || pos[0] != "set" {
 			return usage
 		}
-		field, ok := map[string]string{"start": "start_command", "pre-deploy": "pre_deploy",
-			"schedule": "schedule", "healthcheck": "healthcheck_path"}[pos[1]]
-		if !ok {
-			return usage
+		value := strings.Join(pos[2:], " ")
+		var body map[string]any
+		switch pos[1] {
+		case "port": // the port the app listens on, for images that ignore $PORT
+			n := 0
+			if value != "" {
+				var err error
+				if n, err = strconv.Atoi(value); err != nil {
+					return errors.New("usage: tarmac config set port <1-65535> (empty: $PORT, 8080)")
+				}
+			}
+			body = map[string]any{"port": n}
+		case "sleep": // scale to zero after this long without requests
+			secs := 0
+			if value != "" && value != "off" && value != "never" {
+				d, err := time.ParseDuration(value)
+				if err != nil {
+					return errors.New("usage: tarmac config set sleep <10m | 1h | off>")
+				}
+				secs = int(d.Seconds())
+			}
+			body = map[string]any{"sleep_after_s": secs}
+		default:
+			field, ok := map[string]string{"start": "start_command", "pre-deploy": "pre_deploy",
+				"schedule": "schedule", "healthcheck": "healthcheck_path"}[pos[1]]
+			if !ok {
+				return usage
+			}
+			body = map[string]any{field: value}
 		}
-		if err := sendJSON(http.MethodPatch, t.servicePath(),
-			map[string]string{field: strings.Join(pos[2:], " ")}, &svc); err != nil {
+		if err := sendJSON(http.MethodPatch, t.servicePath(), body, &svc); err != nil {
 			return err
 		}
-		if field == "schedule" {
+		if pos[1] == "sleep" {
+			fmt.Println("Saved; it applies now.")
+		} else if pos[1] == "schedule" {
 			fmt.Println("Saved; it applies from the next minute.")
 		} else {
 			fmt.Println("Saved; it applies from the next deploy (`tarmac redeploy` to apply it now).")
@@ -420,6 +459,21 @@ func configCmd(args []string) error {
 	}
 	if svc.Type == "app" {
 		fmt.Printf("healthcheck: %s\n", orNone(svc.Healthcheck))
+		port := "$PORT (8080)"
+		if svc.Port > 0 {
+			port = strconv.Itoa(svc.Port)
+		}
+		sleep := "never"
+		if svc.SleepAfter > 0 {
+			sleep = "after " + (time.Duration(svc.SleepAfter) * time.Second).String() + " without requests"
+			if svc.Sleeping {
+				sleep += " (asleep now; the next request wakes it)"
+			}
+		}
+		fmt.Printf("port:        %s\nsleep:       %s\n", port, sleep)
+	}
+	if svc.MaxReplicas > 0 {
+		fmt.Printf("autoscale:   %s\n", autoscaleText(svc))
 	}
 	for _, v := range svc.Volumes {
 		fmt.Printf("volume:      %s\n", v.Path)

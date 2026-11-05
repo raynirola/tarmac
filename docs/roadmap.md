@@ -146,6 +146,20 @@ Design: [system design §4.11](../../tarmac-paas-system-design.md). One WebSocke
 - **Dashboard**: deployment, run, service and environment pages update in place (logs appended, badges changed) and reload once when something finishes; without WebSockets they reload every few seconds as before.
 - **CLI**: `tarmac deploy`, `tarmac redeploy`, `tarmac db restart` and point-in-time restores follow the stream, falling back to polling.
 
+## Scaling and product depth ✓
+
+- **In-place scaling**: `tarmac scale` adds replicas (health-checked before they get traffic) or removes them (out of the route, then drained) without a redeploy. The edge retries another replica when one refuses a connection, or for bodiless GETs.
+- **Rolling deploys and draining**: new replicas replace old ones in the route one at a time; the previous deployment is stopped gracefully, never killed with requests in flight. Checked with 564 requests during a 3-replica redeploy: all 200.
+- **Autoscaling** (`scaling.go`): every 30 seconds, CPU per replica (against its limit) and requests per second from ClickHouse set a desired count within the bounds; up at once (one-minute cooldown), down one at a time after five minutes of low load. A deploy in progress is never interrupted: the autoscaler skips that round.
+- **Scale to zero**: idle apps (no requests for `sleep_after`) are stopped and their route marked sleeping; the edge asks the API over NATS (`tarmac.wake`) to start them and holds the request until they answer. Woken in ~0.5 s on a remote node. Concurrent requests share one wake-up; a container that can't be restarted is recreated.
+- **Prebuilt images**: `tarmac deploy --image`; nodes pull public images themselves, retried, and rollbacks pull them again.
+- **Superseded deploys**: a queued deploy is skipped when a newer one replaces what it would run (new code, an image or a rollback; config changes always apply).
+- **PgBouncer**: a pooler per Postgres database, recreated when its settings change, removed with it.
+- **Branching**: environment clones and previews can copy their databases' data (dump piped into restore, across nodes), recorded on the row so a restart mid-provisioning still copies it.
+- **OpenAPI**: generated from the router; `TestOpenAPIFile` keeps `docs/openapi.json` current.
+
+Not yet: GitHub PR previews with data (they start empty), private registries for `--image`, pruning pulled images, and SDKs or a Terraform provider built from the OpenAPI document.
+
 ## Phase 5d: Firecracker (next)
 
 Apps run as Firecracker microVMs instead of containers: OCI images converted to root filesystems, a small init, tap networking, and a node agent starting and stopping them. Firecracker needs Linux with KVM: bare-metal servers in production; locally, this Mac's VM (nested virtualization needs an M3 or later, so not the M2 Pro mini).

@@ -132,7 +132,7 @@ func (s *server) rollback(ctx context.Context, id string) (*Deployment, error) {
 		return nil, conflictf("%s is already live", id)
 	case d.Image == "" || d.Config.Variables == nil:
 		return nil, conflictf("%s never got as far as building an image, so there's nothing to roll back to", id)
-	case d.ImagePruned:
+	case d.ImagePruned && builtHere(d.Image): // a registry image is pulled again
 		hint := "redeploy that code instead"
 		if d.Git != nil {
 			hint = "deploy that commit again: tarmac github deploy " + d.Git.Short()

@@ -184,16 +184,21 @@ func preview(args []string) error {
 	tf := addTargetFlags(flags)
 	from := flags.String("from", "", "environment to clone (default: the project's default)")
 	ttl := flags.String("ttl", "48h", "how long it lives")
+	data := flags.Bool("data", false, "copy the databases' data too, not just empty ones")
 	pos := parseFlags(flags, args)
 	if len(pos) != 1 {
-		return errors.New("usage: tarmac preview <name> [--from env] [--ttl 48h]")
+		return errors.New("usage: tarmac preview <name> [--from env] [--ttl 48h] [--data]")
 	}
 	t := tf.resolve(".")
 	src := *from
 	if src == "" {
 		src = defaultEnv(t.Project)
 	}
-	return envCmd([]string{"clone", src, pos[0], "--ttl", *ttl, "-p", t.Project})
+	args = []string{"clone", src, pos[0], "--ttl", *ttl, "-p", t.Project}
+	if *data {
+		args = append(args, "--data")
+	}
+	return envCmd(args)
 }
 
 // searchLogs prints matching lines, oldest first, like a log file.

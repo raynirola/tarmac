@@ -163,7 +163,8 @@ func (s *server) deleteEnvironmentRow(ctx context.Context, id string) error {
 const serviceCols = `s.id, s.slug, s.type, s.engine, s.version, s.domain, s.start_command, s.pre_deploy,
 	s.schedule, s.healthcheck_path, s.replicas, s.backup_schedule, s.backup_retention, s.settings, s.read_replicas, s.status, s.credentials, s.container, s.host_port, s.error, s.created_at,
 	s.pitr, s.pitr_since, s.pitr_base_backup_at, COALESCE(s.node_id, ''),
-	COALESCE(s.cpu_limit, 0), COALESCE(s.memory_limit_mb, 0), s.failover, COALESCE(s.data_volume, '')`
+	COALESCE(s.cpu_limit, 0), COALESCE(s.memory_limit_mb, 0), s.failover, COALESCE(s.data_volume, ''),
+	s.port, s.min_replicas, s.max_replicas, s.target_cpu, s.target_rps, s.sleep_after_s, s.sleeping`
 
 // vault decrypts credentials as services are read (scanService is used everywhere,
 // without the server at hand). It's set once at start-up.
@@ -176,7 +177,8 @@ func scanService(row pgx.Row, extra ...any) (Service, error) {
 	err := row.Scan(append([]any{&svc.ID, &svc.Name, &svc.Type, &svc.Engine, &svc.Version, &domain, &svc.StartCommand,
 		&svc.PreDeploy, &svc.Schedule, &svc.HealthcheckPath, &svc.Replicas, &svc.BackupSchedule, &svc.BackupRetention, &svc.SettingOverrides, &svc.ReadReplicas, &svc.Status, &creds, &svc.Container, &svc.HostPort, &svc.Error, &svc.CreatedAt,
 		&svc.PITR, &svc.PITRSince, &svc.PITRBaseBackupAt, &svc.NodeID,
-		&svc.CPULimit, &svc.MemoryLimitMB, &svc.Failover, &svc.DataVolume}, extra...)...)
+		&svc.CPULimit, &svc.MemoryLimitMB, &svc.Failover, &svc.DataVolume,
+		&svc.Port, &svc.MinReplicas, &svc.MaxReplicas, &svc.TargetCPU, &svc.TargetRPS, &svc.SleepAfter, &svc.Sleeping}, extra...)...)
 	if err != nil {
 		return svc, notFound(err)
 	}
@@ -320,6 +322,12 @@ type serviceSettings struct {
 	CPULimit        *float64          `json:"cpu_limit"`        // cores; 0 resets to the default
 	MemoryLimitMB   *int              `json:"memory_limit_mb"`  // 0 resets to the default
 	Failover        *bool             `json:"failover"`         // databases with read replicas
+	Port            *int              `json:"port"`             // apps: the port they listen on (0: $PORT, 8080)
+	MinReplicas     *int              `json:"min_replicas"`     // autoscaling bounds; max 0 turns it off
+	MaxReplicas     *int              `json:"max_replicas"`
+	TargetCPU       *int              `json:"target_cpu"`    // % of the CPU limit per replica (0: 70)
+	TargetRPS       *int              `json:"target_rps"`    // requests per second per replica (0: not used)
+	SleepAfter      *int              `json:"sleep_after_s"` // apps: seconds without requests before sleeping (0: never)
 }
 
 func (s *server) updateServiceSettings(ctx context.Context, id string, set serviceSettings) error {
@@ -331,9 +339,13 @@ func (s *server) updateServiceSettings(ctx context.Context, id string, set servi
 			read_replicas = COALESCE($10, read_replicas),
 			cpu_limit = CASE WHEN $11::real IS NULL THEN cpu_limit WHEN $11 = 0 THEN NULL ELSE $11 END,
 			memory_limit_mb = CASE WHEN $12::int IS NULL THEN memory_limit_mb WHEN $12 = 0 THEN NULL ELSE $12 END,
-			failover = COALESCE($13, failover) WHERE id = $1`,
+			failover = COALESCE($13, failover), port = COALESCE($14, port),
+			min_replicas = COALESCE($15, min_replicas), max_replicas = COALESCE($16, max_replicas),
+			target_cpu = COALESCE($17, target_cpu), target_rps = COALESCE($18, target_rps),
+			sleep_after_s = COALESCE($19, sleep_after_s) WHERE id = $1`,
 		id, set.StartCommand, set.PreDeploy, set.Schedule, set.HealthcheckPath, set.Replicas, set.BackupSchedule, set.BackupRetention,
-		set.Settings, set.ReadReplicas, set.CPULimit, set.MemoryLimitMB, set.Failover)
+		set.Settings, set.ReadReplicas, set.CPULimit, set.MemoryLimitMB, set.Failover, set.Port,
+		set.MinReplicas, set.MaxReplicas, set.TargetCPU, set.TargetRPS, set.SleepAfter)
 	return err
 }
 

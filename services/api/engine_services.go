@@ -173,8 +173,18 @@ func (s *server) provisionEngine(id string) {
 			slog.Error("starting read replicas", "service", id, "err", err)
 		}
 	}
+	s.copyBranchData(ctx, id) // a clone with data gets it before it's reported ready
+	if svc, err := s.serviceByID(ctx, id); err == nil && poolingOn(svc) {
+		if _, err := s.syncPooler(ctx, svc); err != nil {
+			slog.Error("starting the connection pooler", "service", id, "err", err)
+		}
+	}
 	redeployUsers()
-	if err := s.setServiceState(ctx, id, svcReady, ""); err != nil {
+	note := ""
+	if v, ok := s.branchErrors.LoadAndDelete(id); ok {
+		note = v.(string)
+	}
+	if err := s.setServiceState(ctx, id, svcReady, note); err != nil {
 		slog.Error("marking ready", "service", id, "err", err)
 		return
 	}

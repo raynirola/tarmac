@@ -395,7 +395,11 @@ var copySlots = make(chan struct{}, 2)
 
 // ensureImage copies an image built here to a remote node, if it isn't there yet. The
 // copy is compressed (docker load takes gzip), checked, and retried if it fails.
+// Registry images (deployed with --image) are pulled by the node instead.
 func ensureImage(ctx context.Context, n *node, image string, log io.Writer) error {
+	if !builtHere(image) {
+		return pullImage(ctx, n, image, log)
+	}
 	if !n.remote() {
 		return nil
 	}

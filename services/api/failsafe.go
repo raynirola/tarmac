@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -110,6 +111,7 @@ func (s *server) resumeInterrupted(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	defer s.sweepOrphans(ctx)
 	for _, p := range list {
 		removeDeploymentContainers(ctx, p.id)
 		if err := s.resumeOne(ctx, p.id, p.plan); err != nil {
@@ -162,6 +164,42 @@ func (s *server) resumeOne(ctx context.Context, id string, raw []byte) error {
 	slog.Info("resuming an interrupted deployment", "id", id, "service", d.ServiceID)
 	s.launch(d, d.ServiceID, plan)
 	return nil
+}
+
+// sweepOrphans removes app and worker containers whose deployment no longer runs: a
+// previous deployment whose drain a restart cut short, say. Live and in-flight
+// deployments' containers stay, and so do job runs (handled with interrupted work).
+func (s *server) sweepOrphans(ctx context.Context) {
+	keep := map[string]bool{}
+	rows, err := s.db.Query(ctx, `SELECT id FROM deployments WHERE status IN ('live', 'queued', 'building', 'deploying')`)
+	if err != nil {
+		return
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return
+	}
+	for _, id := range ids {
+		keep[id] = true
+	}
+	onEachNode(ctx, func(nctx context.Context) {
+		out, err := dockerOutput(nctx, "ps", "-a", "--filter", "label=tarmac.deployment",
+			"--format", `{{.Names}}	{{.Label "tarmac.deployment"}}	{{.Label "tarmac.run"}}`)
+		if err != nil || out == "" {
+			return
+		}
+		var gone []string
+		for _, line := range strings.Split(out, "\n") {
+			f := fields(line, 3)
+			if f[2] == "" && f[1] != "" && !keep[f[1]] {
+				gone = append(gone, f[0])
+			}
+		}
+		if len(gone) > 0 {
+			slog.Info("removing containers of deployments that no longer run", "containers", gone)
+			docker(nctx, io.Discard, append([]string{"rm", "-f"}, gone...)...)
+		}
+	})
 }
 
 // restoreSource unpacks an archived source into a fresh build directory.

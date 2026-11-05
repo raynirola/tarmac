@@ -10,3 +10,6 @@ target/
 var/
 .docker/.token_seed*
 .docker/buildx/
+/cli/cli
+/services/api/api
+/services/edge/edge

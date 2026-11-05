@@ -47,6 +47,9 @@ func (postgres) Settings() []Setting {
 		{Key: "idle_in_transaction_session_timeout", Default: "0", Pattern: duration, Description: "End sessions left idle inside a transaction; 0 for never"},
 		{Key: "log_min_duration_statement", Default: "-1", Pattern: `^(-1|[0-9]+(ms|s|min)?)$`, Description: "Log statements slower than this; -1 for none"},
 		{Key: "query_stats", Default: "off", Choices: []string{"off", "on"}, Description: "Track query performance with pg_stat_statements (restarts the database)"},
+		{Key: "pooling", Default: "off", Choices: []string{"off", "on"}, Description: "Run PgBouncer at <name>-pooler; linked services get DATABASE_POOL_URL"},
+		{Key: "pool_mode", Default: "transaction", Choices: []string{"transaction", "session"}, Description: "transaction: a server connection per transaction (most sharing); session: per client connection"},
+		{Key: "pool_size", Default: "20", Pattern: `^[1-9][0-9]{0,3}$`, Description: "Server connections the pooler keeps open (keep under max_connections)"},
 	}
 }
 
@@ -58,7 +61,7 @@ func (postgres) ApplyCommands(c Credentials, s map[string]string) [][]string {
 	}
 	var cmds [][]string
 	for _, st := range (postgres{}).Settings() {
-		if st.Key == "query_stats" {
+		if st.Key == "query_stats" || poolerSettings[st.Key] {
 			continue
 		}
 		cmds = append(cmds, sql(fmt.Sprintf("ALTER SYSTEM SET %s = '%s'", st.Key, s[st.Key]))) // values match a Pattern: no quotes
@@ -73,6 +76,33 @@ func (postgres) ApplyCommands(c Credentials, s map[string]string) [][]string {
 		cmds = append(cmds, sql("CREATE EXTENSION IF NOT EXISTS pg_stat_statements"))
 	}
 	return cmds
+}
+
+// poolerSettings configure PgBouncer, not Postgres.
+var poolerSettings = map[string]bool{"pooling": true, "pool_mode": true, "pool_size": true}
+
+const pgbouncerImage = "edoburu/pgbouncer:v1.25.2-p0"
+
+func (postgres) PoolerContainer(c Credentials, primaryHost string, port int, s map[string]string) Container {
+	return Container{
+		Image: pgbouncerImage,
+		Port:  5432,
+		Env: map[string]string{
+			"DB_HOST": primaryHost, "DB_PORT": strconv.Itoa(port), "DB_USER": c["user"], "DB_PASSWORD": c["password"], "DB_NAME": c["database"],
+			"AUTH_TYPE": "scram-sha-256", "POOL_MODE": s["pool_mode"], "DEFAULT_POOL_SIZE": s["pool_size"],
+			"MAX_CLIENT_CONN": "1000", "MAX_PREPARED_STATEMENTS": "200", // prepared statements work in transaction mode too
+			"IGNORE_STARTUP_PARAMETERS": "extra_float_digits,options", "LISTEN_PORT": "5432",
+		},
+	}
+}
+
+func (p postgres) PoolerEnv(c Credentials, host string, port int) map[string]string {
+	return map[string]string{
+		"DATABASE_POOL_URL": p.URL(c, host, port),
+		"PGHOST_POOL":       host,
+		"DB_POOL_HOST":      host, // Laravel: point DB_HOST at it to pool every query
+		"DB_POOL_PORT":      strconv.Itoa(port),
+	}
 }
 
 func (postgres) PendingRestart(c Credentials) []string {

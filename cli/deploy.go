@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"compress/gzip"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -38,7 +39,24 @@ func deploy(args []string) error {
 	flags := flag.NewFlagSet("deploy", flag.ExitOnError)
 	tf := addTargetFlags(flags)
 	worker := flags.Bool("worker", false, "create the service as a worker (no HTTP) if it doesn't exist")
+	image := flags.String("image", "", "deploy a prebuilt image from a registry instead of a folder, e.g. nginx:1.27")
 	pos := parseFlags(flags, args)
+	typ := "app"
+	if *worker {
+		typ = "worker"
+	}
+	if *image != "" {
+		if len(pos) > 0 {
+			return errors.New("usage: tarmac deploy --image <image> [-p project] [-s service]   (no folder)")
+		}
+		t := tf.resolve(".")
+		fmt.Printf("Deploying image %s to %s\n", *image, t)
+		var d deployment
+		if err := sendJSON(http.MethodPost, t.servicePath()+"/deploy-image?create=1&type="+typ, map[string]string{"image": *image}, &d); err != nil {
+			return err
+		}
+		return follow(d)
+	}
 	dir := "."
 	if len(pos) > 0 {
 		dir = pos[0]
@@ -58,10 +76,6 @@ func deploy(args []string) error {
 	}
 	fmt.Printf("Deploying %s to %s (%d files)\n", abs, t, len(files))
 
-	typ := "app"
-	if *worker {
-		typ = "worker"
-	}
 	pr, pw := io.Pipe()
 	go func() { pw.CloseWithError(writeTarGz(pw, abs, files)) }()
 	resp, err := http.Post(apiURL+t.servicePath()+"/deployments?create=1&type="+typ, "application/gzip", pr)

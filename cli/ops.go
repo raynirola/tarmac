@@ -123,20 +123,72 @@ func scale(args []string) error {
 		return errors.New("usage: tarmac scale <replicas>")
 	}
 	t := tf.resolve(".")
+	fmt.Printf("Scaling %s to %d replica(s)...\n", t, n)
 	var svc service
-	if err := sendJSON(http.MethodPatch, t.servicePath(), map[string]int{"replicas": n}, &svc); err != nil {
+	if err := sendJSON(http.MethodPost, t.servicePath()+"/scale", map[string]int{"replicas": n}, &svc); err != nil {
 		return err
 	}
 	if svc.Live == nil {
 		fmt.Printf("%s will run %d replica(s) from its first deploy.\n", t, n)
 		return nil
 	}
-	fmt.Printf("Scaling %s to %d replica(s)...\n", t, n)
-	var d deployment
-	if err := sendJSON(http.MethodPost, t.servicePath()+"/redeploy", nil, &d); err != nil {
-		return err
+	fmt.Printf("✓ %s runs %d replica(s), with no restart.\n", t, n)
+	return nil
+}
+
+// autoscale sets autoscaling bounds and targets, or turns it off.
+func autoscale(args []string) error {
+	flags := flag.NewFlagSet("autoscale", flag.ExitOnError)
+	tf := addTargetFlags(flags)
+	lo := flags.Int("min", 1, "fewest replicas")
+	hi := flags.Int("max", 0, "most replicas")
+	cpu := flags.Int("cpu", 0, "target CPU per replica, % of its limit (default 70)")
+	rps := flags.Int("rps", 0, "target requests per second per replica (apps; default: CPU only)")
+	pos := parseFlags(flags, args)
+	usage := errors.New("usage: tarmac autoscale --min 1 --max 5 [--cpu 70] [--rps 50] | tarmac autoscale off | tarmac autoscale")
+	t := tf.resolve(".")
+	var svc service
+	switch {
+	case len(pos) == 1 && pos[0] == "off":
+		if err := sendJSON(http.MethodPatch, t.servicePath(), map[string]int{"max_replicas": 0}, &svc); err != nil {
+			return err
+		}
+		fmt.Printf("Autoscaling is off; %s stays at %d replica(s).\n", t, max(svc.Replicas, 1))
+		return nil
+	case len(pos) > 0:
+		return usage
+	case *hi == 0:
+		if err := getJSON(t.servicePath(), &svc); err != nil {
+			return err
+		}
+		if svc.MaxReplicas == 0 {
+			fmt.Printf("Autoscaling is off for %s (%d replica(s)). Turn it on with --min and --max.\n", t, max(svc.Replicas, 1))
+			return nil
+		}
+	default:
+		if err := sendJSON(http.MethodPatch, t.servicePath(), map[string]int{"min_replicas": *lo, "max_replicas": *hi,
+			"target_cpu": *cpu, "target_rps": *rps}, &svc); err != nil {
+			return err
+		}
 	}
-	return follow(d)
+	fmt.Printf("%s autoscales: %s; now at %d replica(s).\n", t, autoscaleText(svc), max(svc.Replicas, 1))
+	return nil
+}
+
+func autoscaleText(svc service) string {
+	cpu := cmpOr(svc.TargetCPU, 70)
+	text := fmt.Sprintf("%d to %d replicas, aiming for %d%% CPU", max(svc.MinReplicas, 1), svc.MaxReplicas, cpu)
+	if svc.TargetRPS > 0 {
+		text += fmt.Sprintf(" and %d requests/s per replica", svc.TargetRPS)
+	}
+	return text
+}
+
+func cmpOr(v, fallback int) int {
+	if v == 0 {
+		return fallback
+	}
+	return v
 }
 
 func limits(args []string) error {

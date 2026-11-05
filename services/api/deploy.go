@@ -22,6 +22,7 @@ import (
 )
 
 const (
+	maxReplicas      = 10
 	appPort          = 8080 // apps listen on $PORT, which is always this inside the container
 	hostPortMin      = 20000
 	hostPortMax      = 29999
@@ -42,6 +43,7 @@ type deployPlan struct {
 	PromotedFrom string        `json:"promoted_from,omitempty"`
 	Git          *GitCommit    `json:"git,omitempty"`     // the commit, for deployments from GitHub
 	Resumes      int           `json:"resumes,omitempty"` // times an API restart interrupted it (failsafe.go)
+	Pull         bool          `json:"pull,omitempty"`    // Image is a registry image to pull (image.go)
 }
 
 type inFlightDeploy struct {
@@ -154,6 +156,15 @@ func (s *server) runDeployment(ctx context.Context, d Deployment, serviceID stri
 	unlock, err := s.lockService(ctx, serviceID)
 	if err == nil {
 		defer unlock()
+		// A newer deploy of new code (or of an explicit image) makes this one moot: e.g.
+		// three pushes in a row build only the last.
+		if newer := s.supersededBy(bg, d); newer != "" {
+			msg := "skipped: deployment " + newer + " is newer"
+			log.step("%s", msg)
+			s.setStatus(bg, d.ID, statusCancelled, msg)
+			s.notifyDeployment(bg, d, "deploy.superseded", fmt.Sprintf("deploy %s skipped: %s is newer", d.ID, newer), map[string]any{"newer": newer})
+			return
+		}
 		err = s.deploy(ctx, d, serviceID, plan, log)
 	}
 	if err == nil {
@@ -219,6 +230,7 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 		if _, err := s.db.Exec(ctx, `UPDATE deployments SET source_key = $2 WHERE id = $1 AND source_key = ''`, d.ID, live.SourceKey); err != nil {
 			return err
 		}
+	case plan.Pull: // the reason line says which image
 	default:
 		log.step("restoring image %s and the configuration of deployment %s", image, d.RollbackOf)
 	}
@@ -311,7 +323,7 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 	// app, is what failed (a container vanished, a node didn't answer), on a fresh placement.
 	for attempt := 1; ; attempt++ {
 		var instances []Instance
-		instances, err = s.startReplicas(ctx, d, svc, image, container, envFile, vols, cfg, placement, log)
+		instances, err = s.startReplicas(ctx, d, svc, image, container, envFile, vols, cfg, placement, previous, log)
 		if err == nil {
 			d.Instances = instances
 			break
@@ -338,6 +350,10 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 
 	// Switching traffic isn't cancellable: once the route moves, finish the job.
 	bg := context.WithoutCancel(ctx)
+	if svc.Sleeping { // a new deployment is awake
+		s.db.Exec(bg, `UPDATE services SET sleeping = false WHERE id = $1`, svc.ID)
+		svc.Sleeping = false
+	}
 	if svc.Type == typeApp {
 		if err := s.putRoutes(bg, svc, d); err != nil {
 			return err
@@ -347,8 +363,9 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 		return err
 	}
 	if previous.ID != "" {
-		log.step("removing previous deployment %s", previous.ID)
-		removeDeploymentContainers(bg, previous.ID)
+		// Off the route already; it gets to finish what it's serving (drain, scaling.go).
+		log.step("draining previous deployment %s (in-flight requests finish, then it stops)", previous.ID)
+		go drainDeployment(bg, previous.ID)
 	}
 	s.pruneVolumes(bg, svc)
 	if svc.Type == typeApp {
@@ -361,9 +378,17 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 
 // startReplicas starts a deployment's containers on their nodes and waits until each is
 // healthy: an app answers HTTP, a worker stays up.
-func (s *server) startReplicas(ctx context.Context, d Deployment, svc Service, image, container, envFile string, vols []Volume, cfg *DeployConfig, placement []*node, log deployLog) ([]Instance, error) {
+// An app replacing a live deployment of several replicas rolls: as each new replica turns
+// healthy it takes one old replica's place in the route, so traffic moves over gradually.
+func (s *server) startReplicas(ctx context.Context, d Deployment, svc Service, image, container, envFile string, vols []Volume, cfg *DeployConfig, placement []*node, previous Deployment, log deployLog) (instances []Instance, err error) {
 	replicas := len(placement)
-	var instances []Instance
+	rolling := svc.Type == typeApp && previous.ID != "" && len(previous.Instances) > 1 && replicas > 1 && !svc.Sleeping
+	rolled := false
+	defer func() {
+		if err != nil && rolled { // back to the previous deployment alone
+			s.putRoutes(context.WithoutCancel(ctx), svc, previous)
+		}
+	}()
 	for i := range replicas {
 		name := container
 		if i > 0 {
@@ -384,14 +409,13 @@ func (s *server) startReplicas(ctx context.Context, d Deployment, svc Service, i
 			return nil, err
 		}
 	}
-	for _, in := range instances {
-		var err error
+	for i, in := range instances {
 		if svc.Type == typeApp {
 			check := "any HTTP response on /"
 			if svc.HealthcheckPath != "" {
 				check = "a 2xx or 3xx from " + svc.HealthcheckPath
 			}
-			log.step("waiting for %s to answer HTTP on $PORT (%d): %s", in.Container, appPort, check)
+			log.step("waiting for %s to answer HTTP on port %d: %s", in.Container, svc.listenPort(), check)
 			err = waitHealthy(withNode(ctx, fleet.node(in.Node)), in.Container, hostPortAddr(fleet.node(in.Node), in.HostPort), svc.HealthcheckPath)
 		} else {
 			log.step("checking %s stays up for %s", in.Container, workerSettle)
@@ -400,8 +424,35 @@ func (s *server) startReplicas(ctx context.Context, d Deployment, svc Service, i
 		if err != nil {
 			return nil, err
 		}
+		if rolling && i < replicas-1 {
+			mixed := previous
+			mixed.Instances = append(slices.Clone(instances[:i+1]), previous.Instances[min(i+1, len(previous.Instances)):]...)
+			if err := s.putRoutes(context.WithoutCancel(ctx), svc, mixed); err == nil {
+				rolled = true
+				log.step("rolling: %d of %d new replicas serving", i+1, replicas)
+			}
+		}
 	}
 	return instances, nil
+}
+
+// replacingTriggers are deployments that set what a service runs regardless of what came
+// before them: new code, a given image, or a rollback. Config changes and redeploys reuse
+// the live image, so they never make an earlier build moot.
+var replacingTriggers = []string{"upload", "github", "rebuild", "promote", triggerImage, "rollback"}
+
+// supersededBy is a newer deployment of d's service that replaces what d would run, if
+// one is waiting, running or already done.
+func (s *server) supersededBy(ctx context.Context, d Deployment) string {
+	if !slices.Contains(replacingTriggers, d.Trigger) {
+		return "" // a config change still has to apply
+	}
+	var id string
+	s.db.QueryRow(ctx, `SELECT n.id FROM deployments n, deployments d
+		WHERE d.id = $1 AND n.service_id = d.service_id AND n.created_at > d.created_at
+		AND n.trigger = ANY($2) AND n.status IN ('queued', 'building', 'deploying', 'live', 'superseded')
+		ORDER BY n.created_at DESC LIMIT 1`, d.ID, replacingTriggers).Scan(&id)
+	return id
 }
 
 // currentConfig is what a service would deploy with now.
@@ -566,7 +617,7 @@ func (s *server) start(ctx context.Context, d Deployment, svc Service, image, co
 		}
 		// Loopback here (the edge router reaches it, other containers can't); on a remote
 		// node, its VM-network address, which the edge reaches through the SSH tunnel.
-		run := append(slices.Clone(args), "-p", fmt.Sprintf("%s:%d:%d", publishIP(nodeOrLocal(ctx)), port, appPort))
+		run := append(slices.Clone(args), "-p", fmt.Sprintf("%s:%d:%d", publishIP(nodeOrLocal(ctx)), port, svc.listenPort()))
 		if err = docker(ctx, log, append(run, cmd...)...); err == nil {
 			return port, nil
 		}

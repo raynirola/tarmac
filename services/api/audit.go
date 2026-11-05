@@ -19,11 +19,14 @@ import (
 
 // router registers handlers with authentication and auditing.
 type router struct {
-	mux *http.ServeMux
-	s   *server
+	mux      *http.ServeMux
+	s        *server
+	patterns []string // every route, for the OpenAPI document
 }
 
 func (rt *router) HandleFunc(pattern string, h http.HandlerFunc) {
+	rt.patterns = append(rt.patterns, pattern)
+	rt.s.apiPatterns = rt.patterns
 	rt.mux.HandleFunc(pattern, rt.s.protect(pattern, rt.s.audited(pattern, h)))
 }
 
@@ -45,6 +48,8 @@ var auditActions = map[string]string{
 	"POST /v1/projects/{project}/environments/{env}/services/{service}/deployments":          "deploy",
 	"POST /v1/projects/{project}/environments/{env}/services/{service}/restart":              "service.restart",
 	"POST /v1/projects/{project}/environments/{env}/services/{service}/redeploy":             "deployment.redeploy",
+	"POST /v1/projects/{project}/environments/{env}/services/{service}/deploy-image":         "deploy.image",
+	"POST /v1/projects/{project}/environments/{env}/services/{service}/scale":                "service.scale",
 	"POST /v1/projects/{project}/environments/{env}/services/{service}/rebuild":              "deployment.rebuild",
 	"POST /v1/projects/{project}/environments/{env}/services/{service}/runs":                 "job.run",
 	"POST /v1/projects/{project}/environments/{env}/services/{service}/volumes":              "volume.add",

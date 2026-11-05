@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -30,6 +31,7 @@ type route struct {
 	Service    string   `json:"service"`
 	Deployment string   `json:"deployment"`
 	Targets    []string `json:"targets"`
+	Sleeping   bool     `json:"sleeping,omitempty"` // stopped while idle: wake it first
 }
 
 type liveRoute struct {
@@ -38,10 +40,16 @@ type liveRoute struct {
 	next    atomic.Uint32
 }
 
-// pick round-robins across the deployment's replicas.
-func (r *liveRoute) pick() (*httputil.ReverseProxy, string) {
-	i := int(r.next.Add(1)) % len(r.proxies)
-	return r.proxies[i], r.Targets[i]
+// pick round-robins across the deployment's replicas. It returns the order to try them
+// in: the next one first, then the others, for retrying a replica that doesn't answer.
+func (r *liveRoute) pick() []int {
+	n := len(r.proxies)
+	first := int(r.next.Add(1)) % n
+	order := make([]int, n)
+	for i := range order {
+		order[i] = (first + i) % n
+	}
+	return order
 }
 
 type routeTable struct {
@@ -76,7 +84,7 @@ func (t *routeTable) follow(w jetstream.KeyWatcher) {
 		if e.Operation() == jetstream.KeyValuePut {
 			if r := parseRoute(e.Value()); r != nil {
 				t.routes[e.Key()] = r
-				slog.Info("route set", "host", e.Key(), "deployment", r.Deployment, "replicas", len(r.Targets))
+				slog.Info("route set", "host", e.Key(), "deployment", r.Deployment, "replicas", len(r.Targets), "sleeping", r.Sleeping)
 			}
 		} else {
 			delete(t.routes, e.Key())
@@ -91,7 +99,7 @@ func parseRoute(value []byte) *liveRoute {
 	if err := json.Unmarshal(value, &r); err != nil {
 		r = route{Targets: []string{string(value)}} // pre-replica routes were a bare host:port
 	}
-	if len(r.Targets) == 0 {
+	if len(r.Targets) == 0 && !r.Sleeping {
 		return nil
 	}
 	lr := &liveRoute{route: r}
@@ -139,9 +147,69 @@ func newProxy(target string) *httputil.ReverseProxy {
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			slog.Warn("upstream error", "host", r.Host, "target", target, "err", err)
+			// Another replica can take a request nothing was sent for yet: one that
+			// couldn't connect (a replica being drained or restarted), or one without a body.
+			if next, ok := r.Context().Value(retryKey{}).(func() bool); ok && retryable(r, err) && next() {
+				return
+			}
 			http.Error(w, "tarmac edge: the app isn't responding", http.StatusBadGateway)
 		},
 	}
+}
+
+type retryKey struct{}
+
+func retryable(r *http.Request, err error) bool {
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
+		return true // nothing reached the app
+	}
+	return (r.Body == nil || r.Body == http.NoBody) && (r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions)
+}
+
+// serve proxies to a route's replicas, trying the next if one doesn't answer. It returns
+// the target that served.
+func serve(rt *liveRoute, w http.ResponseWriter, r *http.Request) string {
+	order := rt.pick()
+	i := 0
+	served := rt.Targets[order[0]]
+	var next func() bool
+	next = func() bool {
+		i++
+		if i >= len(order) {
+			return false
+		}
+		served = rt.Targets[order[i]]
+		rt.proxies[order[i]].ServeHTTP(w, r)
+		return true
+	}
+	r = r.WithContext(context.WithValue(r.Context(), retryKey{}, next))
+	rt.proxies[order[0]].ServeHTTP(w, r)
+	return served
+}
+
+// waker asks the API to wake sleeping apps, and holds requests until they're up.
+type waker struct {
+	nc    *nats.Conn
+	table *routeTable
+}
+
+const wakeTimeout = 90 * time.Second
+
+// wake returns the route of a woken app, or nil with a message for the client.
+func (wk *waker) wake(rt *liveRoute) (*liveRoute, string) {
+	msg, err := wk.nc.Request("tarmac.wake", []byte(rt.Service), wakeTimeout)
+	if err != nil {
+		return nil, "the platform didn't answer: " + err.Error()
+	}
+	if text, ok := strings.CutPrefix(string(msg.Data), "error: "); ok {
+		return nil, text
+	}
+	woken := parseRoute(msg.Data)
+	if woken == nil || woken.Sleeping || len(woken.Targets) == 0 {
+		return nil, "it has no replicas to wake"
+	}
+	return woken, ""
 }
 
 // accessLog is one request, published to "edge.access" for the API to store.
@@ -210,6 +278,7 @@ func main() {
 	domain := env("APPS_DOMAIN", "localhost")
 	t := &routeTable{routes: map[string]*liveRoute{}, suffix: "." + domain}
 	go t.follow(watcher)
+	wk := &waker{nc: nc, table: t}
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := strings.ToLower(r.Host)
@@ -221,10 +290,19 @@ func main() {
 			http.Error(w, fmt.Sprintf("tarmac edge: no live app at %s (apps are served at <app>.%s and their custom domains; the dashboard is at http://localhost:8080)", host, domain), http.StatusNotFound)
 			return
 		}
-		proxy, target := rt.pick()
-		rec := &recorder{ResponseWriter: w}
 		start := time.Now()
-		proxy.ServeHTTP(rec, r)
+		if rt.Sleeping {
+			woken, problem := wk.wake(rt)
+			if woken == nil {
+				slog.Warn("waking an app", "host", host, "problem", problem)
+				http.Error(w, "tarmac edge: the app is asleep and couldn't be woken: "+problem, http.StatusServiceUnavailable)
+				return
+			}
+			slog.Info("woke an app", "host", host, "in", time.Since(start).Round(time.Millisecond))
+			rt = woken
+		}
+		rec := &recorder{ResponseWriter: w}
+		target := serve(rt, rec, r)
 		client, _, _ := net.SplitHostPort(r.RemoteAddr)
 		line, _ := json.Marshal(accessLog{
 			TS: start.UTC(), Service: rt.Service, Deployment: rt.Deployment, Host: host, Method: r.Method,

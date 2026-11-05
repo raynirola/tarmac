@@ -161,6 +161,15 @@ type Replicable interface {
 	ReplicaEnv(c Credentials, host string, port int) map[string]string
 }
 
+// Poolable is optionally implemented by engines that can run a connection pooler in
+// front of the server (PgBouncer for Postgres), turned on by their "pooling" setting.
+type Poolable interface {
+	// PoolerContainer runs the pooler for the server reachable at primaryHost:port.
+	PoolerContainer(c Credentials, primaryHost string, port int, s map[string]string) Container
+	// PoolerEnv returns the variables for reaching the pooler at host:port.
+	PoolerEnv(c Credentials, host string, port int) map[string]string
+}
+
 // PointInTime is optionally implemented by engines that can be restored to any moment:
 // they ship their write-ahead log continuously to an archive in object storage, plus
 // periodic base backups. Restores always go to a new database, recovered from a base
