@@ -85,3 +85,29 @@ func TestMonotoneNeverOvershoots(t *testing.T) {
 		t.Errorf("fmtSmall CPU = %q", got)
 	}
 }
+
+func TestVolumeSizes(t *testing.T) {
+	for in, want := range map[string]int64{"0B": 0, "29.83kB": 29830, "1.2GB": 1_200_000_000, "512MB": 512_000_000} {
+		if got, ok := parseDockerSize(in); !ok || got != want {
+			t.Errorf("parseDockerSize(%q) = %d, %v; want %d", in, got, ok, want)
+		}
+	}
+	if _, ok := parseDockerSize("N/A"); ok {
+		t.Error("N/A should not parse")
+	}
+	v := Volume{SizeMB: 5000, UsedBytes: 4_600_000_000}
+	if v.Size() != "5 GB" || v.UsedPct() != 92 {
+		t.Errorf("Size %q, UsedPct %v", v.Size(), v.UsedPct())
+	}
+	if (Volume{SizeMB: 500, UsedBytes: -1}).UsedPct() != -1 || (Volume{SizeMB: 1500}).Size() != "1.5 GB" {
+		t.Error("unmeasured or fractional sizes")
+	}
+	for in, want := range map[string]int{"": 0, "5": 5000, "0.5": 500} {
+		if got, err := formSizeMB(in); err != nil || got != want {
+			t.Errorf("formSizeMB(%q) = %d, %v", in, got, err)
+		}
+	}
+	if defaultVolumeName("web", "/var/www/storage") != "web-var-www-storage" {
+		t.Error(defaultVolumeName("web", "/var/www/storage"))
+	}
+}

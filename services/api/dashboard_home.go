@@ -223,7 +223,7 @@ const homeHTML = `{{define "content"}}
 </table></div>{{end}}
 {{else}}
 <div class="card empty">
-  <p><strong>No projects yet.</strong> Create one with New project, then add an app and deploy it from a folder, a Git repository or GitHub.</p>
+  <p><strong>No projects yet.</strong> Create one with New project, then add an app and deploy it from GitHub, a Git repository, an image or the CLI.</p>
   <p class="muted">Or, from any app folder: <code>tarmac deploy</code></p>
 </div>
 {{end}}

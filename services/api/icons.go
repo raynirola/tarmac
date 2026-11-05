@@ -35,7 +35,7 @@ var icons = map[string]string{
 	"rust": "rust/rust-original", "java": "java/java-original", "elixir": "elixir/elixir-original",
 	"dotnet": "dotnetcore/dotnetcore-original", "static": "html5/html5-original", "docker": "docker/docker-original",
 	"postgres": "postgresql/postgresql-original", "mysql": "mysql/mysql-original", "redis": "redis/redis-original",
-	"rabbitmq": "rabbitmq/rabbitmq-original",
+	"rabbitmq": "rabbitmq/rabbitmq-original", "mongodb": "mongodb/mongodb-original",
 }
 
 // runtimeFromInfo reads Railpack's build info: the provider it detected, refined by the

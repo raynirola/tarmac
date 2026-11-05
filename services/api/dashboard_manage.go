@@ -7,7 +7,6 @@ package main
 
 import (
 	"archive/tar"
-	"archive/zip"
 	"bytes"
 	"cmp"
 	"compress/gzip"
@@ -18,12 +17,11 @@ import (
 	"html/template"
 	"io"
 	"io/fs"
-	"mime/multipart"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -58,6 +56,7 @@ func (s *server) manageRoutes(mux *router) {
 	mux.HandleFunc(svc+"/links/{target}/remove", s.simpleAction(s.handleUnlink, "Unlinked."))
 	mux.HandleFunc(svc+"/volumes", s.actionAddVolume)
 	mux.HandleFunc(svc+"/volumes/remove", s.simpleAction(s.handleRemoveVolume, "Volume removed; its data is deleted."))
+	mux.HandleFunc(svc+"/volumes/update", s.actionUpdateVolume)
 	mux.HandleFunc(svc+"/domains", s.actionAddDomain)
 	mux.HandleFunc(svc+"/domains/{hostname}/remove", s.simpleAction(s.handleRemoveDomain, "Domain removed."))
 	mux.HandleFunc(svc+"/alerts", s.actionAddAlert)
@@ -282,6 +281,16 @@ func (s *server) actionCreateService(w http.ResponseWriter, r *http.Request) {
 		done(w, r, pathURL(r)+"/services/new?kind="+url.QueryEscape(kind), err, "")
 		return
 	}
+	if p := strings.TrimSpace(r.FormValue("volume_path")); p != "" && runsCode(kind) {
+		mb, err := formSizeMB(r.FormValue("volume_size_gb"))
+		if err == nil {
+			err = s.addVolume(r.Context(), svc, p, "", mb)
+		}
+		if err != nil {
+			done(w, r, pathURL(r)+"/"+svc.Name+"#volumes", err, "")
+			return
+		}
+	}
 	msg := "Created " + svc.Name + ". Deploy its code below."
 	if svc.Engine != "" {
 		msg = "Creating " + svc.Name + "; it's ready in a few seconds."
@@ -449,8 +458,32 @@ func (s *server) actionLink(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) actionAddVolume(w http.ResponseWriter, r *http.Request) {
-	err := s.viaAPI(r, s.handleAddVolume, map[string]string{"path": strings.TrimSpace(r.FormValue("path"))}, nil)
+	mb, err := formSizeMB(r.FormValue("size_gb"))
+	if err == nil {
+		err = s.viaAPI(r, s.handleAddVolume, map[string]any{"path": strings.TrimSpace(r.FormValue("path")),
+			"name": strings.TrimSpace(r.FormValue("name")), "size_mb": mb}, nil)
+	}
 	done(w, r, pathURL(r)+"#volumes", err, "Volume added; it's mounted from the next deploy.")
+}
+
+func (s *server) actionUpdateVolume(w http.ResponseWriter, r *http.Request) {
+	mb, err := formSizeMB(r.FormValue("size_gb"))
+	if err == nil {
+		err = s.viaAPI(r, s.handleUpdateVolume, map[string]any{"name": strings.TrimSpace(r.FormValue("name")), "size_mb": mb}, nil)
+	}
+	done(w, r, pathURL(r)+"#volumes", err, "Volume saved.")
+}
+
+// formSizeMB reads a size in GB from a form, like 5 or 0.5, as MB; empty is 0 (the default).
+func formSizeMB(gb string) (int, error) {
+	if gb = strings.TrimSpace(gb); gb == "" {
+		return 0, nil
+	}
+	f, err := strconv.ParseFloat(gb, 64)
+	if err != nil || f <= 0 {
+		return 0, badRequestf("a size is a number of GB, like 5 or 0.5")
+	}
+	return int(math.Round(f * 1000)), nil
 }
 
 func (s *server) actionAddDomain(w http.ResponseWriter, r *http.Request) {
@@ -485,8 +518,8 @@ func (s *server) actionRenameWorkspace(w http.ResponseWriter, r *http.Request) {
 
 // --- deploying from the browser
 
-// actionDeploy deploys source sent from the dashboard: a folder (files plus their
-// relative paths), a .zip or .tar.gz archive, or a public Git repository's branch or tag.
+// actionDeploy deploys from the dashboard: a public Git repository's branch or tag, or
+// a prebuilt image from a registry. (GitHub deploys go through the linked repository.)
 func (s *server) actionDeploy(w http.ResponseWriter, r *http.Request) {
 	back := pathURL(r) + "#deploy"
 	svc, err := s.pathService(r)
@@ -497,19 +530,19 @@ func (s *server) actionDeploy(w http.ResponseWriter, r *http.Request) {
 		done(w, r, back, err, "")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxUpload)
-	if err := r.ParseMultipartForm(32 << 20); err != nil && !errors.Is(err, http.ErrNotMultipart) {
-		done(w, r, back, badRequestf("reading upload: %v", err), "")
+	if image := strings.TrimSpace(r.FormValue("image")); image != "" {
+		var d Deployment
+		if err := s.viaAPI(r, s.handleDeployImage, map[string]string{"image": image}, &d); err != nil {
+			done(w, r, pathURL(r)+"?src=image#deploy", err, "")
+			return
+		}
+		http.Redirect(w, r, deploymentURL(d), http.StatusSeeOther)
 		return
 	}
-	if r.MultipartForm != nil {
-		defer r.MultipartForm.RemoveAll()
-	}
-	files := func(key string) []*multipart.FileHeader {
-		if r.MultipartForm == nil {
-			return nil
-		}
-		return r.MultipartForm.File[key]
+	gitURL := strings.TrimSpace(r.FormValue("git_url"))
+	if gitURL == "" {
+		done(w, r, pathURL(r)+"?src=git#deploy", badRequestf("enter a Git repository URL or an image to deploy"), "")
+		return
 	}
 	ctx := context.WithoutCancel(r.Context())
 	stage, err := os.MkdirTemp(filepath.Join(s.dataDir, "builds"), "stage-*")
@@ -518,27 +551,11 @@ func (s *server) actionDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer os.RemoveAll(stage)
-
-	root, reason := stage, ""
-	switch gitURL := strings.TrimSpace(r.FormValue("git_url")); {
-	case gitURL != "":
-		ref := strings.TrimSpace(r.FormValue("git_ref"))
-		reason, err = cloneRepo(ctx, gitURL, ref, stage)
-	case len(files("files")) > 0:
-		uploads := files("files")
-		err = writeUploadedFiles(stage, r.FormValue("manifest"), uploads)
-		reason = fmt.Sprintf("uploaded a folder from the dashboard (%d files)", len(uploads))
-	case len(files("archive")) == 1:
-		a := files("archive")[0]
-		root, err = unpackUpload(a, stage)
-		reason = "uploaded " + filepath.Base(a.Filename) + " from the dashboard"
-	default:
-		err = badRequestf("choose a folder or an archive to upload, or enter a Git URL")
-	}
+	reason, err := cloneRepo(ctx, gitURL, strings.TrimSpace(r.FormValue("git_ref")), stage)
 	auditNote(r.Context(), "source", reason)
 	var archive string
 	if err == nil {
-		archive, err = tarDir(root, filepath.Join(s.dataDir, "builds"))
+		archive, err = tarDir(stage, filepath.Join(s.dataDir, "builds"))
 	}
 	var d *Deployment
 	if err == nil {
@@ -546,7 +563,7 @@ func (s *server) actionDeploy(w http.ResponseWriter, r *http.Request) {
 		d, err = s.deployArchive(ctx, svc, archive, reason)
 	}
 	if err != nil {
-		done(w, r, back, err, "")
+		done(w, r, pathURL(r)+"?src=git#deploy", err, "")
 		return
 	}
 	http.Redirect(w, r, deploymentURL(*d), http.StatusSeeOther)
@@ -584,127 +601,6 @@ func cloneRepo(ctx context.Context, rawURL, ref, dst string) (string, error) {
 		return what, badRequestf("git clone failed: %s", cmp.Or(msg, err.Error()))
 	}
 	return what, os.RemoveAll(filepath.Join(dst, ".git"))
-}
-
-// writeUploadedFiles writes a folder upload into dst: manifest is a JSON array of the
-// files' paths in it, in order. Browsers don't send file modes, so everything is 0644.
-func writeUploadedFiles(dst, manifest string, files []*multipart.FileHeader) error {
-	var paths []string
-	if err := json.Unmarshal([]byte(manifest), &paths); err != nil || len(paths) != len(files) {
-		return badRequestf("reading upload: the file list doesn't match the %d files sent", len(files))
-	}
-	root, err := os.OpenRoot(dst)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	for i, fh := range files {
-		name := path.Clean(strings.TrimPrefix(paths[i], "/"))
-		if name == "." || strings.HasPrefix(name, "../") {
-			return badRequestf("reading upload: bad path %q", paths[i])
-		}
-		if err := writeRootFile(root, name, 0o644, func(w io.Writer) error {
-			f, err := fh.Open()
-			if err != nil {
-				return err
-			}
-			defer f.Close()
-			_, err = io.Copy(w, f)
-			return err
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func writeRootFile(root *os.Root, name string, mode fs.FileMode, write func(io.Writer) error) error {
-	if dir := path.Dir(name); dir != "." {
-		if err := root.MkdirAll(dir, 0o755); err != nil {
-			return err
-		}
-	}
-	f, err := root.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-	if err != nil {
-		return err
-	}
-	return errors.Join(write(f), f.Close())
-}
-
-// maxUnpacked caps how much an uploaded archive may expand to.
-const maxUnpacked = 2 << 30
-
-// unpackUpload unpacks a .zip or .tar.gz into dst and returns the folder to build: dst,
-// or its only folder when the archive wraps everything in one (as GitHub's downloads do).
-func unpackUpload(fh *multipart.FileHeader, dst string) (string, error) {
-	f, err := fh.Open()
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	name := strings.ToLower(fh.Filename)
-	switch {
-	case strings.HasSuffix(name, ".zip"):
-		err = extractZip(f, fh.Size, dst)
-	case strings.HasSuffix(name, ".tar.gz"), strings.HasSuffix(name, ".tgz"):
-		err = extractTarGz(f, dst)
-	default:
-		return "", badRequestf("archives can be .zip, .tar.gz or .tgz (got %s)", filepath.Base(fh.Filename))
-	}
-	if err != nil {
-		return "", badRequestf("reading %s: %v", filepath.Base(fh.Filename), err)
-	}
-	os.RemoveAll(filepath.Join(dst, "__MACOSX")) // Finder's zips carry resource forks
-	entries, err := os.ReadDir(dst)
-	if err != nil {
-		return "", err
-	}
-	if len(entries) == 1 && entries[0].IsDir() {
-		return filepath.Join(dst, entries[0].Name()), nil
-	}
-	return dst, nil
-}
-
-// extractZip unpacks a zip into dst through os.Root, so entries can't escape it;
-// symlinks are skipped.
-func extractZip(r io.ReaderAt, size int64, dst string) error {
-	zr, err := zip.NewReader(r, size)
-	if err != nil {
-		return err
-	}
-	root, err := os.OpenRoot(dst)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	var total int64
-	for _, zf := range zr.File {
-		name := path.Clean(zf.Name)
-		mode := zf.Mode()
-		switch {
-		case mode.IsDir():
-			if err := root.MkdirAll(name, 0o755); err != nil {
-				return err
-			}
-		case mode.IsRegular():
-			err := writeRootFile(root, name, mode.Perm()|0o600, func(w io.Writer) error {
-				rc, err := zf.Open()
-				if err != nil {
-					return err
-				}
-				defer rc.Close()
-				n, err := io.Copy(w, io.LimitReader(rc, maxUnpacked-total+1))
-				if total += n; total > maxUnpacked {
-					return errors.New("it unpacks to more than 2 GB")
-				}
-				return err
-			})
-			if err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 // tarDir packs dir's regular files into a new .tar.gz in tmpDir and returns its path.
@@ -789,6 +685,9 @@ func (e engineChoice) Short() string {
 func (e engineChoice) Blurb() string {
 	if _, paren, ok := strings.Cut(e.Name, " ("); ok && !strings.Contains(strings.ToLower(e.Name), "storage") {
 		return strings.TrimSuffix(paren, ")")
+	}
+	if b, ok := map[string]string{"mongodb": "Document database"}[e.Type]; ok {
+		return b
 	}
 	return map[string]string{"database": "SQL database", "cache": "In-memory key-value", "queue": "Message broker", "storage": "S3-compatible buckets"}[e.Category]
 }
@@ -890,8 +789,8 @@ func linkChoices(svc Service, all []Service) []string {
 	return out
 }
 
-// dashboardJS enhances forms that work without it: the new-service form shows the fields
-// for the chosen kind, and folder uploads send relative paths with progress.
+// dashboardJS enhances pages that work without it: the new-service form, log viewers,
+// chart hover and layout switches.
 const dashboardJS = `"use strict";
 (() => {
   // A form's message shows once: drop it from the URL, so refreshes don't repeat it.
@@ -1124,59 +1023,5 @@ const dashboardJS = `"use strict";
     for (const b of buttons) b.addEventListener("click", () => set(b.dataset.view));
   }
 
-  // A folder upload: skip what deploys never need, like tarmac deploy does. With a
-  // .gitignore, skip what it lists; without one, VCS, dependency and .env files.
-  const folder = document.getElementById("deploy-folder");
-  if (!folder) return;
-  const glob = pattern => {
-    const dirOnly = pattern.endsWith("/");
-    if (dirOnly) pattern = pattern.slice(0, -1);
-    const anchored = pattern.includes("/");
-    pattern = pattern.replace(/^\//, "");
-    const esc = s => s.replace(/[.+^$(){}|\\[\]]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]");
-    const re = new RegExp("^" + pattern.split("**").map(esc).join(".*") + "$");
-    return path => {
-      const parts = path.split("/");
-      for (let i = 1; i <= parts.length; i++) {
-        if (dirOnly && i === parts.length) break;
-        if (re.test(anchored ? parts.slice(0, i).join("/") : parts[i - 1])) return true;
-      }
-      return false;
-    };
-  };
-  folder.addEventListener("submit", async ev => {
-    ev.preventDefault();
-    const status = folder.querySelector("[data-status]"), button = folder.querySelector("button");
-    const all = [...folder.elements.files.files];
-    const rel = f => f.webkitRelativePath.split("/").slice(1).join("/") || f.name;
-    const gitignore = all.find(f => rel(f) === ".gitignore");
-    let skip;
-    if (gitignore) {
-      const rules = (await gitignore.text()).split("\n").map(l => l.trim())
-        .filter(l => l && !l.startsWith("#") && !l.startsWith("!")).map(glob);
-      skip = p => p.split("/")[0] === ".git" || rules.some(r => r(p));
-    } else {
-      const never = new Set([".git", "node_modules", "vendor", ".venv", "__pycache__", ".DS_Store", ".env"]);
-      skip = p => p.split("/").some(part => never.has(part));
-    }
-    const keep = all.filter(f => !skip(rel(f)));
-    if (!keep.length) {
-      status.textContent = "Nothing to upload: every file in that folder is skipped.";
-      return;
-    }
-    const data = new FormData();
-    data.append("manifest", JSON.stringify(keep.map(rel)));
-    for (const f of keep) data.append("files", f);
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", folder.action);
-    xhr.upload.onprogress = e => {
-      if (e.lengthComputable) status.textContent = "Uploading " + keep.length + " files (" + (all.length - keep.length) + " skipped): " + Math.round(e.loaded / e.total * 100) + "%";
-    };
-    xhr.upload.onload = () => { status.textContent = "Uploaded; starting the build..."; };
-    xhr.onload = () => { location.href = xhr.responseURL; };
-    xhr.onerror = () => { status.textContent = "The upload failed; check the connection and try again."; button.disabled = false; };
-    button.disabled = true;
-    xhr.send(data);
-  });
 })();
 `

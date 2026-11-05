@@ -70,7 +70,7 @@ services
   tarmac config set start|pre-deploy|schedule|healthcheck|port|sleep "<value>"
                                           e.g. pre-deploy "php artisan migrate --force", port 80
                                           (images that ignore $PORT), sleep 10m (scale to zero when idle)
-  tarmac volume [add <path> | rm <path>]     persistent directories, e.g. /data
+  tarmac volume [add|resize|rm <path>]      persistent directories, e.g. /data (--size GB, --name)
 
 scheduled jobs (cron services; schedules are UTC)
   tarmac runs                                the job's run history
@@ -82,7 +82,7 @@ variables (values can reference others: ${{postgres.DATABASE_URL}}, ${{shared.KE
   tarmac vars unset [--shared | --env-wide] KEY ...
 
 databases, caches, queues and storage
-  tarmac db types                            engines: postgres, mysql, redis, valkey, rabbitmq, seaweedfs (S3)
+  tarmac db types                            engines: postgres, mysql, mongodb, redis, valkey, rabbitmq, seaweedfs (S3)
   tarmac add <engine> [name] [--link service] [--prefix P] [--version v]
                                           same as tarmac db create
   tarmac db info <name>                      connection details

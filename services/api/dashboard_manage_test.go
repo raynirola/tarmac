@@ -1,15 +1,11 @@
 package main
 
 import (
-	"archive/zip"
 	"bytes"
 	"errors"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -35,76 +31,6 @@ func TestParseDotenv(t *testing.T) {
 }
 
 // multipartFile makes a FileHeader the way ParseMultipartForm does.
-func multipartFile(t *testing.T, field, name string, content []byte) *multipart.FileHeader {
-	t.Helper()
-	var body bytes.Buffer
-	mw := multipart.NewWriter(&body)
-	w, _ := mw.CreateFormFile(field, name)
-	w.Write(content)
-	mw.Close()
-	form, err := multipart.NewReader(&body, mw.Boundary()).ReadForm(1 << 20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return form.File[field][0]
-}
-
-func TestUnpackZipStripsTheWrappingFolder(t *testing.T) {
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	for _, name := range []string{"repo-main/package.json", "repo-main/src/index.js", "__MACOSX/._package.json"} {
-		w, _ := zw.Create(name)
-		io.WriteString(w, "x")
-	}
-	zw.Close()
-	dst := t.TempDir()
-	root, err := unpackUpload(multipartFile(t, "archive", "repo-main.zip", buf.Bytes()), dst)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if root != filepath.Join(dst, "repo-main") {
-		t.Fatalf("root = %s", root)
-	}
-	archive, err := tarDir(root, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := t.TempDir()
-	if err := extractArchive(archive, out); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(out, "src", "index.js")); err != nil {
-		t.Errorf("repacked archive is missing src/index.js: %v", err)
-	}
-}
-
-func TestUnpackZipRefusesEscapes(t *testing.T) {
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	w, _ := zw.Create("../evil.txt")
-	io.WriteString(w, "x")
-	zw.Close()
-	if _, err := unpackUpload(multipartFile(t, "archive", "a.zip", buf.Bytes()), t.TempDir()); err == nil {
-		t.Fatal("a zip entry outside the folder was accepted")
-	}
-}
-
-func TestWriteUploadedFiles(t *testing.T) {
-	f := multipartFile(t, "files", "index.js", []byte("hi"))
-	dst := t.TempDir()
-	if err := writeUploadedFiles(dst, `["src/index.js"]`, []*multipart.FileHeader{f}); err != nil {
-		t.Fatal(err)
-	}
-	if b, _ := os.ReadFile(filepath.Join(dst, "src", "index.js")); string(b) != "hi" {
-		t.Errorf("got %q", b)
-	}
-	for _, manifest := range []string{`["../x"]`, `["a", "b"]`, `not json`} {
-		if err := writeUploadedFiles(t.TempDir(), manifest, []*multipart.FileHeader{f}); err == nil {
-			t.Errorf("manifest %s was accepted", manifest)
-		}
-	}
-}
-
 func TestTarDirRefusesEmptyFolders(t *testing.T) {
 	if _, err := tarDir(t.TempDir(), t.TempDir()); err == nil {
 		t.Fatal("an empty folder was packed")

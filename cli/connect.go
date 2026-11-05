@@ -56,6 +56,9 @@ func dbConnect(t target, tunnelOnly bool, port int) error {
 		if u, err := url.Parse(info.URL); err == nil && (info.Engine == "redis" || info.Engine == "valkey") {
 			pass, _ := u.User.Password()
 			inside[info.Engine] = []string{info.Engine + "-cli", "--no-auth-warning", "-a", pass}
+		} else if err == nil && info.Engine == "mongodb" {
+			pass, _ := u.User.Password()
+			inside["mongodb"] = []string{"mongosh", "--username", info.User, "--password", pass, "--authenticationDatabase", "admin", info.Database}
 		} else if err == nil && info.Engine == "mysql" {
 			pass, _ := u.User.Password() // from the URL: the container's MYSQL_PASSWORD predates rotations
 			inside["mysql"] = []string{"sh", "-c", `MYSQL_PWD="$1" exec mysql -u "$2" "$3"`, "sh", pass, info.User, info.Database}
@@ -84,6 +87,8 @@ func databaseClient(engine, raw string) []string {
 	case "mysql":
 		pass, _ := u.User.Password()
 		return []string{"mysql", "--host", u.Hostname(), "--port", u.Port(), "--user", u.User.Username(), "--password=" + pass, u.Path[1:]}
+	case "mongodb":
+		return []string{"mongosh", raw}
 	case "valkey":
 		return []string{"valkey-cli", "-u", raw}
 	case "redis":

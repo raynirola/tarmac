@@ -180,10 +180,15 @@ func (s *server) pageEnvironment(w http.ResponseWriter, r *http.Request) {
 			apps = append(apps, svc.Name)
 		}
 	}
+	vols, err := s.envVolumes(r.Context(), e.ID, svcs)
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
 	s.render(w, r, envPage, map[string]any{
 		"Title": p.Name + " · " + e.Name, "Refresh": refresh, "Topics": "environment:" + e.ID, "Project": p, "Env": e, "Services": svcs,
 		"EnvVars": visibleVars(envVars, false), "Approvals": approvals,
-		"Engines": engineChoices(), "Apps": apps,
+		"Engines": engineChoices(), "Apps": apps, "Volumes": vols,
 	})
 }
 
@@ -370,6 +375,7 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 	if rules, err := s.alertRules(r.Context(), svc.ID); err == nil {
 		data["Alerts"] = rules
 	}
+	data["DeploySrc"] = r.URL.Query().Get("src") // the deploy modal's source, e.g. after an error
 	if s.github != nil && runsCode(svc.Type) {
 		data["GitHub"] = true
 		if ins, err := s.installations(r.Context(), svc.env.project.WorkspaceID); err == nil && len(ins) > 0 {
@@ -1042,6 +1048,21 @@ func render(w http.ResponseWriter, t *template.Template, data map[string]any) {
 	}
 }
 
+// decimalBytes writes sizes in powers of 1000, like volume limits and Docker: 52.4 MB.
+func decimalBytes(n int64) string {
+	switch {
+	case n >= 1e12:
+		return fmt.Sprintf("%.2f TB", float64(n)/1e12)
+	case n >= 1e9:
+		return fmt.Sprintf("%.2f GB", float64(n)/1e9)
+	case n >= 1e6:
+		return fmt.Sprintf("%.1f MB", float64(n)/1e6)
+	case n >= 1e3:
+		return fmt.Sprintf("%.0f kB", float64(n)/1e3)
+	}
+	return fmt.Sprintf("%d B", n)
+}
+
 func humanBytes(n int64) string {
 	switch {
 	case n >= 1<<30:
@@ -1087,7 +1108,7 @@ func ago(t time.Time) string {
 }
 
 func page(content string) *template.Template {
-	funcs := template.FuncMap{"list": func(v ...string) []string { return v }, "icon": serviceIcon, "ago": ago, "inProgress": inProgress, "duration": duration, "num": num, "bytes": humanBytes,
+	funcs := template.FuncMap{"list": func(v ...string) []string { return v }, "icon": serviceIcon, "ago": ago, "inProgress": inProgress, "duration": duration, "num": num, "bytes": humanBytes, "dbytes": decimalBytes, "gb": func(mb int) float64 { return float64(mb) / 1000 },
 		"utc": func(t time.Time) string { return t.UTC().Format("Jan 2 15:04 UTC") }, "join": strings.Join,
 		"dict": func(kv ...any) map[string]any { // arguments for a sub-template
 			m := map[string]any{}
@@ -1513,6 +1534,34 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
   .logview:not(.enhanced) + p.muted, .logview + p.muted { margin-top: .4rem; font-size: 12.5px; }
   .logsearch input[type=search] { flex: 1 1 20rem; }
   .method { display: inline-block; min-width: 3.2rem; font: 600 10.5px/1.75 var(--mono); letter-spacing: .03em; color: var(--mid); }
+  /* The deploy modal: a source picker over one pane per source (CSS only). */
+  dialog.modal.deploy-modal { width: min(44rem, calc(100vw - 2rem)); }
+  dialog.modal .modal-head { padding: 1.2rem 1.4rem .2rem; } dialog.modal .modal-head h2 { margin: 0 0 .3rem; font-size: 1.05rem; }
+  dialog.modal .modal-head .hint { margin: 0; font-size: 13px; color: var(--muted); }
+  .deploy-src { padding: .9rem 1.4rem 1.3rem; }
+  .choices.src { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .6rem; }
+  .choices.src .choice { flex-direction: column; gap: .5rem; padding: .85rem .9rem; }
+  .choices.src .choice strong { font-size: 13.5px; } .choices.src .choice .d { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .choices.src .choice .ico { margin: 0; }
+  .deploy-src .pane { display: none; margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+  .deploy-src:has(input[value=github]:checked) [data-pane=github], .deploy-src:has(input[value=git]:checked) [data-pane=git],
+  .deploy-src:has(input[value=image]:checked) [data-pane=image], .deploy-src:has(input[value=cli]:checked) [data-pane=cli] { display: block; }
+  .deploy-src .pane .form { padding: 0; }
+  .deploy-src .pane > .hint { margin: 0 0 .9rem; font-size: 13px; color: var(--muted); }
+  .deploy-src .pane > .modal-actions { margin-top: .4rem; }
+  .repo-line { font-size: 13.5px; }
+  @media (max-width: 640px) { .choices.src { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  /* Volume usage: a thin meter (accent, amber from 75%, red from 90%) and the amount. */
+  .usage { display: flex; align-items: center; gap: .65rem; min-width: 0; }
+  .meter { flex: 1 1 7rem; max-width: 12rem; height: 6px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 14%, var(--tab)); overflow: hidden; }
+  .meter > span { display: block; height: 100%; min-width: 2px; border-radius: inherit; background: var(--accent); }
+  .usage.warn .meter { background: color-mix(in srgb, var(--busy) 16%, var(--tab)); } .usage.warn .meter > span { background: var(--busy); }
+  .usage.full .meter { background: color-mix(in srgb, var(--bad) 16%, var(--tab)); } .usage.full .meter > span { background: var(--bad); }
+  .usage .amount { font-size: 12.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  td.usage-cell { width: 40%; }
+  dd.vol-list > div { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .5rem; } dd.vol-list > div + div { margin-top: .35rem; }
+  dd.vol-list .usage { flex: 1 1 14rem; margin-left: .5rem; }
+  .vols-note { margin-top: .5rem !important; }
 </style>
 </head>
 <body{{if .Topics}} data-topics="{{.Topics}}"{{end}}{{if .Refresh}} data-live="1"{{end}}>
@@ -1652,6 +1701,9 @@ document.addEventListener("click", (e) => { for (const m of document.querySelect
 </body>
 </html>{{end}}
 {{define "crumbs"}}{{end}}
+{{define "meter"}}{{if lt .UsedPct 0.0}}<span class="muted">{{if .SizeMB}}not measured yet · {{.Size}}{{else}}not measured yet{{end}}</span>{{else}}<div class="usage{{if ge .UsedPct 90.0}} full{{else if ge .UsedPct 75.0}} warn{{end}}">
+  {{if .SizeMB}}<div class="meter" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{printf "%.0f" .UsedPct}}" aria-label="{{.Name}} usage"><span style="width:{{printf "%.1f" .UsedPct}}%"></span></div>{{end}}
+  <span class="amount">{{dbytes .UsedBytes}}{{if .SizeMB}} <span class="muted">of {{.Size}}</span>{{end}}</span></div>{{end}}{{end}}
 {{define "modal-actions"}}<div class="modal-actions"><button type="button" data-close>Cancel</button><button class="primary">{{.}}</button></div>{{end}}
 {{define "vars"}}<div class="section-head">{{if eq .Level "h2"}}<h2 id="variables">{{.Title}}</h2>{{else}}<h3>{{.Title}}</h3>{{end}}
   {{if .Edit}}<button type="button" data-modal="{{.ID}}">Add variable</button>{{end}}</div>
@@ -1762,7 +1814,7 @@ const envHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{.Pro
 <h1>{{.Env.Name}}{{if .Env.IsDefault}} <span class="badge">default</span>{{end}}{{if .Env.Protected}} <span class="badge awaiting_approval">protected</span>{{end}}{{if .Env.ExpiresAt}} <span class="badge">preview</span>{{end}}</h1>
 {{if .Env.Protected}}<p class="flash">🔒 Protected: deployments here wait for an admin's approval, and nothing can be deleted.</p>{{end}}
 {{with .Env.ExpiresAt}}<p class="flash">⏳ Preview environment: deleted with everything in it {{utc .}}. Change that under Settings.</p>{{end}}
-<nav class="tabbar" aria-label="Sections"><a href="#services">Services</a><a href="#vars">Variables</a>{{if .CanEdit}}<a href="#config">Settings</a>{{end}}</nav>
+<nav class="tabbar" aria-label="Sections"><a href="#services">Services</a><a href="#volumes">Volumes</a><a href="#vars">Variables</a>{{if .CanEdit}}<a href="#config">Settings</a>{{end}}</nav>
 <section class="tab" data-tab="services">
 {{if .Approvals}}<h2>Awaiting approval</h2><div class="card"><table>
 <tr><th>Deployment</th><th>Service</th><th>Trigger</th><th>Requested</th></tr>
@@ -1781,6 +1833,15 @@ const envHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{.Pro
 </tr>{{end}}
 </table></div>
 {{else}}<div class="card empty"><p class="muted">No services in {{.Env.Name}} yet.{{if .CanEdit}} Add an app or a database with New service.{{end}}</p></div>{{end}}
+</section>
+<section class="tab" data-tab="volumes">
+<h2 id="env-volumes">Volumes</h2>
+{{if .Volumes}}<div class="card"><table class="volumes"><tr><th>Volume</th><th>Service</th><th>Mounted at</th><th>Usage</th></tr>
+{{range .Volumes}}<tr><td><strong>{{.Name}}</strong>{{if not .SizeMB}} <span class="type">managed</span>{{end}}</td>
+  <td><a class="svc-name" href="/p/{{$.Project.Name}}/{{$.Env.Name}}/{{.Service}}{{if .SizeMB}}#volumes{{end}}">{{.Service}}</a></td>
+  <td><code>{{.Path}}</code></td><td class="usage-cell">{{template "meter" .}}</td></tr>{{end}}</table></div>
+<p class="muted">Apps, workers and jobs get volumes from their Settings, or when they're created; databases, caches and queues keep their data on volumes their engine manages. Usage is measured every minute.</p>
+{{else}}<div class="card empty"><p class="muted">No volumes in {{.Env.Name}}. Add one to a service for files that should outlive a deploy, like uploads or SQLite databases.</p></div>{{end}}
 </section>
 <section class="tab" data-tab="vars">
 {{template "vars" (dict "Vars" .EnvVars "Edit" .CanEdit "Action" (print $base "/variables") "Back" $base "What" (print .Env.Name)
@@ -1824,6 +1885,7 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
 {{define "content"}}{{$svc := printf "/p/%s/%s/%s" .Svc.Project .Svc.Environment .Svc.Name}}
 <h1>{{icon .Svc}}{{.Svc.Name}} <span class="type">{{.Svc.Type}}{{if .Svc.Engine}} · {{.Svc.Engine}} {{.Svc.Version}}{{end}}</span> <span class="badge {{.Svc.Status}}" data-service="{{.Svc.ID}}"{{if .Svc.Engine}} data-reload="1"{{end}}>{{.Svc.Status}}</span></h1>
 {{if .Svc.Error}}<p class="{{if eq .Svc.Status "provisioning"}}muted{{else}}err{{end}}">{{.Svc.Error}}</p>{{end}}
+{{range .Svc.Volumes}}{{if ge .UsedPct 90.0}}<p class="flash bad">Volume {{.Name}} is {{printf "%.0f" .UsedPct}}% full ({{dbytes .UsedBytes}} of {{.Size}}). Raise its limit under Settings, or clear some space.</p>{{end}}{{end}}
 {{if and .Svc.Engine (ne .Svc.Status "provisioning")}}<div class="actions"><button type="button" data-modal="connect">Connect</button><form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/restart"><button{{if eq .Svc.Status "failed"}} class="primary"{{end}} title="{{if eq .Svc.Status "failed"}}Starts it again on its data{{else}}Recreates its container on the same data (a few seconds' outage){{end}}">Restart</button></form></div>{{end}}
 {{if not .Svc.Engine}}<div class="actions">
   {{if .CanEdit}}<button type="button" data-modal="deploy"{{if not .Svc.Live}} class="primary"{{end}}>{{if .Svc.Live}}Deploy new code{{else}}Deploy{{end}}</button>{{end}}
@@ -1844,23 +1906,65 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
   <div class="copyline"><code>tarmac db connect {{.Svc.Name}} -p {{.Svc.Project}} -e {{.Svc.Environment}} --tunnel</code><button type="button" class="link" data-copy="tarmac db connect {{.Svc.Name}} -p {{.Svc.Project}} -e {{.Svc.Environment}} --tunnel">Copy</button></div>
   {{with .MaskedURL}}<p class="hint">Or directly, on this computer: <code>{{.}}</code></p>{{end}}</div></div>
 <div class="modal-actions"><button type="button" data-close>Close</button></div></dialog>{{end}}
-{{if and (not .Svc.Engine) .CanEdit}}<dialog class="modal wide" id="deploy" aria-labelledby="deploy-title"><h2 id="deploy-title">Deploy {{.Svc.Name}}</h2>
-<form class="form" id="deploy-folder" method="post" enctype="multipart/form-data" action="{{$svc}}/deploy">
-  <label>A folder on this computer<input type="file" name="files" webkitdirectory multiple required></label>
-  <p class="hint" data-status>Skips what its <code>.gitignore</code> lists. Built with its Dockerfile, or detected: Node, Python, PHP, Go, Ruby and more.</p>
-  <button class="primary">Upload and deploy</button>
-</form>
-<form class="form" method="post" enctype="multipart/form-data" action="{{$svc}}/deploy">
-  <label>Or an archive (.zip or .tar.gz, up to 512 MB)<input type="file" name="archive" accept=".zip,.tar.gz,.tgz" required></label>
-  <button>Upload and deploy</button>
-</form>
-<form class="form" method="post" action="{{$svc}}/deploy">
-  <label>Or a public Git repository<input name="git_url" type="url" required placeholder="https://github.com/owner/repo"></label>
-  <label>Branch or tag<input name="git_ref" placeholder="default branch"></label>
-  <button>Clone and deploy</button>
-</form>
-<p class="hint">From a terminal: <code>tarmac deploy -p {{.Svc.Project}} -e {{.Svc.Environment}} -s {{.Svc.Name}}</code></p>
-<div class="modal-actions"><button type="button" data-close>Close</button></div></dialog>{{end}}
+{{if and (not .Svc.Engine) .CanEdit}}{{$src := or .DeploySrc (and .GitHub "github") "git"}}<dialog class="modal deploy-modal" id="deploy" aria-labelledby="deploy-title">
+<div class="modal-head"><h2 id="deploy-title">Deploy {{.Svc.Name}}</h2>
+  <p class="hint">Built with its Dockerfile, or detected: Node, Python, PHP, Go, Ruby and more. Traffic switches once the new version answers.</p>
+  {{with .Svc.Volumes}}<p class="hint vols-note">Keeps {{range $i, $v := .}}{{if $i}}, {{end}}<strong>{{$v.Name}}</strong> at <code>{{$v.Path}}</code>{{end}}: the old version stops before the new one starts, so there's a short outage. <a href="#volumes" data-close>Manage volumes</a></p>{{end}}</div>
+<div class="deploy-src">
+  <div class="choices src" role="radiogroup" aria-label="Source">
+    <label class="choice"><input type="radio" name="src" value="github"{{if eq $src "github"}} checked{{end}}>
+      <svg class="ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .2a8 8 0 0 0-2.5 15.6c.4 0 .5-.2.5-.4v-1.5c-2.2.5-2.7-1-2.7-1-.4-.9-.9-1.2-.9-1.2-.7-.5.1-.5.1-.5.8.1 1.2.8 1.2.8.7 1.3 1.9.9 2.3.7.1-.5.3-.9.5-1.1-1.8-.2-3.6-.9-3.6-4 0-.9.3-1.6.8-2.1-.1-.2-.4-1 .1-2.1 0 0 .7-.2 2.2.8a7.5 7.5 0 0 1 4 0c1.5-1 2.2-.8 2.2-.8.4 1.1.2 1.9.1 2.1.5.6.8 1.3.8 2.1 0 3.1-1.9 3.7-3.6 3.9.3.3.5.8.5 1.5v2.2c0 .2.1.5.6.4A8 8 0 0 0 8 .2z"/></svg>
+      <span><strong>GitHub</strong><span class="d">{{with .Svc.Repo}}{{.Repo}}{{else}}Every push deploys{{end}}</span></span></label>
+    <label class="choice"><input type="radio" name="src" value="git"{{if eq $src "git"}} checked{{end}}>
+      <svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="15" r="2"/><circle cx="14" cy="8" r="2"/><path d="M6 7v6M14 10c0 3-4 2.5-7 4"/></svg>
+      <span><strong>Git repository</strong><span class="d">Any public HTTPS repo</span></span></label>
+    <label class="choice"><input type="radio" name="src" value="image"{{if eq $src "image"}} checked{{end}}>
+      <svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 2.5 17 6v8l-7 3.5L3 14V6z"/><path d="M3 6l7 3.5L17 6M10 9.5v8"/></svg>
+      <span><strong>Docker image</strong><span class="d">Prebuilt, from a registry</span></span></label>
+    <label class="choice"><input type="radio" name="src" value="cli"{{if eq $src "cli"}} checked{{end}}>
+      <svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2.75" y="3.75" width="14.5" height="12.5" rx="1.5"/><path d="M6 8l2.5 2L6 12M10.5 12.5H14"/></svg>
+      <span><strong>CLI</strong><span class="d">From a folder</span></span></label>
+  </div>
+
+  <div class="pane" data-pane="github">
+  {{if not .GitHub}}<p class="hint">GitHub isn't set up on this tarmac. An operator adds a GitHub App in its settings; until then, deploy from a Git URL, an image or the CLI.</p>
+  {{else if .Svc.Repo}}{{with .Svc.Repo}}<form class="form" method="post" action="{{$svc}}/github/deploy">
+    <div class="full repo-line"><span class="muted">Linked to</span> <a href="https://github.com/{{.Repo}}" target="_blank" rel="noopener">{{.Repo}}</a>{{with .RootDir}} <span class="muted">/{{.}}</span>{{end}} <span class="muted">· every push to</span> <code>{{.Branch}}</code> <span class="muted">deploys</span></div>
+    <label class="full">Branch, tag or commit<input name="ref" placeholder="the latest commit on {{.Branch}}" spellcheck="false" autocomplete="off"></label>
+    <div class="modal-actions"><button type="button" data-close>Cancel</button><button class="primary">Deploy from GitHub</button></div></form>{{end}}
+  {{else if $.CanLink}}<form class="form" method="post" action="{{$svc}}/github">
+    <label class="full">Repository<input name="repo" list="deploy-repos" placeholder="owner/repo" required spellcheck="false" autocomplete="off"></label>
+    <datalist id="deploy-repos">{{range $.Repos}}<option value="{{.FullName}}">{{end}}</datalist>
+    <label class="grow">Branch<input name="branch" placeholder="its default branch" spellcheck="false"></label>
+    <label class="grow">Subdirectory<input name="dir" placeholder="e.g. apps/web" spellcheck="false"></label>
+    <label class="check full"><input type="checkbox" name="previews" value="1"> A preview environment for each pull request</label>
+    <label class="check full"><input type="checkbox" name="wait_for_ci" value="1"> Wait for CI checks to pass before deploying</label>
+    <p class="hint">Links the repository, deploys the branch now, then on every push to it.</p>
+    <div class="modal-actions"><button type="button" data-close>Cancel</button><button class="primary">Link and deploy</button></div></form>
+  {{else}}<p class="hint">Connect your GitHub account to the workspace first; then pick a repository here.</p>
+    <div class="modal-actions"><button type="button" data-close>Cancel</button><a class="button primary" href="/workspace#github">Connect GitHub</a></div>{{end}}
+  </div>
+
+  <div class="pane" data-pane="git"><form class="form" method="post" action="{{$svc}}/deploy">
+    <label class="full">Repository URL<input name="git_url" type="url" required placeholder="https://github.com/owner/repo" spellcheck="false" autocomplete="off"></label>
+    <label class="full">Branch or tag<input name="git_ref" placeholder="its default branch" spellcheck="false" autocomplete="off"></label>
+    <p class="hint">A one-off deploy of a public repository, cloned over HTTPS. For private ones and deploys on push, use GitHub.</p>
+    <div class="modal-actions"><button type="button" data-close>Cancel</button><button class="primary">Clone and deploy</button></div></form></div>
+
+  <div class="pane" data-pane="image"><form class="form" method="post" action="{{$svc}}/deploy">
+    <label class="full">Image<input name="image" required placeholder="nginx:1.27 or ghcr.io/acme/web:1.4" spellcheck="false" autocomplete="off"></label>
+    <p class="hint">Public images only; each node pulls it. It should listen on <code>$PORT</code>, or set the port it uses under Settings.</p>
+    <div class="modal-actions"><button type="button" data-close>Cancel</button><button class="primary">Deploy image</button></div></form></div>
+
+  <div class="pane" data-pane="cli"><div class="form">
+    <div class="full"><p class="hint">From your app's folder. It uploads the folder, honoring <code>.gitignore</code>, and streams the build:</p>
+      <div class="copyline"><code>tarmac deploy -p {{.Svc.Project}} -e {{.Svc.Environment}} -s {{.Svc.Name}}</code><button type="button" class="link" data-copy="tarmac deploy -p {{.Svc.Project}} -e {{.Svc.Environment}} -s {{.Svc.Name}}">Copy</button></div>
+      <p class="hint">Or link the folder once, then just run <code>tarmac deploy</code>:</p>
+      <div class="copyline"><code>tarmac link -p {{.Svc.Project}} -e {{.Svc.Environment}} -s {{.Svc.Name}}</code><button type="button" class="link" data-copy="tarmac link -p {{.Svc.Project}} -e {{.Svc.Environment}} -s {{.Svc.Name}}">Copy</button></div>
+      <p class="hint">In CI, set <code>TARMAC_TOKEN</code> to a token from your account settings.</p></div>
+    <div class="modal-actions"><button type="button" data-close>Done</button></div></div></div>
+</div>
+</dialog>{{end}}
 <section class="tab" data-tab="overview">
 <div class="card"><dl>
   {{if .Svc.URL}}<dt>Public URL</dt><dd>{{if .Svc.Live}}<a href="{{.Svc.URL}}" target="_blank">{{.Svc.URL}}</a>{{else}}<span class="muted">{{.Svc.URL}} (not live)</span>{{end}}</dd>{{end}}
@@ -1874,7 +1978,7 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
   {{if .Svc.Schedule}}<dt>Schedule</dt><dd><code>{{.Svc.Schedule}}</code> (UTC){{with .Svc.NextRun}} · next run {{utc .}}{{end}}</dd>{{end}}
   {{if .Svc.StartCommand}}<dt>{{if eq .Svc.Type "cron"}}Command{{else}}Start command{{end}}</dt><dd><code>{{.Svc.StartCommand}}</code></dd>{{end}}
   {{if .Svc.HealthcheckPath}}<dt>Healthcheck</dt><dd><code>{{.Svc.HealthcheckPath}}</code></dd>{{end}}
-  {{if .Svc.Volumes}}<dt>Volumes</dt><dd>{{range $i, $v := .Svc.Volumes}}{{if $i}}, {{end}}<code>{{$v.Path}}</code>{{end}}</dd>{{end}}
+  {{if .Svc.Volumes}}<dt>Volumes</dt><dd class="vol-list">{{range .Svc.Volumes}}<div><strong>{{.Name}}</strong> <span class="muted">at</span> <code>{{.Path}}</code> {{template "meter" .}}</div>{{end}}</dd>{{end}}
   {{if .Svc.PreDeploy}}<dt>Pre-deploy</dt><dd><code>{{.Svc.PreDeploy}}</code></dd>{{end}}
   {{if .Svc.Links}}<dt>Linked to</dt><dd>{{range $i, $l := .Svc.Links}}{{if $i}}, {{end}}<a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$l.Target}}">{{$l.Target}}</a>{{if $l.Prefix}} <span class="muted">({{$l.Prefix}}_*)</span>{{end}}{{end}}</dd>{{end}}
   {{if .Svc.Engine}}<dt>Used by</dt><dd>{{range $i, $u := .Svc.LinkedBy}}{{if $i}}, {{end}}<a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$u}}">{{$u}}</a>{{else}}<span class="muted">nothing linked yet</span>{{end}}</dd>{{end}}
@@ -2173,13 +2277,24 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
 {{else}}<p class="muted">Connect GitHub on the <a href="/workspace#github">workspace page</a> to deploy this service on every push.</p>{{end}}{{end}}
 {{end}}
 {{if not .Svc.Engine}}<div class="section-head"><h2 id="volumes">Volumes</h2>{{if .CanEdit}}<button type="button" data-modal="add-volume">Add volume</button>{{end}}</div>
-<div class="card">{{if .Svc.Volumes}}<table class="kv">{{range .Svc.Volumes}}<tr><td><code>{{.Path}}</code></td><td class="muted">added {{ago .CreatedAt}}</td>
-  {{if $.CanEdit}}<td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions">⋯</summary><div class="menu-body"><form method="post" action="{{$svc}}/volumes/remove?path={{.Path}}" onsubmit="return confirm('Remove ' + {{.Path}} + '? Its data is deleted.')"><button class="link bad">Remove</button></form></div></details></td>{{end}}</tr>{{end}}</table>
-{{else}}<p class="pad muted">No volumes: the filesystem resets on every deploy.</p>{{end}}
+<div class="card">{{if .Svc.Volumes}}<table class="volumes"><tr><th>Volume</th><th>Mounted at</th><th>Usage</th>{{if $.CanEdit}}<th></th>{{end}}</tr>
+{{range .Svc.Volumes}}<tr><td><strong>{{.Name}}</strong></td><td><code>{{.Path}}</code></td><td class="usage-cell">{{template "meter" .}}</td>
+  {{if $.CanEdit}}<td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions for {{.Name}}">⋯</summary><div class="menu-body">
+    <button type="button" class="link" data-modal="edit-{{.ID}}">Rename or resize</button>
+    <form method="post" action="{{$svc}}/volumes/remove?path={{.Path}}" onsubmit="return confirm('Remove ' + {{.Name}} + '? Its data is deleted, and ' + {{$.Svc.Name}} + ' redeploys without it.')"><button class="link bad">Remove</button></form></div></details>
+  <dialog class="modal" id="edit-{{.ID}}" aria-labelledby="edit-{{.ID}}-title"><form class="form" method="post" action="{{$svc}}/volumes/update?path={{.Path}}">
+    <h2 id="edit-{{.ID}}-title">{{.Name}}</h2>
+    <label class="full">Name<input name="name" value="{{.Name}}" required pattern="[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?" title="lowercase letters, digits and dashes" spellcheck="false"></label>
+    <label class="full">Size limit (GB)<input name="size_gb" type="number" min="0.1" max="1000" step="0.1" value="{{printf "%g" (gb .SizeMB)}}" required></label>
+    <p class="hint">Mounted at <code>{{.Path}}</code>. Neither change touches the data or needs a deploy. The limit is soft: tarmac warns from 90% full.</p>
+    {{template "modal-actions" "Save"}}</form></dialog></td>{{end}}</tr>{{end}}</table>
+{{else}}<p class="pad muted">No volumes: the filesystem resets on every deploy. Add one for uploads, SQLite files or anything else that should stay.</p>{{end}}
 </div>{{if .CanEdit}}<dialog class="modal" id="add-volume" aria-labelledby="add-volume-title"><form class="form" method="post" action="{{$svc}}/volumes">
   <h2 id="add-volume-title">Add a volume</h2>
-  <label>Persistent directory<input name="path" required placeholder="/data"></label>
-  <p class="hint">Mounted from the next deploy. Services with volumes run one replica, with a short outage on each deploy.</p>
+  <label class="full">Mount path<input name="path" required placeholder="/data" spellcheck="false" autocomplete="off"></label>
+  <label class="grow">Name<input name="name" placeholder="{{.Svc.Name}}-data" pattern="[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?" title="lowercase letters, digits and dashes" spellcheck="false" autocomplete="off"></label>
+  <label class="grow">Size limit<select name="size_gb">{{range (list "1" "5" "10" "25" "50" "100")}}<option value="{{.}}"{{if eq . "5"}} selected{{end}}>{{.}} GB</option>{{end}}</select></label>
+  <p class="hint">Mounted from the next deploy. Services with volumes run one replica, with a short outage on each deploy. The limit is soft: tarmac warns from 90% full.</p>
   {{template "modal-actions" "Add volume"}}</form></dialog>{{end}}{{end}}
 {{if not .Svc.Engine}}{{if eq .Svc.Type "app"}}<div class="section-head"><h2 id="domains">Custom domains</h2>{{if .CanEdit}}<button type="button" data-modal="add-domain">Add domain</button>{{end}}</div>
 <div class="card">{{if .Svc.Domains}}<table>{{range .Svc.Domains}}<tr><td><a href="https://{{.}}" target="_blank">{{.}}</a></td>

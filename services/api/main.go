@@ -355,6 +355,7 @@ func (s *server) registerRoutes(rt *router) {
 	rt.HandleFunc("GET "+svcPath+"/volumes", s.handleListVolumes)
 	rt.HandleFunc("POST "+svcPath+"/volumes", s.handleAddVolume)
 	rt.HandleFunc("DELETE "+svcPath+"/volumes", s.handleRemoveVolume)
+	rt.HandleFunc("PATCH "+svcPath+"/volumes", s.handleUpdateVolume)
 	rt.HandleFunc("GET "+svcPath+"/requests", s.handleRequests)
 	rt.HandleFunc("GET "+svcPath+"/metrics", s.handleMetrics)
 	rt.HandleFunc("GET "+svcPath+"/alerts", s.handleListAlerts)

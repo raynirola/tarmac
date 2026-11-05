@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"time"
 
 	"tarmac/api/engines"
@@ -197,8 +198,33 @@ type EnvVar struct {
 // Volume is a persistent directory mounted into every container of a service.
 type Volume struct {
 	ID        string    `json:"id"`
+	Name      string    `json:"name"`
 	Path      string    `json:"path"`
+	SizeMB    int       `json:"size_mb"` // a soft limit: usage is measured and warned about
 	CreatedAt time.Time `json:"created_at"`
+	// UsedBytes is its last measured usage; -1 when it hasn't been measured (or never
+	// mounted yet, so Docker hasn't created it).
+	UsedBytes int64  `json:"used_bytes"`
+	Service   string `json:"service,omitempty"` // in an environment's list
+}
+
+// UsedPct is usage as a share of the size limit, for a meter; -1 when unmeasured.
+func (v Volume) UsedPct() float64 {
+	if v.UsedBytes < 0 || v.SizeMB <= 0 {
+		return -1
+	}
+	return min(100, float64(v.UsedBytes)*100/(float64(v.SizeMB)*1e6))
+}
+
+// Size is the limit as people say it: 512 MB, 5 GB.
+func (v Volume) Size() string {
+	if v.SizeMB >= 1000 && v.SizeMB%1000 == 0 {
+		return fmt.Sprintf("%d GB", v.SizeMB/1000)
+	}
+	if v.SizeMB >= 1000 {
+		return fmt.Sprintf("%.1f GB", float64(v.SizeMB)/1000)
+	}
+	return fmt.Sprintf("%d MB", v.SizeMB)
 }
 
 func volumeName(v Volume) string { return "tarmac-" + v.ID }

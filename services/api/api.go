@@ -582,8 +582,8 @@ func (s *server) cloneEnvironment(ctx context.Context, src, dst Environment, dat
 		if err != nil {
 			return err
 		}
-		for _, v := range vols { // same paths, new empty volumes
-			if err := s.insertVolume(ctx, c.ID, v.Path); err != nil {
+		for _, v := range vols { // same paths, names and sizes; new empty volumes
+			if err := s.insertVolume(ctx, c.ID, v.Path, v.Name, v.SizeMB); err != nil {
 				return err
 			}
 		}

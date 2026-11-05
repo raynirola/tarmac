@@ -27,7 +27,7 @@ const newServiceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p
 
 <section class="panel">
   <h2>Details</h2>
-  <p class="sub" data-for="code">Create it, then deploy its code from a folder, a Git repository or GitHub.</p>
+  <p class="sub" data-for="code">Create it, then deploy from GitHub, a Git repository, an image or the CLI.</p>
   <p class="sub" data-for="engine" hidden>Its connection variables can go straight to one of your services.</p>
   <div class="fields">
     <label class="field">Name<input name="name" autocomplete="off" spellcheck="false" placeholder="web" pattern="[a-z0-9]([a-z0-9\-]{0,38}[a-z0-9])?" title="lowercase letters, digits and dashes">
@@ -35,6 +35,8 @@ const newServiceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p
     <label class="field" data-for="cron">Schedule (UTC)<input name="schedule" placeholder="0 3 * * *" spellcheck="false"><small>Five-field cron syntax. Runs never overlap.</small></label>
     <label class="field" data-for="code">Start command<input name="start_command" placeholder="e.g. npm start" spellcheck="false"><small>Optional: detected from the code.</small></label>
     <label class="field" data-for="app">Healthcheck path<input name="healthcheck_path" placeholder="/up" spellcheck="false"><small>Optional: must answer 2xx before traffic switches.</small></label>
+    <label class="field" data-for="code">Volume<input name="volume_path" placeholder="e.g. /data" spellcheck="false" autocomplete="off"><small>Optional: a directory that outlives deploys, for uploads or SQLite.</small></label>
+    <label class="field" data-for="code">Volume size<select name="volume_size_gb">{{range (list "1" "5" "10" "25" "50" "100")}}<option value="{{.}}"{{if eq . "5"}} selected{{end}}>{{.}} GB</option>{{end}}</select><small>A soft limit: tarmac warns from 90% full.</small></label>
     <label class="field" data-for="engine" hidden>Version<select name="version"><option value="">latest</option></select><small>Upgrade later from its settings.</small></label>
     <label class="field" data-for="engine" hidden>Give its variables to<select name="link"><option value="">no service yet</option>{{range .Apps}}<option{{if eq . $.Link}} selected{{end}}>{{.}}</option>{{end}}</select><small>Like DATABASE_URL; it redeploys with them.</small></label>
     <label class="field" data-for="engine" hidden>Variable prefix<input name="prefix" placeholder="e.g. CACHE" spellcheck="false"><small>Optional: prefixes its variable names, for two of a kind.</small></label>

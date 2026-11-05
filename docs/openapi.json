@@ -695,8 +695,20 @@
           "id": {
             "type": "string"
           },
+          "name": {
+            "type": "string"
+          },
           "path": {
             "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "size_mb": {
+            "type": "integer"
+          },
+          "used_bytes": {
+            "type": "integer"
           }
         },
         "type": "object"
@@ -4885,6 +4897,54 @@
         "tags": [
           "services"
         ]
+      },
+      "patch": {
+        "operationId": "patch_projects_environments_services_volumes",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "env",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "service",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "An error"
+          }
+        },
+        "tags": [
+          "services"
+        ],
+        "x-tarmac-audit-action": "volume.update"
       },
       "post": {
         "operationId": "post_projects_environments_services_volumes",

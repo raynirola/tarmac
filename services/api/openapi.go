@@ -92,7 +92,7 @@ type updateEnvRequest struct {
 type createServiceRequest struct {
 	Name            string `json:"name"`
 	Type            string `json:"type,omitempty"`   // app, worker or cron
-	Engine          string `json:"engine,omitempty"` // postgres, mysql, redis, valkey, rabbitmq, seaweedfs
+	Engine          string `json:"engine,omitempty"` // postgres, mysql, mongodb, redis, valkey, rabbitmq, seaweedfs
 	Version         string `json:"version,omitempty"`
 	StartCommand    string `json:"start_command,omitempty"`
 	PreDeploy       string `json:"pre_deploy,omitempty"`
