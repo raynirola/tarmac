@@ -54,6 +54,9 @@ func (s *server) runTunnel() {
 	if cfg.Relay.Listen != "" {
 		// The reverse forward listens on the SSH host's loopback; socat relays from the nodes' network.
 		args = append(args, "-R", "127.0.0.1:18334:"+env("S3_TUNNEL_TARGET", "localhost:8333"))
+		if cfg.Relay.Registry != "" { // the image registry, the same way (runtime.go)
+			args = append(args, "-R", "127.0.0.1:15051:"+env("REGISTRY_URL", "localhost:5050"))
+		}
 		socat := cfg.Relay.Socat
 		if socat == "" {
 			socat = "socat"
@@ -64,6 +67,11 @@ func (s *server) runTunnel() {
 		port := portOf(cfg.Relay.Listen)
 		relay = fmt.Sprintf("pkill -f 'TCP-LISTEN:[%s]%s,bind=%s'; exec %s TCP-LISTEN:%s,bind=%s,fork,reuseaddr TCP:127.0.0.1:18334",
 			port[:1], port[1:], hostOf(cfg.Relay.Listen), socat, port, hostOf(cfg.Relay.Listen))
+		if r := cfg.Relay.Registry; r != "" { // a second relay, beside it, ended with the connection too
+			rp := portOf(r)
+			relay = fmt.Sprintf("pkill -f 'TCP-LISTEN:[%s]%s,bind=%s'; %s TCP-LISTEN:%s,bind=%s,fork,reuseaddr TCP:127.0.0.1:15051 & ",
+				rp[:1], rp[1:], hostOf(r), socat, rp, hostOf(r)) + relay
+		}
 		args = append([]string{"-tt"}, args[1:]...) // a remote command instead of -N
 	}
 	args = append(args, cfg.SSH.Host)

@@ -115,7 +115,8 @@ func testSourceDeploy(t *testing.T, e *env) {
 	e.cli("db", "link", "cache", "--to", "node-db")
 	secret := "build-e2e-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	e.secrets.add(secret)
-	e.cli("vars", "set", "BUILD_SECRET="+secret, "-s", "node-db")
+	// Through the API: "tarmac vars set KEY=value" would put the value in the CLI's arguments.
+	e.mustAPI("PATCH", e.svcPath("node-db")+"/variables", map[string]any{"set": map[string]string{"BUILD_SECRET": secret}}, nil)
 
 	out := e.cliIn(filepath.Join(repo, "examples", "node-db"), "deploy", "-s", "node-db")
 	if !strings.Contains(out, "is live") {

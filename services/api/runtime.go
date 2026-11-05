@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -494,8 +495,68 @@ func (dockerRuntime) ImageConfig(ctx context.Context, image string) (ImageConfig
 	return c, err
 }
 
+// TransferImage sends an image built here to a node: through the registry when the tunnel
+// relays it (nodes.json relay.registry), so the node fetches only the layers it lacks,
+// usually just the app's own; otherwise, or if that fails, as a whole-image copy.
 func (dockerRuntime) TransferImage(ctx context.Context, n *node, image string) error {
-	return copyImage(ctx, n, image) // docker save here, gzipped, into docker load there (nodes.go)
+	if fleet.cfg.Relay.Registry != "" {
+		err := transferViaRegistry(ctx, n, image)
+		if err == nil {
+			return nil
+		}
+		slog.Warn("sending an image through the registry failed; copying it whole", "image", image, "node", n.ID, "err", lastLine(err.Error()))
+	}
+	return copyImage(ctx, n, image)
+}
+
+const (
+	// registryHere is the registry as Docker here and on the nodes (through their relay)
+	// reach it: on loopback, where Docker pulls plain HTTP without being configured to.
+	registryHere = "127.0.0.1:5050"
+	// registryRelay is the relay that gives a node registryHere.
+	registryRelay      = "tarmac-registry-relay"
+	registryRelayImage = "alpine/socat:1.8.0.1"
+	// registryTimeout bounds one push or pull, so a stalled link fails it (and it's retried).
+	registryTimeout = 5 * time.Minute
+)
+
+func transferViaRegistry(ctx context.Context, n *node, image string) error {
+	ref := registryHere + "/" + image
+	here := withNode(ctx, fleet.node(localNode))
+	if err := docker(here, io.Discard, "tag", image, ref); err != nil {
+		return err
+	}
+	pctx, cancel := context.WithTimeout(here, registryTimeout)
+	defer cancel()
+	if _, err := dockerOutput(pctx, "push", "--quiet", ref); err != nil { // layers it has are skipped
+		return fmt.Errorf("pushing %s: %w", image, err)
+	}
+	there := withNode(ctx, n)
+	if err := ensureRegistryRelay(there); err != nil {
+		return fmt.Errorf("starting the registry relay on %s: %w", n.ID, err)
+	}
+	gctx, cancel2 := context.WithTimeout(there, registryTimeout)
+	defer cancel2()
+	if _, err := dockerOutput(gctx, "pull", "--quiet", ref); err != nil {
+		return fmt.Errorf("pulling %s on %s: %w", image, n.ID, err)
+	}
+	if err := docker(there, io.Discard, "tag", ref, image); err != nil {
+		return err
+	}
+	docker(there, io.Discard, "rmi", ref) // it stays under its own name only
+	return nil
+}
+
+// ensureRegistryRelay runs a node's registry relay if it isn't running: its loopback
+// port to the SSH host's relay, which the tunnel carries to the registry here.
+func ensureRegistryRelay(ctx context.Context) error {
+	if st, err := runner.State(ctx, registryRelay); err == nil && st.Status == "running" {
+		return nil
+	}
+	docker(ctx, io.Discard, "rm", "-f", registryRelay)
+	return docker(ctx, io.Discard, "run", "-d", "--name", registryRelay, "--network", "host", "--restart", "unless-stopped",
+		"--label", "tarmac.registry-relay=1", registryRelayImage,
+		"TCP-LISTEN:"+portOf(registryHere)+",bind=127.0.0.1,fork,reuseaddr", "TCP:"+fleet.cfg.Relay.Registry)
 }
 
 func (dockerRuntime) Inventory(ctx context.Context) ([]string, []string, error) {

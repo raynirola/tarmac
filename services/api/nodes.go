@@ -69,6 +69,10 @@ type nodesConfig struct {
 	Relay struct {
 		Listen string `json:"listen"` // where nodes reach object storage on the SSH host, e.g. 192.168.64.1:18333
 		Socat  string `json:"socat"`  // socat's path there
+		// Registry is where nodes reach the image registry on the SSH host, e.g.
+		// 192.168.64.1:15050. Set, images go to nodes through the registry (only the layers
+		// they lack); unset, as whole-image copies.
+		Registry string `json:"registry"`
 	} `json:"relay"`
 	Clusters []*cluster `json:"clusters"`
 	Nodes    []*node    `json:"nodes"`

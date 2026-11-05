@@ -7,6 +7,7 @@
   "socks": "127.0.0.1:1081",
   "relay": {
     "listen": "192.168.64.1:18333",
+    "registry": "192.168.64.1:15050",
     "socat": "/opt/homebrew/bin/socat"
   },
   "clusters": [
