@@ -38,7 +38,7 @@ func (k keyValue) Container(version string, c Credentials) Container {
 		// server's arguments (where any process listing shows it); the image's entrypoint
 		// then starts the server as its own user. DEBUG, for restores (RestoreCommand),
 		// only from inside the container.
-		Env:  map[string]string{"TARMAC_KV_PASSWORD": c["password"]},
+		Env: map[string]string{"TARMAC_KV_PASSWORD": c["password"]},
 		Args: []string{"sh", "-c", `printf 'requirepass %s\n' "$TARMAC_KV_PASSWORD" > /tmp/tarmac-auth.conf && chmod 644 /tmp/tarmac-auth.conf && exec docker-entrypoint.sh ` + k.server + ` /tmp/tarmac-auth.conf "$@"`, "sh",
 			"--enable-debug-command", "local", "--appendonly", "yes"},
 	}
@@ -112,8 +112,8 @@ func (k keyValue) RestoreCommand(c Credentials) []string {
 	return append(k.auth(c), "sh", "-c", `set -e
 cat > /data/dump.rdb.restoring
 mv /data/dump.rdb.restoring /data/dump.rdb
-` + cli + ` DEBUG RELOAD NOSAVE | grep -qx OK || { echo "reloading the snapshot failed" >&2; exit 1; }
-if [ "$(` + cli + ` CONFIG GET appendonly | tail -1)" = yes ]; then ` + cli + ` BGREWRITEAOF >/dev/null; fi`)
+`+cli+` DEBUG RELOAD NOSAVE | grep -qx OK || { echo "reloading the snapshot failed" >&2; exit 1; }
+if [ "$(`+cli+` CONFIG GET appendonly | tail -1)" = yes ]; then `+cli+` BGREWRITEAOF >/dev/null; fi`)
 }
 
 func (keyValue) BackupExtension() string { return "rdb" }
