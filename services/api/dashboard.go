@@ -1208,22 +1208,7 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
   .actionbar .summary strong { color: var(--fg); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
   .actionbar button.primary { height: 2.5rem; padding: 0 1.1rem; font-size: 15px; }
   .actionbar a.button { height: 2.5rem; }
-  /* Service rows: each one its own card, like a spec sheet line. */
-  .srows { display: grid; gap: .5rem; }
-  .srow { position: relative; display: grid; grid-template-columns: minmax(11rem, 1.2fr) minmax(9rem, 1fr) 6.5rem minmax(12rem, 1.6fr) 6rem; align-items: center; gap: 1rem;
-    padding: .8rem 1.25rem; background: var(--card); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--drop); font-size: 13px; transition: border-color .12s; }
-  .srow:hover { border-color: color-mix(in srgb, var(--fg) 22%, var(--line)); }
-  .srow .svc-name { color: var(--fg); text-decoration: none; font-size: 14px; } .srow .svc-name strong { font-weight: 500; }
-  .srow .svc-name::after { content: ""; position: absolute; inset: 0; border-radius: var(--r); }
-  .srow a:not(.svc-name) { position: relative; z-index: 1; color: var(--mid); } .srow a:not(.svc-name):hover { color: var(--fg); }
-  .srow .addr { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mid); }
-  .srow .when { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
-  .srows-head { display: grid; grid-template-columns: minmax(11rem, 1.2fr) minmax(9rem, 1fr) 6.5rem minmax(12rem, 1.6fr) 6rem; gap: 1rem; padding: 0 1.25rem .1rem;
-    font: 500 10.5px/1.6 var(--mono); text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
-  .srows-head span:last-child { text-align: right; }
   @media (max-width: 760px) {
-    .srows-head { display: none; }
-    .srow { grid-template-columns: 1fr auto; row-gap: .4rem; } .srow > :nth-child(2), .srow .when { display: none; } .srow .addr { grid-column: 1 / -1; }
     .actionbar .summary { visibility: hidden; }
     .choices.kinds { grid-template-columns: 1fr; }
     .panel { padding: 1rem; }
@@ -1462,16 +1447,16 @@ const envHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{.Pro
 </table></div>{{end}}
 <div class="section-head"><h2>Services</h2>{{if .CanEdit}}<a class="button primary" href="{{$base}}/services/new">New service</a>{{end}}</div>
 {{if .Services}}
-<div class="srows">
-<div class="srows-head" aria-hidden="true"><span>Service</span><span>Type</span><span>Status</span><span>URL / private address</span><span>Last deploy</span></div>
-{{range .Services}}<div class="srow">
-  <a class="svc-name" href="/p/{{$.Project.Name}}/{{$.Env.Name}}/{{.Name}}">{{icon .}}<strong>{{.Name}}</strong></a>
-  <span><span class="type">{{.Type}}{{if .Engine}} · {{.Engine}} {{.Version}}{{end}}</span></span>
-  <span><span class="badge {{.Status}}" data-service="{{.ID}}">{{.Status}}</span></span>
-  <span class="addr">{{if and .URL .Live}}<a href="{{.URL}}" target="_blank">{{.URL}} ↗</a>{{else if .Schedule}}<code>{{.Schedule}}</code> UTC{{else}}<code>{{.PrivateHost}}</code>{{end}}</span>
-  <span class="when">{{with .Latest}}{{ago .CreatedAt}}{{else}}–{{end}}</span>
-</div>{{end}}
-</div>
+<div class="card"><table>
+<tr><th>Service</th><th>Type</th><th>Status</th><th>URL / private address</th><th class="num">Last deploy</th></tr>
+{{range .Services}}<tr>
+  <td><a class="svc-name" href="/p/{{$.Project.Name}}/{{$.Env.Name}}/{{.Name}}">{{icon .}}<strong>{{.Name}}</strong></a></td>
+  <td><span class="type">{{.Type}}{{if .Engine}} · {{.Engine}} {{.Version}}{{end}}</span></td>
+  <td><span class="badge {{.Status}}" data-service="{{.ID}}">{{.Status}}</span></td>
+  <td>{{if and .URL .Live}}<a href="{{.URL}}" target="_blank">{{.URL}} ↗</a>{{else if .Schedule}}<code class="muted">{{.Schedule}}</code> <span class="muted">UTC</span>{{else}}<code class="muted">{{.PrivateHost}}</code>{{end}}</td>
+  <td class="muted num">{{with .Latest}}{{ago .CreatedAt}}{{else}}–{{end}}</td>
+</tr>{{end}}
+</table></div>
 {{else}}<div class="card empty"><p class="muted">No services in {{.Env.Name}} yet.{{if .CanEdit}} Add an app or a database with New service.{{end}}</p></div>{{end}}
 </section>
 <section class="tab" data-tab="vars">
