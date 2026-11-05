@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -512,6 +514,7 @@ func (s *server) actionConsole(w http.ResponseWriter, r *http.Request) {
 // tile is one metric: its latest complete step as a headline, and the range's history.
 type tile struct {
 	Label, Value, Note string
+	Avg, Peak          string // over the range, beside the value
 	Chart              template.HTML
 }
 
@@ -531,65 +534,203 @@ var metricRanges = []metricRange{
 func metricTiles(svc Service, points []MetricPoint, rng metricRange) []tile {
 	perMin := rng.Step.Minutes() // requests and errors are totals per step; show them per minute
 	series := []struct {
-		label  string
-		get    func(MetricPoint) float64
-		format func(float64) string
-		http   bool
+		label, unit string
+		get         func(MetricPoint) float64
+		format      func(float64) string
+		http        bool
+		missing     func(MetricPoint) bool // a gap, not a zero
 	}{
-		{"CPU", func(p MetricPoint) float64 { return p.CPU }, func(v float64) string { return fmt.Sprintf("%.1f%%", v) }, false},
-		{"Memory", func(p MetricPoint) float64 { return p.MemoryMB }, func(v float64) string { return fmt.Sprintf("%.0f MB", v) }, false},
-		{"Requests / min", func(p MetricPoint) float64 { return float64(p.Requests) / perMin }, func(v float64) string { return fmt.Sprintf("%.3g", v) }, true},
-		{"p95 latency", func(p MetricPoint) float64 { return p.P95MS }, func(v float64) string { return fmt.Sprintf("%.0f ms", v) }, true},
-		{"5xx / min", func(p MetricPoint) float64 { return float64(p.Errors) / perMin }, func(v float64) string { return fmt.Sprintf("%.3g", v) }, true},
+		{"CPU", "%", func(p MetricPoint) float64 { return p.CPU }, func(v float64) string { return fmt.Sprintf("%.1f%%", v) }, false, unsampled},
+		{"Memory", " MB", func(p MetricPoint) float64 { return p.MemoryMB }, func(v float64) string { return fmt.Sprintf("%.0f MB", v) }, false, unsampled},
+		{"Requests / min", "", func(p MetricPoint) float64 { return float64(p.Requests) / perMin }, func(v float64) string { return fmtNum(v) }, true, nil},
+		{"p95 latency", " ms", func(p MetricPoint) float64 { return p.P95MS }, func(v float64) string { return fmt.Sprintf("%.0f ms", v) }, true,
+			func(p MetricPoint) bool { return p.Requests == 0 }},
+		{"5xx / min", "", func(p MetricPoint) float64 { return float64(p.Errors) / perMin }, func(v float64) string { return fmtNum(v) }, true, nil},
+	}
+	if len(points) > 2 {
+		points = points[:len(points)-1] // the current step is still filling up
 	}
 	var tiles []tile
 	for _, m := range series {
 		if m.http && svc.Type != typeApp {
 			continue
 		}
-		values := make([]float64, len(points))
+		values, missing := make([]float64, len(points)), make([]bool, len(points))
 		for i, p := range points {
-			values[i] = m.get(p)
+			values[i], missing[i] = m.get(p), m.missing != nil && m.missing(p)
 		}
-		latest := 0.0
-		if len(values) >= 2 {
-			latest = values[len(values)-2] // the current minute is still filling up
+		t := tile{Label: m.label, Value: "–"}
+		if st, ok := summarize(values, missing); ok {
+			t.Value, t.Avg, t.Peak = m.format(st.latest), m.format(st.avg), m.format(st.peak)
 		}
-		tiles = append(tiles, tile{Label: m.label, Value: m.format(latest), Chart: sparkline(m.label, rng.Over, points, values, m.format)})
+		t.Chart = chart(chartSpec{Label: m.label, Over: rng.Over, Unit: m.unit, Full: true, Missing: missing}, points, values, m.format)
+		tiles = append(tiles, t)
 	}
 	return tiles
 }
 
-// sparkline draws an hour of one metric as a 2px line, with a hover band and tooltip
-// per minute. One series, so the tile's title names it and there's no legend.
+// sparkline is a compact chart: no axes, for project cards and summary tiles.
 func sparkline(label, over string, points []MetricPoint, values []float64, format func(float64) string) template.HTML {
-	const w, h, pad = 240.0, 44.0, 3.0
-	if len(values) < 2 {
+	return chart(chartSpec{Label: label, Over: over}, points, values, format)
+}
+
+func unsampled(p MetricPoint) bool { return !p.Sampled }
+
+type chartSpec struct {
+	Label, Over, Unit string
+	Full              bool   // with gridlines and axes
+	Missing           []bool // steps with no data: gaps in the line, not zeros
+}
+
+type seriesStats struct{ latest, avg, peak float64 }
+
+// summarize reads the points that have data; ok is false when none do.
+func summarize(values []float64, missing []bool) (st seriesStats, ok bool) {
+	n, sum := 0, 0.0
+	for i, v := range values {
+		if missing != nil && missing[i] {
+			continue
+		}
+		n, sum, st.latest, st.peak = n+1, sum+v, v, max(st.peak, v)
+	}
+	if n == 0 {
+		return st, false
+	}
+	st.avg = sum / float64(n)
+	return st, true
+}
+
+// chart draws one metric over time: a 2px line over a 10% wash of the same hue, an end
+// dot on the latest value and, when Full, hairline gridlines at clean ticks with a y
+// axis on the right and times below. One series, so the tile's title names it and
+// there's no legend. The SVG stretches to its box (coordinates are percentages), so
+// text, dots and the hover layer are HTML on top and never distort; dashboard.js
+// adds a crosshair and tooltip from data-ys and data-tips, on hover and arrow keys.
+func chart(spec chartSpec, points []MetricPoint, values []float64, format func(float64) string) template.HTML {
+	n := len(values)
+	if n < 2 || len(points) != n {
 		return ""
 	}
-	top := 0.0
-	for _, v := range values {
-		top = max(top, v)
-	}
-	if top == 0 {
-		top = 1
-	}
-	step := w / float64(len(values)-1)
-	var line, hits strings.Builder
-	for i, v := range values {
-		x, y := float64(i)*step, h-pad-v/top*(h-2*pad)
-		fmt.Fprintf(&line, "%.1f,%.1f ", x, y)
-		layout := "15:04"
-		if points[len(points)-1].T-points[0].T > 86400 {
-			layout = "Jan 2 15:04"
+	gap := func(i int) bool { return spec.Missing != nil && spec.Missing[i] }
+	st, any := summarize(values, spec.Missing)
+	peak := st.peak
+	ceil := niceCeil(peak)
+	if !spec.Full {
+		ceil = max(peak, 1e-9) * 1.08 // fill the height, with room for the stroke
+		if peak == 0 {
+			ceil = 1
 		}
-		at := time.Unix(points[i].T, 0).UTC().Format(layout)
-		fmt.Fprintf(&hits, `<rect class="hit" x="%.1f" y="0" width="%.1f" height="%.0f"><title>%s UTC · %s</title></rect>`,
-			x-step/2, step, h, at, template.HTMLEscapeString(format(v)))
 	}
-	return template.HTML(fmt.Sprintf(`<svg class="spark" viewBox="0 0 %.0f %.0f" preserveAspectRatio="none" role="img" aria-label="%s over %s">`+
-		`<line class="base" x1="0" y1="%.1f" x2="%.0f" y2="%.1f"/><polyline points="%s"/>%s</svg>`,
-		w, h, template.HTMLEscapeString(label), over, h-pad, w, h-pad, line.String(), hits.String()))
+	x := func(i int) float64 { return float64(i) * 100 / float64(n-1) }
+	y := func(v float64) float64 { return 100 - v/ceil*100 }
+	layout := "15:04"
+	if points[n-1].T-points[0].T > 86400 {
+		layout = "Jan 2 15:04"
+	}
+	when := func(i int) string { return time.Unix(points[i].T, 0).UTC().Format(layout) }
+	// The line and its wash break at gaps: one subpath per run of points with data (a
+	// run of one draws as a dot, from the round cap).
+	var line, area strings.Builder
+	ys := make([]string, n)
+	tips := make([][2]string, n)
+	last := -1
+	for i, v := range values {
+		if gap(i) {
+			ys[i], tips[i] = "-", [2]string{when(i) + " UTC", "No data"}
+			continue
+		}
+		cmd := "L"
+		if i == 0 || gap(i-1) {
+			cmd = "M"
+			if i > 0 {
+				fmt.Fprintf(&area, "L%.2f,100 Z ", x(last))
+			}
+			fmt.Fprintf(&area, "M%.2f,100 ", x(i))
+		}
+		fmt.Fprintf(&line, "%s%.2f,%.2f ", cmd, x(i), y(v))
+		fmt.Fprintf(&area, "L%.2f,%.2f ", x(i), y(v))
+		if cmd == "M" && (i == n-1 || gap(i+1)) {
+			fmt.Fprintf(&line, "L%.2f,%.2f ", x(i), y(v))
+		}
+		ys[i] = strconv.FormatFloat(y(v), 'f', 2, 64)
+		tips[i] = [2]string{when(i) + " UTC", format(v)}
+		last = i
+	}
+	if last >= 0 {
+		fmt.Fprintf(&area, "L%.2f,100 Z", x(last))
+	}
+	tipJSON, _ := json.Marshal(tips)
+	esc := template.HTMLEscapeString
+	label := fmt.Sprintf("%s over %s: no data", spec.Label, spec.Over)
+	if any {
+		label = fmt.Sprintf("%s over %s: latest %s, average %s, peak %s", spec.Label, spec.Over, format(st.latest), format(st.avg), format(peak))
+	}
+
+	var b strings.Builder
+	class := "chart compact"
+	if spec.Full {
+		class = "chart"
+	}
+	fmt.Fprintf(&b, `<div class="%s"><div class="plot" tabindex="0" role="img" aria-label="%s" data-ys="%s" data-tips="%s">`,
+		class, esc(label), strings.Join(ys, ","), esc(string(tipJSON)))
+	b.WriteString(`<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">`)
+	if spec.Full {
+		for _, gy := range []float64{0, 50, 100} {
+			fmt.Fprintf(&b, `<line class="grid" x1="0" x2="100" y1="%g" y2="%g"/>`, gy, gy)
+		}
+	}
+	fmt.Fprintf(&b, `<path class="area" d="%s"/><path class="line" d="%s"/></svg>`, area.String(), line.String())
+	if last >= 0 {
+		fmt.Fprintf(&b, `<span class="end" style="left:%g%%;top:%s%%"></span>`, x(last), ys[last])
+	}
+	b.WriteString(`</div>`)
+	if spec.Full {
+		b.WriteString(`<div class="yaxis" aria-hidden="true">`)
+		for _, t := range []float64{ceil, ceil / 2, 0} {
+			fmt.Fprintf(&b, `<span style="top:%g%%">%s</span>`, y(t), esc(fmtNum(t)+spec.Unit))
+		}
+		b.WriteString(`</div><div class="xaxis" aria-hidden="true">`)
+		for k, i := range []int{0, (n - 1) / 3, 2 * (n - 1) / 3, n - 1} {
+			fmt.Fprintf(&b, `<span class="x%d" style="left:%g%%">%s</span>`, k, x(i), esc(when(i)))
+		}
+		b.WriteString(`</div>`)
+	}
+	b.WriteString(`</div>`)
+	return template.HTML(b.String())
+}
+
+// niceCeil rounds a peak up to a clean axis top (1, 2, 3, 4, 5, 6 or 8 times a power of
+// ten), so ticks at it, half of it and zero read as round numbers.
+func niceCeil(v float64) float64 {
+	if v <= 0 {
+		return 1
+	}
+	exp := math.Pow(10, math.Floor(math.Log10(v)))
+	for _, m := range []float64{1, 2, 3, 4, 5, 6, 8, 10} {
+		if v <= m*exp*(1+1e-9) {
+			return m * exp
+		}
+	}
+	return 10 * exp
+}
+
+// fmtNum writes a number with up to three significant digits: 0.04, 1.5, 120, 12.9k.
+func fmtNum(v float64) string {
+	switch {
+	case v >= 1e6:
+		return strconv.FormatFloat(roundSig(v/1e6, 3), 'f', -1, 64) + "M"
+	case v >= 1e3:
+		return strconv.FormatFloat(roundSig(v/1e3, 3), 'f', -1, 64) + "k"
+	}
+	return strconv.FormatFloat(roundSig(v, 3), 'f', -1, 64)
+}
+
+func roundSig(v float64, digits int) float64 {
+	if v == 0 {
+		return 0
+	}
+	p := math.Pow(10, float64(digits)-math.Ceil(math.Log10(math.Abs(v))))
+	return math.Round(v*p) / p
 }
 
 func (s *server) pageRun(w http.ResponseWriter, r *http.Request) {
@@ -958,11 +1099,38 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
   .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: .6rem; }
   .tile { background: var(--card); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--drop); padding: .8rem 1rem .6rem; }
   .tile .label { color: var(--muted); font: 500 10.5px/1.6 var(--mono); text-transform: uppercase; letter-spacing: .05em; }
-  .tile .value { font-size: 1.375rem; font-weight: 600; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
-  .spark { width: 100%; height: 44px; display: block; overflow: visible; }
-  .spark polyline { fill: none; stroke: var(--series-1); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
-  .spark .base { stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; }
-  .spark .hit { fill: transparent; } .spark .hit:hover { fill: var(--line); fill-opacity: .6; }
+  .tile .value { font-size: 1.375rem; font-weight: 600; letter-spacing: -.01em; }
+  /* Charts: one series in the accent, a 10% wash under a 2px line, hairline grid, HTML text and hover on top. */
+  .chart { display: grid; grid-template-columns: minmax(0, 1fr) 3.25rem; column-gap: .6rem; margin-top: .9rem; }
+  .chart.compact { display: block; margin-top: .45rem; }
+  .plot { position: relative; height: 7.5rem; cursor: crosshair; touch-action: pan-y; border-radius: 2px; }
+  .chart.compact .plot { height: 44px; }
+  .plot:focus-visible { outline-offset: 4px; }
+  .plot svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; overflow: visible; }
+  .plot .line { fill: none; stroke: var(--series-1); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+  .plot .area { fill: var(--series-1); fill-opacity: .1; }
+  .plot .grid { stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; shape-rendering: crispEdges; }
+  .plot .end, .plot .hdot { position: absolute; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: var(--series-1);
+    box-shadow: 0 0 0 2px var(--card); pointer-events: none; }
+  .plot .cross { position: absolute; top: 0; bottom: 0; width: 1px; margin-left: -.5px; background: color-mix(in srgb, var(--fg) 30%, transparent); pointer-events: none; }
+  .plot .cross, .plot .hdot, .plot .tip { display: none; }
+  .plot.hover .cross, .plot.hover .hdot { display: block; } .plot.hover .end { visibility: hidden; }
+  .plot .tip { position: absolute; bottom: calc(100% + 8px); z-index: 3; flex-direction: column; padding: .35rem .6rem; border-radius: 5px; pointer-events: none;
+    background: var(--fg); color: var(--bg); white-space: nowrap; box-shadow: 0 6px 20px rgb(0 0 0 / .18); transform: translateX(-50%); }
+  .plot.hover .tip { display: flex; }
+  .plot .tip.l { transform: none; } .plot .tip.r { transform: translateX(-100%); }
+  .plot .tip strong { font-size: 13px; font-weight: 600; } .plot .tip span { font: 10.5px/1.5 var(--mono); opacity: .7; }
+  .yaxis { position: relative; font: 10.5px/1 var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+  .yaxis span { position: absolute; left: 0; transform: translateY(-50%); white-space: nowrap; }
+  .xaxis { position: relative; height: 1.1rem; margin-top: .4rem; font: 10.5px/1 var(--mono); color: var(--muted); }
+  .xaxis span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
+  .xaxis .x0 { transform: none; } .xaxis .x3 { transform: translateX(-100%); }
+  .tiles.metrics { grid-template-columns: repeat(auto-fill, minmax(19rem, 1fr)); gap: .75rem; }
+  .tiles.metrics .tile { padding: 1rem 1.1rem .8rem; }
+  .tile-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
+  .range-stats { display: grid; grid-template-columns: auto auto; gap: .1rem .6rem; padding: .15rem 0 0; margin: 0; font-size: 12px; text-align: right; }
+  .range-stats dt { color: var(--muted); font: 10.5px/1.6 var(--mono); text-transform: uppercase; letter-spacing: .05em; }
+  .range-stats dd { margin: 0; color: var(--mid); }
   .console input { flex: 1; font: 13px var(--mono); padding: .4rem .6rem;
                    border: 1px solid var(--line); border-radius: var(--r); background: var(--card); color: var(--fg); }
   .badge.failed { background: var(--bad-bg); color: var(--bad); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bad) 22%, transparent); }
@@ -1098,7 +1266,7 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
   .pcard-state { margin-left: auto; font-size: .8rem; color: var(--muted); white-space: nowrap; }
   .pcard-url { font-size: .84rem; color: var(--muted); text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   a.pcard-url:hover { color: var(--link); }
-  .pcard-trend .spark { height: 34px; }
+  .pcard-trend { position: relative; z-index: 1; } .pcard-trend .plot { height: 34px; cursor: pointer; }
   .pcard-stats { display: flex; gap: 1rem; font-size: .82rem; color: var(--muted); }
   .pcard-stats strong { color: var(--fg); font-weight: 600; font-variant-numeric: tabular-nums; } .pcard-stats .muted { margin-left: auto; }
   .pcard-foot { display: flex; align-items: center; gap: .5rem; min-width: 0; margin-top: .15rem; padding-top: .6rem; border-top: 1px solid var(--line); font-size: .82rem; }
@@ -1123,7 +1291,7 @@ const layoutHTML = `{{define "layout"}}<!doctype html>
   .pgrid.list .pcard:hover { background: color-mix(in srgb, var(--tab) 60%, transparent); }
   .pgrid.list .pcard-name::after { border-radius: 0; }
   .pgrid.list .pcard-head { flex-wrap: wrap; row-gap: 0; } .pgrid.list .pcard-state { margin-left: 0; flex-basis: 100%; padding-left: 1.05rem; }
-  .pgrid.list .pcard-trend .spark { height: 22px; }
+  .pgrid.list .pcard-trend .plot { height: 22px; } .pgrid.list .pcard-trend .chart { margin-top: 0; }
   .pgrid.list .pcard-stats .muted { display: none; }
   .pgrid.list .pcard-stats { gap: .8rem; white-space: nowrap; }
   .pgrid.list .pcard-foot { margin: 0; padding: 0; border: 0; }
@@ -1581,7 +1749,10 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
 {{end}}
 {{if .Tiles}}<div class="section-head"><h2 id="metrics">Metrics <span class="muted" style="font-weight:400">· {{.Range.Over}}{{if not .Svc.Engine}}, all replicas{{end}}</span></h2>
   <div class="seg" role="group" aria-label="Time range">{{range .Ranges}}<a href="?range={{.Key}}#overview"{{if eq .Key $.Range.Key}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}</div></div>
-<div class="tiles">{{range .Tiles}}<div class="tile"><div class="label">{{.Label}}</div><div class="value">{{.Value}}</div>{{.Chart}}{{with .Note}}<div class="sub">{{.}}</div>{{end}}</div>{{end}}</div>{{end}}
+<div class="tiles metrics">{{range .Tiles}}<div class="tile">
+  <div class="tile-head"><div><div class="label">{{.Label}}</div><div class="value">{{.Value}}</div></div>
+    {{if .Peak}}<dl class="range-stats"><dt>avg</dt><dd>{{.Avg}}</dd><dt>peak</dt><dd>{{.Peak}}</dd></dl>{{end}}</div>
+  {{.Chart}}{{with .Note}}<div class="sub">{{.}}</div>{{end}}</div>{{end}}</div>{{end}}
 {{if .Svc.Engine}}<div class="section-head"><h2 id="links">Used by</h2>{{if and .CanEdit .LinkChoices}}<button type="button" data-modal="link-app">Link a service</button>{{end}}</div>
 <div class="card">{{if .Svc.LinkedBy}}<table>{{range .Svc.LinkedBy}}<tr><td><a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{.}}">{{.}}</a></td>
   {{if $.CanEdit}}<td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions">⋯</summary><div class="menu-body"><form method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{.}}/links/{{$.Svc.Name}}/remove" onsubmit="return confirm('Unlink ' + {{.}} + '? It loses the variables and redeploys if it\'s live.')"><input type="hidden" name="back" value="{{$svc}}"><button class="link bad">Unlink</button></form></div></details></td>{{end}}</tr>{{end}}</table>

@@ -934,6 +934,45 @@ const dashboardJS = `"use strict";
     });
   }
 
+  // Charts: a crosshair snaps to the nearest point, with a dot on the line and a tooltip
+  // (value first, then time). Arrow keys step through points when a chart has focus.
+  for (const plot of document.querySelectorAll(".plot[data-ys]")) {
+    const ys = plot.dataset.ys.split(",").map((y) => y === "-" ? NaN : Number(y)), tips = JSON.parse(plot.dataset.tips), n = ys.length;
+    const el = (tag, cls) => Object.assign(document.createElement(tag), { className: cls });
+    const cross = el("span", "cross"), dot = el("span", "hdot"), tip = el("div", "tip"), value = el("strong", ""), at = el("span", "");
+    tip.append(value, at);
+    plot.append(cross, dot, tip);
+    let i = -1;
+    const show = (to) => {
+      i = Math.max(0, Math.min(n - 1, to));
+      const x = i * 100 / (n - 1);
+      cross.style.left = dot.style.left = tip.style.left = x + "%";
+      dot.style.top = ys[i] + "%";
+      dot.hidden = Number.isNaN(ys[i]);
+      value.textContent = tips[i][1];
+      at.textContent = tips[i][0];
+      plot.classList.add("hover");
+      const w = plot.clientWidth, half = tip.offsetWidth / 2, px = x / 100 * w;
+      tip.classList.toggle("l", px < half);
+      tip.classList.toggle("r", px > w - half);
+    };
+    const hide = () => { plot.classList.remove("hover"); i = -1; };
+    plot.addEventListener("pointermove", (e) => {
+      const r = plot.getBoundingClientRect();
+      show(Math.round((e.clientX - r.left) / r.width * (n - 1)));
+    });
+    plot.addEventListener("pointerleave", hide);
+    plot.addEventListener("focus", () => show(n - 1));
+    plot.addEventListener("blur", hide);
+    plot.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault();
+      show((i < 0 ? n - 1 : i) + (e.key === "ArrowLeft" ? -1 : 1));
+    });
+    const card = plot.closest(".pcard"); // a project card's trend still opens the project
+    if (card) plot.addEventListener("click", () => card.querySelector(".pcard-name").click());
+  }
+
   // A folder upload: skip what deploys never need, like tarmac deploy does. With a
   // .gitignore, skip what it lists; without one, VCS, dependency and .env files.
   const folder = document.getElementById("deploy-folder");

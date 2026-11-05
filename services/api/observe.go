@@ -57,6 +57,7 @@ type MetricPoint struct {
 	Requests int     `json:"requests"`
 	Errors   int     `json:"errors"` // 5xx responses
 	P95MS    float64 `json:"p95_ms"`
+	Sampled  bool    `json:"-"` // a container reported CPU and memory in this step
 }
 
 // metricSeries returns one point per step over the last span, gaps filled with zeros.
@@ -85,7 +86,7 @@ func (s *server) metricSeries(ctx context.Context, serviceID string, span, step 
 			return err
 		}
 		if p := byMinute[r.T]; p != nil {
-			p.CPU, p.MemoryMB = r.CPU, r.Mem
+			p.CPU, p.MemoryMB, p.Sampled = r.CPU, r.Mem, true
 		}
 		return nil
 	})
