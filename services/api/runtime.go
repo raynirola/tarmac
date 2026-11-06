@@ -75,6 +75,9 @@ type Runtime interface {
 	InstanceVolumes(ctx context.Context, name string) ([]string, error)
 	// UsingVolume names the instances (running or not) that mount a volume.
 	UsingVolume(ctx context.Context, volume string) ([]string, error)
+	// VolumeMounts is, for each volume a running instance on the context's node mounts,
+	// that instance and where.
+	VolumeMounts(ctx context.Context) (map[string]VolumeMount, error)
 	// VolumeUsage is the bytes each volume on the context's node holds.
 	VolumeUsage(ctx context.Context) (map[string]int64, error)
 
@@ -129,6 +132,9 @@ type InstanceSpec struct {
 }
 
 type Mount struct{ Volume, Path string }
+
+// VolumeMount is a running instance that mounts a volume, and where.
+type VolumeMount struct{ Instance, Path string }
 
 // Publish exposes an instance's port on its node at HostIP:HostPort.
 type Publish struct {

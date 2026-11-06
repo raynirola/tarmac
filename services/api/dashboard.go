@@ -1869,7 +1869,7 @@ document.addEventListener("click", (e) => { for (const m of document.querySelect
 </body>
 </html>{{end}}
 {{define "crumbs"}}{{end}}
-{{define "meter"}}{{if lt .UsedPct 0.0}}<span class="muted">{{if .SizeMB}}not measured yet · {{.Size}}{{else}}not measured yet{{end}}</span>{{else}}<div class="usage{{if ge .UsedPct 90.0}} full{{else if ge .UsedPct 75.0}} warn{{end}}">
+{{define "meter"}}{{if lt .UsedBytes 0}}<span class="muted">{{if .SizeMB}}not measured yet · {{.Size}}{{else}}not measured yet{{end}}</span>{{else}}<div class="usage{{if ge .UsedPct 90.0}} full{{else if ge .UsedPct 75.0}} warn{{end}}">
   {{if .SizeMB}}<div class="meter" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{printf "%.0f" .UsedPct}}" aria-label="{{.Name}} usage"><span style="width:{{printf "%.1f" .UsedPct}}%"></span></div>{{end}}
   <span class="amount">{{dbytes .UsedBytes}}{{if .SizeMB}} <span class="muted">of {{.Size}}</span>{{end}}</span></div>{{end}}{{end}}
 {{define "modal-actions"}}<div class="modal-actions"><button type="button" data-close>Cancel</button><button class="primary">{{.}}</button></div>{{end}}
@@ -2002,7 +2002,7 @@ const envHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{.Pro
 {{range .Volumes}}<tr><td><strong>{{.Name}}</strong>{{if not .SizeMB}} <span class="type">managed</span>{{end}}<code class="mount-sub">{{.Path}}</code></td>
   <td><a class="svc-name" href="/p/{{$.Project.Name}}/{{$.Env.Name}}/{{.Service}}{{if .SizeMB}}#volumes{{end}}">{{.Service}}</a></td>
   <td class="mount"><code>{{.Path}}</code></td><td class="usage-cell">{{template "meter" .}}</td></tr>{{end}}</table></div>
-<p class="muted">Apps, workers and jobs get volumes from their Settings, or when they're created; databases, caches and queues keep their data on volumes their engine manages. Usage is measured every minute.</p>
+<p class="muted">Apps, workers and jobs get volumes from their Settings, or when they're created; databases, caches and queues keep their data on volumes their engine manages. Usage is measured every few minutes, and on every pass once a volume is 75% full.</p>
 {{else}}<div class="card empty"><p class="muted">No volumes in {{.Env.Name}}. Add one to a service for files that should outlive a deploy, like uploads or SQLite databases.</p></div>{{end}}
 </section>
 <section class="tab" data-tab="vars">

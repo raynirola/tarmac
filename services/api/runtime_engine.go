@@ -300,6 +300,7 @@ func (dockerRuntime) State(ctx context.Context, name string) (InstanceState, err
 type containerSummary struct {
 	Names  []string
 	Labels map[string]string
+	Mounts []struct{ Type, Name, Destination string }
 	Ports  []struct {
 		IP          string
 		PrivatePort int
@@ -606,6 +607,23 @@ func (dockerRuntime) UsingVolume(ctx context.Context, volume string) ([]string, 
 		names = append(names, s.name())
 	}
 	return names, err
+}
+
+func (dockerRuntime) VolumeMounts(ctx context.Context) (map[string]VolumeMount, error) {
+	var list []containerSummary
+	err := onNode(ctx, nodeFor(ctx), func(c *engineClient) (err error) {
+		list, err = listContainers(ctx, c, false) // running ones: only they write
+		return err
+	})
+	mounts := map[string]VolumeMount{}
+	for _, s := range list {
+		for _, m := range s.Mounts {
+			if m.Type == "volume" && m.Name != "" {
+				mounts[m.Name] = VolumeMount{Instance: s.name(), Path: m.Destination}
+			}
+		}
+	}
+	return mounts, err
 }
 
 func (dockerRuntime) VolumeUsage(ctx context.Context) (map[string]int64, error) {

@@ -4,7 +4,7 @@ package main
 // labelled with its service, with a name people recognize and a size limit; deployments
 // mount the service's current volumes, and a volume removed from the list is deleted
 // once nothing live mounts it. Usage is measured in the background on every node
-// (docker system df) and compared with the limit, which is soft: tarmac warns as a
+// (measureVolumes) and compared with the limit, which is soft: tarmac warns as a
 // volume fills, it doesn't stop writes.
 
 import (
@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"path"
 	"regexp"
@@ -132,9 +133,30 @@ func checkVolumeSize(mb int) (int, error) {
 
 var volumeSizes struct {
 	sync.Mutex
-	at      time.Time
-	bytes   map[string]int64 // Docker volume name → bytes used
-	running bool
+	at       time.Time
+	bytes    map[string]int64 // Docker volume name → bytes used
+	readings map[string]volumeReading
+	running  bool
+}
+
+// volumeReading is one volume's last measurement and what it cost.
+type volumeReading struct {
+	bytes int64
+	at    time.Time
+	took  time.Duration
+	node  string
+}
+
+// due says whether a volume should be measured again. Measuring walks its files, so
+// each volume is measured as often as costs about 2% of the time: a small one every
+// pass, one that takes seconds to walk every few minutes, at most 15 apart. One near
+// its limit is measured every pass regardless, so volume.full isn't late.
+func (r volumeReading) due(limit int64) bool {
+	if limit > 0 && r.bytes*4 >= limit*3 {
+		return true
+	}
+	every := min(max(2*time.Minute, 50*r.took), 15*time.Minute)
+	return time.Since(r.at) >= every-15*time.Second // a pass every 2 minutes mustn't just miss it
 }
 
 // volumeUsage is every node's volume usage, measured at most a minute ago. A stale
@@ -165,36 +187,136 @@ func (s *server) volumeUsage(ctx context.Context) map[string]int64 {
 	return volumeSizes.bytes
 }
 
+// measureVolumes updates the volume readings that are due on every reachable node.
+// A volume only grows while a running instance mounts it, so it's measured inside that
+// instance (du over just that volume); one nothing mounts keeps its last reading. The
+// runtime's own measure of every volume on a node (docker system df, which walks them
+// all) is the fallback: for a volume never measured, or an instance without du.
 func (s *server) measureVolumes(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	all := map[string]int64{}
+	limits := map[string]int64{}
+	if rows, err := s.db.Query(ctx, `SELECT id, size_mb FROM volumes`); err == nil {
+		for rows.Next() {
+			var v Volume
+			if rows.Scan(&v.ID, &v.SizeMB) == nil {
+				limits[volumeName(v)] = int64(v.SizeMB) << 20
+			}
+		}
+		rows.Close()
+	}
+	volumeSizes.Lock()
+	prev := maps.Clone(volumeSizes.readings)
+	volumeSizes.Unlock()
+
 	var mu sync.Mutex
+	readings := map[string]volumeReading{}
 	var wg sync.WaitGroup
 	for _, n := range fleet.all() {
 		if !n.up.Load() {
+			for name, r := range prev { // keep what an unreachable node's volumes last read
+				if r.node == n.ID {
+					readings[name] = r
+				}
+			}
 			continue
 		}
-		wg.Add(1)
-		go func(ctx context.Context) {
-			defer wg.Done()
-			usage, err := runner.VolumeUsage(ctx)
-			if err != nil {
-				slog.Warn("measuring volumes", "node", nodeOrLocal(ctx).ID, "err", err)
-				return
+		wg.Go(func() {
+			got := s.measureNode(withNode(ctx, n), n, prev, limits)
+			mu.Lock()
+			maps.Copy(readings, got)
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+	all := make(map[string]int64, len(readings))
+	for name, r := range readings {
+		all[name] = r.bytes
+	}
+	volumeSizes.Lock()
+	volumeSizes.readings, volumeSizes.bytes, volumeSizes.at, volumeSizes.running = readings, all, time.Now(), false
+	volumeSizes.Unlock()
+	s.warnFullVolumes(ctx, all)
+}
+
+func (s *server) measureNode(ctx context.Context, n *node, prev map[string]volumeReading, limits map[string]int64) map[string]volumeReading {
+	readings := map[string]volumeReading{}
+	keep := func() map[string]volumeReading { // a failed listing changes nothing
+		for name, r := range prev {
+			if r.node == n.ID {
+				readings[name] = r
+			}
+		}
+		return readings
+	}
+	names, err := runner.ListVolumes(ctx, "")
+	if err != nil {
+		slog.Warn("measuring volumes", "node", n.ID, "err", err)
+		return keep()
+	}
+	mounts, err := runner.VolumeMounts(ctx)
+	if err != nil {
+		slog.Warn("measuring volumes", "node", n.ID, "err", err)
+		return keep()
+	}
+	var mu sync.Mutex
+	var unmeasured []string // for the runtime's whole-node measure
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for _, name := range names {
+		if !strings.HasPrefix(name, "tarmac-") {
+			continue // not tarmac's: the platform's own, or something else on the host
+		}
+		r, seen := prev[name]
+		m, mounted := mounts[name]
+		switch {
+		case seen && (!mounted || !r.due(limits[name])):
+			readings[name] = r // unchanged: nothing writes it, or it isn't due
+			continue
+		case !mounted:
+			unmeasured = append(unmeasured, name)
+			continue
+		}
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			start := time.Now()
+			out, err := runner.ExecOutput(ctx, m.Instance, []string{"du", "-sk", m.Path})
+			var kb int64
+			if err == nil {
+				f := strings.Fields(out)
+				if len(f) == 0 {
+					err = fmt.Errorf("no output from du")
+				} else {
+					kb, err = strconv.ParseInt(f[0], 10, 64)
+				}
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			for name, n := range usage {
-				all[name] += n
+			if err != nil {
+				unmeasured = append(unmeasured, name)
+				return
 			}
-		}(withNode(ctx, n))
+			readings[name] = volumeReading{bytes: kb << 10, at: time.Now(), took: time.Since(start), node: n.ID}
+		})
 	}
 	wg.Wait()
-	volumeSizes.Lock()
-	volumeSizes.bytes, volumeSizes.at, volumeSizes.running = all, time.Now(), false
-	volumeSizes.Unlock()
-	s.warnFullVolumes(ctx, all)
+	if len(unmeasured) > 0 {
+		start := time.Now()
+		usage, err := runner.VolumeUsage(ctx)
+		took := time.Since(start)
+		for _, name := range unmeasured {
+			if b, ok := usage[name]; ok && err == nil {
+				readings[name] = volumeReading{bytes: b, at: time.Now(), took: took, node: n.ID}
+			} else if r, ok := prev[name]; ok {
+				readings[name] = r
+			}
+		}
+		if err != nil {
+			slog.Warn("measuring volumes", "node", n.ID, "err", err)
+		}
+	}
+	return readings
 }
 
 // watchVolumes measures usage every two minutes, so a filling volume is noticed (and
