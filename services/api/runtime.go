@@ -151,9 +151,10 @@ type InstanceState struct {
 }
 
 type InstanceInfo struct {
-	Name   string
-	Labels map[string]string
-	Ports  string // published ports as the runtime describes them, for diagnostics
+	Name    string
+	Labels  map[string]string
+	Ports   string // published ports as the runtime describes them, for diagnostics
+	Command string // what it runs, as one line
 }
 
 // InstanceStats are a sample of an instance's use, as the runtime reports it.
@@ -260,6 +261,8 @@ const (
 
 func transferViaRegistry(ctx context.Context, n *node, image string) error {
 	ref := registryHere + "/" + image
+	registryMu.RLock() // not while the registry collects garbage (registry_gc.go)
+	defer registryMu.RUnlock()
 	here := withNode(ctx, fleet.node(localNode))
 	if err := docker(here, io.Discard, "tag", image, ref); err != nil {
 		return err

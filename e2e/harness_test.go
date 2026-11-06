@@ -133,6 +133,20 @@ func (e *env) cliIn(dir string, args ...string) string {
 }
 
 func (e *env) run(dir string, args ...string) (string, error) {
+	return e.runInput(dir, "", args...)
+}
+
+// cliInput runs the CLI with input on its stdin.
+func (e *env) cliInput(input string, args ...string) string {
+	e.t.Helper()
+	out, err := e.runInput("", input, args...)
+	if err != nil {
+		e.t.Fatalf("tarmac %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return out
+}
+
+func (e *env) runInput(dir, input string, args ...string) (string, error) {
 	if args[0] != "project" && !slices.Contains(args, "-p") { // before any "--": what follows is a command
 		at := len(args)
 		if i := slices.Index(args, "--"); i >= 0 {
@@ -145,6 +159,7 @@ func (e *env) run(dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, cliPath, args...)
 	cmd.Dir = cmp(dir, os.TempDir())
 	cmd.Env = append(os.Environ(), "TARMAC_API_URL="+apiURL, "NO_COLOR=1")
+	cmd.Stdin = strings.NewReader(input)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }

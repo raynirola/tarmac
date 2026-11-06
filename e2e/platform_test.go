@@ -24,7 +24,7 @@ var engines = []struct {
 }{
 	{"postgres", "pg", true, true},
 	{"mysql", "mysql", true, true},
-	{"mongodb", "mongo", true, false},
+	{"mongodb", "mongo", true, true},
 	{"valkey", "cache", true, true},
 	{"redis", "redis", true, true},
 	{"rabbitmq", "queue", false, false},
@@ -115,8 +115,9 @@ func testSourceDeploy(t *testing.T, e *env) {
 	e.cli("db", "link", "cache", "--to", "node-db")
 	secret := "build-e2e-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	e.secrets.add(secret)
-	// Through the API: "tarmac vars set KEY=value" would put the value in the CLI's arguments.
-	e.mustAPI("PATCH", e.svcPath("node-db")+"/variables", map[string]any{"set": map[string]string{"BUILD_SECRET": secret}}, nil)
+	// On stdin: "tarmac vars set KEY=value" would put the value in the CLI's arguments,
+	// which the process-list check would catch.
+	e.cliInput(secret+"\n", "vars", "set", "BUILD_SECRET", "-s", "node-db")
 
 	out := e.cliIn(filepath.Join(repo, "examples", "node-db"), "deploy", "-s", "node-db")
 	if !strings.Contains(out, "is live") {

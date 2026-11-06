@@ -79,6 +79,8 @@ scheduled jobs (cron services; schedules are UTC)
 variables (values can reference others: ${{postgres.DATABASE_URL}}, ${{shared.KEY}})
   tarmac vars [--shared | --env-wide]        list (default: everything the service gets)
   tarmac vars set [--shared | --env-wide] KEY=value ...    set and redeploy what it affects
+  tarmac vars set KEY                        the value from a hidden prompt, or stdin (< key.pem): not in the arguments
+  tarmac vars set --file .env                every KEY=value in a file (- for stdin)
   tarmac vars unset [--shared | --env-wide] KEY ...
 
 databases, caches, queues and storage

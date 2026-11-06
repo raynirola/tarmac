@@ -298,10 +298,11 @@ func (dockerRuntime) State(ctx context.Context, name string) (InstanceState, err
 }
 
 type containerSummary struct {
-	Names  []string
-	Labels map[string]string
-	Mounts []struct{ Type, Name, Destination string }
-	Ports  []struct {
+	Command string
+	Names   []string
+	Labels  map[string]string
+	Mounts  []struct{ Type, Name, Destination string }
+	Ports   []struct {
 		IP          string
 		PrivatePort int
 		PublicPort  int
@@ -351,7 +352,7 @@ func (dockerRuntime) List(ctx context.Context, label string, all bool) ([]Instan
 	}
 	infos := make([]InstanceInfo, 0, len(list))
 	for _, s := range list {
-		infos = append(infos, InstanceInfo{Name: s.name(), Labels: s.Labels, Ports: s.ports()})
+		infos = append(infos, InstanceInfo{Name: s.name(), Labels: s.Labels, Ports: s.ports(), Command: s.Command})
 	}
 	return infos, nil
 }

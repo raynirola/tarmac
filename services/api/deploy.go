@@ -770,8 +770,11 @@ func docker(ctx context.Context, out io.Writer, args ...string) error {
 		cmd := dockerCmd(ctx, args...)
 		cmd.Stdout, cmd.Stderr = io.MultiWriter(out, &tail), io.MultiWriter(out, &tail)
 		err := cmd.Run()
-		if err == nil || attempt == 2 || !isNodeConnError(tail.String()) || !waitForNode(ctx, nodeOfCmd(ctx, args), nodeWait) {
+		if err == nil || attempt == 2 || !isNodeConnError(tail.String()) {
 			return err
+		}
+		if n := nodeOfCmd(ctx, args); !waitForNode(ctx, n, nodeWait) {
+			return unreachable(n, err)
 		}
 		slog.Warn("a node's link dropped mid-command; retrying", "cmd", args[0], "attempt", attempt+2)
 	}
@@ -808,8 +811,11 @@ func dockerOutput(ctx context.Context, args ...string) (string, error) {
 		if err == nil {
 			return strings.TrimSpace(string(out)), nil
 		}
-		if attempt == 2 || !isNodeConnError(string(out)) || !waitForNode(ctx, nodeOfCmd(ctx, args), nodeWait) {
+		if attempt == 2 || !isNodeConnError(string(out)) {
 			return "", fmt.Errorf("%w: %s", err, bytes.TrimSpace(out))
+		}
+		if n := nodeOfCmd(ctx, args); !waitForNode(ctx, n, nodeWait) {
+			return "", unreachable(n, fmt.Errorf("%w: %s", err, bytes.TrimSpace(out)))
 		}
 		slog.Warn("a node's link dropped mid-command; retrying", "cmd", args[0], "attempt", attempt+2)
 	}

@@ -25,7 +25,10 @@ import (
 // engineAPIVersion is the API version tarmac speaks (Docker 25 and later).
 const engineAPIVersion = "v1.44"
 
-type engineClient struct{ hc *http.Client }
+type engineClient struct {
+	hc   *http.Client
+	host string // its DOCKER_HOST, for diagnostics
+}
 
 var engineClients sync.Map // socket → *engineClient
 
@@ -50,7 +53,7 @@ func engineOf(n *node) *engineClient {
 		MaxIdleConnsPerHost: 16,
 		IdleConnTimeout:     30 * time.Second, // the tunnel may drop; don't hold on to its connections long
 	}
-	c, _ := engineClients.LoadOrStore(host, &engineClient{hc: &http.Client{Transport: tr}})
+	c, _ := engineClients.LoadOrStore(host, &engineClient{hc: &http.Client{Transport: tr}, host: host})
 	return c.(*engineClient)
 }
 
@@ -136,6 +139,7 @@ func (c *engineClient) call(ctx context.Context, method, path string, q url.Valu
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, callTimeout)
 		defer cancel()
+		defer track(method+" "+path+" via "+c.host, false)() // stalls.go
 	}
 	resp, err := c.request(ctx, method, path, q, body)
 	if err != nil {
@@ -220,8 +224,11 @@ func nodeFor(ctx context.Context, names ...string) *node {
 func onNode(ctx context.Context, n *node, fn func(*engineClient) error) error {
 	for attempt := 0; ; attempt++ {
 		err := fn(engineOf(n))
-		if err == nil || attempt == 2 || !isLinkError(err) || !waitForNode(ctx, n, nodeWait) {
+		if err == nil || attempt == 2 || !isLinkError(err) {
 			return err
+		}
+		if !waitForNode(ctx, n, nodeWait) {
+			return unreachable(n, err)
 		}
 		slog.Warn("a node's link dropped mid-request; retrying", "node", n.ID, "attempt", attempt+2)
 	}

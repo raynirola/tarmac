@@ -44,8 +44,9 @@ type node struct {
 	CPUs     int    `json:"cpus"`
 	MemoryMB int    `json:"memory_mb"`
 
-	dockerHost string      // DOCKER_HOST for it; empty for the local node (the environment's)
-	up         atomic.Bool // its Docker answers
+	dockerHost  string       // DOCKER_HOST for it; empty for the local node (the environment's)
+	up          atomic.Bool  // its Docker answers
+	outageSince atomic.Int64 // when a wait for it gave up (unix ns); 0 while it answers
 }
 
 func (n *node) remote() bool { return n.ID != localNode }
@@ -262,6 +263,7 @@ func (f *nodeFleet) refresh(ctx context.Context) {
 			}
 			continue
 		}
+		n.outageSince.Store(0)
 		if !n.up.Swap(true) {
 			slog.Info("node reachable", "node", n.ID)
 			if f.onReturn != nil {
@@ -616,12 +618,44 @@ func isNodeConnError(msg string) bool {
 // nodeWait is how long a command waits for a node to come back before failing.
 const nodeWait = 90 * time.Second
 
+// outageTry is how long a call waits for a node already found to be in an outage.
+var outageTry = 5 * time.Second
+
 // waitForNode waits until node n answers again (a ping to its Docker through its
 // socket's /_ping), for up to max. The local node never needs it.
+//
+// Once a full wait has given up, the node is in an outage: later calls get one short try
+// instead of another full wait, so a deploy (or anything) needing a node that stays
+// down fails within seconds, saying so, rather than stalling call after call. The
+// outage ends when the node answers.
 func waitForNode(ctx context.Context, n *node, max time.Duration) bool {
 	if n == nil || !n.remote() {
 		return false
 	}
+	if n.outageSince.Load() != 0 {
+		max = min(max, outageTry)
+	}
+	ok := pingUntil(ctx, n, max)
+	if ok {
+		n.outageSince.Store(0)
+	} else if ctx.Err() == nil {
+		n.outageSince.CompareAndSwap(0, time.Now().UnixNano())
+	}
+	return ok
+}
+
+// unreachable is err from a call to node n that waiting couldn't save, saying so.
+func unreachable(n *node, err error) error {
+	if n == nil || err == nil {
+		return err
+	}
+	if since := n.outageSince.Load(); since != 0 {
+		return fmt.Errorf("node %s has been unreachable for %s: %w", n.ID, (time.Since(time.Unix(0, since)) + nodeWait).Round(time.Second), err)
+	}
+	return err
+}
+
+func pingUntil(ctx context.Context, n *node, max time.Duration) bool {
 	deadline := time.Now().Add(max)
 	for time.Now().Before(deadline) {
 		pctx, cancel := context.WithTimeout(ctx, 5*time.Second)

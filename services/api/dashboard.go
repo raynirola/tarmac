@@ -2388,7 +2388,7 @@ const serviceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{
 {{with .OldData}}<div class="row"><div class="what"><strong>Previous data</strong><span>Left by an upgrade or a failover, in case you need it back: <code>{{join . ", "}}</code>.</span></div>
   {{if $.CanAdmin}}<form class="how" method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}/old-data/delete" onsubmit="return confirm('Delete the previous data for good?')"><button class="danger">Delete</button></form>{{end}}</div>{{end}}
 </div>{{end}}
-{{if eq .Svc.Engine "mysql"}}<h2 id="credentials">Credentials</h2>
+{{if or (eq .Svc.Engine "mysql") (eq .Svc.Engine "mongodb")}}<h2 id="credentials">Credentials</h2>
 <div class="card rows">
 <div class="row"><div class="what"><strong>User</strong><span><code>{{index .Svc.Credentials "user"}}</code> on database <code>{{index .Svc.Credentials "database"}}</code></span></div></div>
 <div class="row"><div class="what"><strong>Password</strong><span>Regenerating it changes it live and redeploys linked services with the new one; connections already open keep working.</span></div>

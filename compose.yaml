@@ -54,6 +54,8 @@ services:
   # OCI registry for built app images. Host port 5050 because macOS AirPlay holds 5000.
   registry:
     image: registry:3
+    environment:
+      REGISTRY_STORAGE_DELETE_ENABLED: "true" # tarmac deletes images no deployment needs (registry_gc.go)
     ports: ["127.0.0.1:5050:5000"]
     volumes: [registry:/var/lib/registry]
 

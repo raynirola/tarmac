@@ -69,3 +69,42 @@ func (s *server) rebindPorts() {
 		s.auditSystem(svc.env.project.WorkspaceID, "maintenance.rebind", svc.env.project.Name+"/"+svc.env.Name+"/"+svc.Name, map[string]any{"deployment": d.ID})
 	}
 }
+
+// recreateArgvPasswords recreates Redis and Valkey servers started before their
+// password moved out of the server's arguments (--requirepass on the command line, where
+// any process on the node can read it): the current spec has the server read it from a
+// file. Each restarts for a few seconds, keeping its data.
+func (s *server) recreateArgvPasswords() {
+	ctx := context.Background()
+	seen := map[string]bool{}
+	for _, n := range fleet.all() {
+		if !n.up.Load() {
+			continue
+		}
+		list, err := runner.List(withNode(ctx, n), "tarmac.engine", false)
+		if err != nil {
+			continue
+		}
+		for _, in := range list {
+			id := in.Labels["tarmac.service"]
+			engine := in.Labels["tarmac.engine"]
+			if (engine != "redis" && engine != "valkey") || !strings.Contains(in.Command, "--requirepass") || seen[id] {
+				continue
+			}
+			seen[id] = true
+			svc, err := s.serviceByID(ctx, id)
+			if err != nil || svc.Status != svcReady || in.Name != engineContainer(svc) {
+				continue
+			}
+			slog.Info("recreating a server whose password was in its arguments", "service", svc.Name, "node", n.ID)
+			if err := s.setServiceState(ctx, id, svcProvisioning, ""); err == nil {
+				err = s.restartEngine(ctx, id)
+			}
+			if err != nil {
+				slog.Error("recreating a server whose password was in its arguments", "service", svc.Name, "err", err)
+				continue
+			}
+			s.auditSystem(svc.env.project.WorkspaceID, "maintenance.secure", svc.env.project.Name+"/"+svc.env.Name+"/"+svc.Name, nil)
+		}
+	}
+}

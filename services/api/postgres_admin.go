@@ -310,6 +310,13 @@ func (s *server) rotatePassword(ctx context.Context, svc Service) error {
 		if err := mysqlSetPassword(ctx, svc, password); err != nil {
 			return err
 		}
+	case "mongodb":
+		if svc.Status != svcReady || svc.Container == "" {
+			return conflictf("%s is %s; try again once it's ready", svc.Name, svc.Status)
+		}
+		if _, err := runner.ExecOutput(ctx, svc.Container, engines.MongoSetPassword(svc.Credentials, password)); err != nil {
+			return fmt.Errorf("changing MongoDB's password: %w", err) // mongosh exits non-zero if it's refused
+		}
 	default:
 		if _, err := keyValueCLI(svc); err != nil {
 			return err
@@ -328,7 +335,7 @@ func (s *server) rotatePassword(ctx context.Context, svc Service) error {
 		return err
 	}
 	svc.Credentials = creds
-	if svc.Engine != "postgres" && svc.Engine != "mysql" { // they read their password when they start
+	if svc.Engine != "postgres" && svc.Engine != "mysql" && svc.Engine != "mongodb" { // the rest read it when they start
 		if _, err := s.restartService(ctx, svc); err != nil {
 			return err
 		}

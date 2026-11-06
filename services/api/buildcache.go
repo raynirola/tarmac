@@ -152,6 +152,11 @@ func (s *server) runBuildCleanup() {
 			slog.Warn("capping build cache", "limit", limit, "err", err)
 		}
 		docker(ctx, io.Discard, "image", "prune", "-f") // dangling layers left by retagging
+		if n, freed, err := s.pruneRegistry(ctx); err != nil {
+			slog.Warn("pruning the registry", "err", err)
+		} else if n > 0 {
+			slog.Info("pruned old images from the registry", "count", n, "freed", humanBytes(freed))
+		}
 		pruneBuilders(ctx)
 		cancel()
 		time.Sleep(time.Hour)
@@ -177,23 +182,9 @@ func (s *server) pruneImagesOn(ctx context.Context) (int, error) {
 	if err != nil || out == "" {
 		return 0, err
 	}
-	// Redeploys reuse an image, so rank distinct images by when each was last deployed.
-	rows, err := s.db.Query(ctx, `SELECT image FROM (
-			SELECT image, row_number() OVER (PARTITION BY service_id ORDER BY last_used DESC) AS n FROM (
-				SELECT service_id, image, max(created_at) AS last_used FROM deployments
-				WHERE image <> '' AND image_pruned_at IS NULL GROUP BY service_id, image) used) ranked
-		WHERE n <= $1
-		UNION SELECT image FROM deployments WHERE image <> '' AND status IN ('live', 'queued', 'building', 'deploying', 'awaiting_approval')`, keepImages)
+	kept, err := s.imagesToKeep(ctx)
 	if err != nil {
 		return 0, err
-	}
-	keep, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return 0, err
-	}
-	kept := map[string]bool{}
-	for _, img := range keep {
-		kept[img] = true
 	}
 	pruned := 0
 	for _, img := range strings.Fields(out) {
@@ -207,6 +198,30 @@ func (s *server) pruneImagesOn(ctx context.Context) (int, error) {
 		s.db.Exec(ctx, `UPDATE deployments SET image_pruned_at = now() WHERE image = $1 AND image_pruned_at IS NULL`, img)
 	}
 	return pruned, nil
+}
+
+// imagesToKeep are the deployment images still needed: each service's live one, any in
+// flight or waiting for approval, and its latest few (rollbacks). Redeploys reuse an
+// image, so distinct images are ranked by when each was last deployed.
+func (s *server) imagesToKeep(ctx context.Context) (map[string]bool, error) {
+	rows, err := s.db.Query(ctx, `SELECT image FROM (
+			SELECT image, row_number() OVER (PARTITION BY service_id ORDER BY last_used DESC) AS n FROM (
+				SELECT service_id, image, max(created_at) AS last_used FROM deployments
+				WHERE image <> '' AND image_pruned_at IS NULL GROUP BY service_id, image) used) ranked
+		WHERE n <= $1
+		UNION SELECT image FROM deployments WHERE image <> '' AND status IN ('live', 'queued', 'building', 'deploying', 'awaiting_approval')`, keepImages)
+	if err != nil {
+		return nil, err
+	}
+	keep, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	kept := map[string]bool{}
+	for _, img := range keep {
+		kept[img] = true
+	}
+	return kept, nil
 }
 
 // cacheLine reports a build's cache use for the deploy log.

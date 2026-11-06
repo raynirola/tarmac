@@ -39,6 +39,14 @@ func (mongodb) Container(version string, c Credentials) Container {
 	}
 }
 
+// MongoSetPassword is the command that gives the root user a new password, live. Old
+// and new both come in through the environment, so neither is in any process's
+// arguments.
+func MongoSetPassword(c Credentials, password string) []string {
+	return append([]string{ExecEnv("TARMAC_MONGO_NEW_PASSWORD", password)},
+		mongosh(c, fmt.Sprintf("db.getSiblingDB('admin').changeUserPassword(%q, process.env.TARMAC_MONGO_NEW_PASSWORD)", c["user"]))...)
+}
+
 // mongosh runs a script as the root user. The password comes in through the
 // environment and the script logs in with it, so it's in no process's arguments.
 func mongosh(c Credentials, script string) []string {

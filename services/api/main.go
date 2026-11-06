@@ -179,6 +179,7 @@ func main() {
 	}
 	go s.listenChanges()
 	go s.rebindPorts()
+	go s.recreateArgvPasswords()
 
 	rt := &router{mux: http.NewServeMux(), s: s}
 	s.registerRoutes(rt)
@@ -186,7 +187,8 @@ func main() {
 	// Loopback only, and guarded: there's no auth yet (roadmap phase 4).
 	addr := env("API_ADDR", "127.0.0.1:8080")
 	slog.Info("api listening", "addr", addr)
-	if err := http.ListenAndServe(addr, guard(rt.mux)); err != nil {
+	go watchStalls()
+	if err := http.ListenAndServe(addr, guard(watchRequests(rt.mux))); err != nil {
 		fatal("serve", err)
 	}
 }
