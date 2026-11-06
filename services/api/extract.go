@@ -1,3 +1,5 @@
+// Unpacking source tarballs safely, for uploads and source archives.
+
 package main
 
 import (

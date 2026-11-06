@@ -1,5 +1,3 @@
-package main
-
 // Build caching. Docker's BuildKit already reuses unchanged layers between builds, so a
 // rebuild after a code change only redoes the steps after it. What the platform adds:
 //
@@ -8,12 +6,14 @@ package main
 //     the builder, so every app would share one npm cache, and a build could plant files
 //     another workspace's build then uses. The plan's cache names are prefixed with the
 //     project ID, so a project's environments and previews share warm caches and nothing
-//     else does. (Cache mounts a user's own Dockerfile declares keep their names; a
-//     builder per workspace comes with the production runtime.)
+//     else does. (Cache mounts a user's own Dockerfile declares keep their names, but
+//     each workspace builds in its own builder, builders.go.)
 //   - Limits: build cache older than a week is dropped, and its total is capped at
 //     BUILD_CACHE_MAX (default 10GB). Old deployments' images are deleted, keeping what's
 //     live or in flight and each service's latest few, for rollbacks.
 //   - Visibility: the deploy log says how many build steps came from the cache.
+
+package main
 
 import (
 	"context"
@@ -31,7 +31,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const keepImages = 5 // per service, besides what's live or in flight
+// keepImages is how many of each service's latest images are kept for rollbacks,
+// besides what's live or in flight.
+const keepImages = 5
 
 // scopeCaches renames a Railpack plan's caches to scope-name, and the steps' references.
 func scopeCaches(planPath, scope string) error {
@@ -80,12 +82,17 @@ type cacheCounter struct {
 	line   *regexp.Regexp
 }
 
+// internalStep matches the names of BuildKit's and Railpack's bookkeeping steps, which
+// cacheCounter doesn't count as build steps.
 var internalStep = regexp.MustCompile(`^\[internal\]|^\[auth\]|^resolve |^load |^docker-image://|^exporting|^naming to|^writing image|^unpacking|^transferring|^local://|^importing cache|^\[railpack\] (merge|secrets)|^copy /mise|^create mise config|^mkdir /etc/mise`)
 
+// newCacheCounter returns an empty cacheCounter.
 func newCacheCounter() *cacheCounter {
 	return &cacheCounter{names: map[string]string{}, result: map[string]bool{}, line: regexp.MustCompile(`^#(\d+) (.*)$`)}
 }
 
+// Write reads BuildKit progress lines from p; partial lines wait for the next write.
+// It never fails.
 func (c *cacheCounter) Write(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -117,6 +124,7 @@ func (c *cacheCounter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// summary counts the finished build steps, and how many of them came from the cache.
 func (c *cacheCounter) summary() (cached, total int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -177,6 +185,8 @@ func (s *server) pruneImages(ctx context.Context) (int, error) {
 	return total, errors.Join(errs...)
 }
 
+// pruneImagesOn deletes the images on ctx's node that imagesToKeep doesn't keep, and
+// marks their deployments' images pruned. Images still in use are skipped.
 func (s *server) pruneImagesOn(ctx context.Context) (int, error) {
 	out, err := dockerOutput(ctx, "images", "--format", "{{.Repository}}:{{.Tag}}", "--filter", "reference=tarmac/svc_*")
 	if err != nil || out == "" {

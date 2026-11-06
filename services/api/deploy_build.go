@@ -1,0 +1,148 @@
+// Deployment builds: turning a source directory into an image, with the app's own
+// Dockerfile or a Railpack plan, through the workspace's builder (builders.go). Build
+// caching is in buildcache.go; starting the built image is in deploy_start.go.
+
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"tarmac/api/engines"
+)
+
+// railpackFrontend is the BuildKit frontend that builds Railpack plans.
+const railpackFrontend = "ghcr.io/railwayapp/railpack-frontend:v0.43.0" // keep in step with scripts/install-railpack.sh
+
+// buildConfig returns the variables for a Railpack build: hints from linked engines
+// (e.g. the PHP extensions their clients need), then the service's whole environment,
+// as on Railway. Frameworks like Laravel cache config at build time, so they need the
+// real values then; the cost is that such a cache can end up in the image.
+func (s *server) buildConfig(ctx context.Context, svc Service, vars map[string]string) ([]string, error) {
+	links, err := s.links(ctx, svc)
+	if err != nil {
+		return nil, err
+	}
+	var hints []map[string]string
+	for _, l := range links {
+		if e, ok := engines.Get(l.Engine); ok {
+			if h, ok := e.(engines.BuildHinter); ok {
+				hints = append(hints, h.BuildHints())
+			}
+		}
+	}
+	merged := engines.MergeBuildHints(hints...)
+	maps.Copy(merged, vars)
+	var config []string
+	for _, k := range slices.Sorted(maps.Keys(merged)) {
+		config = append(config, k+"="+merged[k])
+	}
+	return config, nil
+}
+
+// build makes image from src with the workspace's own builder: with the app's
+// Dockerfile if it has one, otherwise with a Railpack plan (language auto-detection)
+// fed to BuildKit. config holds the build's KEY=value variables; cacheScope (the
+// project) names its Railpack caches. It returns what the image runs (icons.go), which
+// may be empty, and with Railpack is returned even if the build fails.
+func (s *server) build(ctx context.Context, image, src string, config []string, wsID, cacheScope string, log deployLog) (string, error) {
+	builder, err := ensureBuilder(ctx, wsID)
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(filepath.Join(src, "Dockerfile")); err == nil {
+		return buildWithDockerfile(ctx, builder, image, src, log)
+	}
+
+	log.step("no Dockerfile found, detecting the app with Railpack")
+	plan, runtime, err := s.railpackPrepare(ctx, src, config, log)
+	if err != nil {
+		return "", err
+	}
+	if err := scopeCaches(plan, cacheScope); err != nil {
+		return "", fmt.Errorf("railpack plan: %w", err)
+	}
+	log.step("building image")
+	return runtime, railpackBuild(ctx, builder, image, src, plan, config, log)
+}
+
+// buildWithDockerfile builds image from src's Dockerfile, and returns what the image
+// runs, guessed from the image.
+func buildWithDockerfile(ctx context.Context, builder, image, src string, log deployLog) (string, error) {
+	log.step("building with Dockerfile")
+	counter := newCacheCounter()
+	err := docker(ctx, deployLog{io.MultiWriter(log, counter)}, "buildx", "build", "--builder", builder, "--progress=plain", "--load", "-t", image, src)
+	if line := cacheLine(counter); line != "" && err == nil {
+		log.step("%s", line)
+	}
+	if err != nil {
+		return "", err
+	}
+	return guessRuntime(ctx, image), nil
+}
+
+// railpackPrepare has Railpack detect the app in src and write its build plan there.
+// It returns the plan's path and the runtime Railpack detected (empty if none).
+func (s *server) railpackPrepare(ctx context.Context, src string, config []string, log deployLog) (plan, runtime string, err error) {
+	plan, info := filepath.Join(src, "railpack-plan.json"), filepath.Join(src, "railpack-info.json")
+	// Variables go to Railpack by name (--env KEY), their values in its environment, so
+	// secrets never show in a process listing; it reads them from there.
+	args := []string{"prepare", src, "--plan-out", plan, "--info-out", info, "--error-missing-start"}
+	env := append(os.Environ(), "NO_COLOR=1")
+	for _, kv := range config {
+		k, v, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(k, "RAILPACK_") {
+			log.step("build config: %s=%s", k, v)
+		}
+		args, env = append(args, "--env", k), append(env, kv)
+	}
+	cmd := exec.CommandContext(ctx, s.railpack, args...)
+	cmd.Env = env
+	cmd.Stdout, cmd.Stderr = log, log
+	if err := cmd.Run(); err != nil {
+		return "", "", fmt.Errorf("railpack: %w", err)
+	}
+	runtime = runtimeFromInfo(info)
+	if runtime != "" {
+		log.step("detected %s", runtime)
+	}
+	return plan, runtime, nil
+}
+
+// railpackBuild builds image from src with the Railpack plan at plan, giving the build
+// config's variables as BuildKit secrets.
+func railpackBuild(ctx context.Context, builder, image, src, plan string, config []string, log deployLog) error {
+	// BuildKit leaves secrets out of its cache keys, so without secrets-hash a layer that
+	// baked in one environment's values (e.g. Laravel's config cache) would be reused in
+	// another's build. Railpack's frontend uses the hash to invalidate those layers.
+	secretsHash := sha256.Sum256([]byte(strings.Join(config, "\n")))
+	build := exec.CommandContext(ctx, "docker", "buildx", "build", "--builder", builder, "--progress=plain",
+		"--build-arg", "BUILDKIT_SYNTAX="+railpackFrontend,
+		"--build-arg", "secrets-hash="+hex.EncodeToString(secretsHash[:]),
+		"-f", plan, "-t", image, "--load")
+	// Railpack plans read the variables given to prepare as BuildKit secrets.
+	build.Env = os.Environ()
+	for _, kv := range config {
+		k, _, _ := strings.Cut(kv, "=")
+		build.Args = append(build.Args, "--secret", "id="+k+",env="+k)
+		build.Env = append(build.Env, kv)
+	}
+	build.Args = append(build.Args, src)
+	counter := newCacheCounter()
+	out := io.MultiWriter(log, counter)
+	build.Stdout, build.Stderr = out, out
+	err := build.Run()
+	if line := cacheLine(counter); line != "" && err == nil {
+		log.step("%s", line)
+	}
+	return err
+}

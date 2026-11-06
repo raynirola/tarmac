@@ -1,3 +1,7 @@
+// The deployments API: uploading source to build and deploy, redeploying, rolling back
+// and cancelling, and reading a deployment's build log and its containers' output. The
+// pipeline a deployment runs through starts in deploy_pipeline.go.
+
 package main
 
 import (
@@ -11,27 +15,14 @@ import (
 	"strconv"
 )
 
+// maxUpload caps an uploaded source archive, and a commit's tarball from GitHub.
 const maxUpload = 512 << 20
 
 // handleUpload builds and deploys an uploaded source tarball. With ?create=1 it creates
 // the project, environment and service (as ?type=, default app) if they don't exist.
 func (s *server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	ctx := context.WithoutCancel(r.Context())
-	var svc Service
-	var err error
-	if r.URL.Query().Get("create") == "1" {
-		typ := r.URL.Query().Get("type")
-		if typ == "" {
-			typ = typeApp
-		}
-		if typ != typeApp && typ != typeWorker {
-			writeErr(w, badRequestf("deploys can create apps and workers; create scheduled jobs first with `tarmac service create <name> --cron \"<schedule>\"`"))
-			return
-		}
-		svc, err = s.ensureService(ctx, r.PathValue("project"), r.PathValue("env"), r.PathValue("service"), typ)
-	} else {
-		svc, err = s.pathService(r)
-	}
+	svc, err := s.pathOrNewService(r, "deploys can create apps and workers; create scheduled jobs first with `tarmac service create <name> --cron \"<schedule>\"`")
 	if err == nil && svc.engineBacked() {
 		err = badRequestf("%s is a %s; only apps and workers are deployed from source", svc.Name, svc.Type)
 	}
@@ -59,6 +50,24 @@ func (s *server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, d)
 }
 
+// pathOrNewService is the service in the request's path. With ?create=1 it first
+// creates the project, environment and service (as ?type=, default app) if they don't
+// exist; only apps and workers are created this way, and asking for another type fails
+// with a bad request saying refusal.
+func (s *server) pathOrNewService(r *http.Request, refusal string) (Service, error) {
+	if r.URL.Query().Get("create") != "1" {
+		return s.pathService(r)
+	}
+	typ := r.URL.Query().Get("type")
+	if typ == "" {
+		typ = typeApp
+	}
+	if typ != typeApp && typ != typeWorker {
+		return Service{}, badRequestf("%s", refusal)
+	}
+	return s.ensureService(context.WithoutCancel(r.Context()), r.PathValue("project"), r.PathValue("env"), r.PathValue("service"), typ)
+}
+
 // deployArchive builds and deploys a source tarball. It keeps the archive, so the
 // deployment can be rebuilt or promoted later, then unpacks it to build.
 func (s *server) deployArchive(ctx context.Context, svc Service, archive, reason string) (*Deployment, error) {
@@ -79,6 +88,7 @@ func (s *server) deployArchive(ctx context.Context, svc Service, archive, reason
 	return d, err
 }
 
+// handleListDeployments lists the service's latest 50 deployments.
 func (s *server) handleListDeployments(w http.ResponseWriter, r *http.Request) {
 	svc, err := s.pathService(r)
 	if err != nil {
@@ -93,6 +103,7 @@ func (s *server) handleListDeployments(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, deps)
 }
 
+// handleRedeploy runs the service's live image again with its current configuration.
 func (s *server) handleRedeploy(w http.ResponseWriter, r *http.Request) {
 	svc, err := s.pathService(r)
 	if err == nil {
@@ -148,6 +159,8 @@ func (s *server) rollback(ctx context.Context, id string) (*Deployment, error) {
 		deployPlan{Image: d.Image, SourceKey: d.SourceKey, Config: &cfg, Reason: "rolling back to deployment " + d.ID})
 }
 
+// cancelDeployment cancels a deployment running in this process. Its pipeline records
+// it as cancelled once it stops; this doesn't wait for that.
 func (s *server) cancelDeployment(ctx context.Context, id string) error {
 	d, err := s.getDeployment(ctx, id)
 	if errors.Is(err, errNotFound) {
@@ -164,6 +177,7 @@ func (s *server) cancelDeployment(ctx context.Context, id string) error {
 	return nil
 }
 
+// handleRollback rolls back to the deployment in the path.
 func (s *server) handleRollback(w http.ResponseWriter, r *http.Request) {
 	d, err := s.rollback(context.WithoutCancel(r.Context()), r.PathValue("id"))
 	if err != nil {
@@ -173,6 +187,7 @@ func (s *server) handleRollback(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, d)
 }
 
+// handleCancel cancels the deployment in the path; 202 once it's asked to stop.
 func (s *server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	if err := s.cancelDeployment(r.Context(), r.PathValue("id")); err != nil {
 		writeErr(w, err)
@@ -258,17 +273,21 @@ func streamLogs(w http.ResponseWriter, r *http.Request, container string) {
 	runner.Logs(r.Context(), container, 200, r.URL.Query().Get("follow") == "1", flushWriter{w, http.NewResponseController(w)})
 }
 
+// flushWriter flushes an HTTP response after every write, for streaming logs.
 type flushWriter struct {
 	w  io.Writer
 	rc *http.ResponseController
 }
 
+// Write writes p to the response and flushes it.
 func (f flushWriter) Write(p []byte) (int, error) {
 	n, err := f.w.Write(p)
 	f.rc.Flush()
 	return n, err
 }
 
+// readFrom reads the file at path from offset to its end. A file that doesn't exist
+// (yet) reads as empty.
 func readFrom(path string, offset int64) ([]byte, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {

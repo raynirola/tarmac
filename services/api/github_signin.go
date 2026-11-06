@@ -1,0 +1,285 @@
+// Signing in with GitHub, in the browser. A GitHub account linked to a tarmac account
+// signs into it. Otherwise one whose verified primary email matches an account is
+// linked to it, and otherwise a new account (without a password) is made, joining any
+// workspaces that invited that email.
+//
+// The OAuth callback here also finishes connecting an installation (github_install.go).
+// Signing in from the CLI is in github_device.go.
+
+package main
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// oauthStateCookie holds an OAuth flow's nonce in the browser that started it.
+const oauthStateCookie = "tarmac_github_state"
+
+// oauthState is an OAuth flow in progress, kept server-side so it can't be tampered with.
+type oauthState struct {
+	purpose      string // login, connect, or confirm (an installation awaiting a click)
+	userID       string // connect: who started it
+	workspaceID  string // connect: where the installation goes
+	installation int64  // connect, confirm
+	account      string // confirm: who the installation is on
+	accountType  string
+	next         string // login: where to go after
+	expires      time.Time
+}
+
+// githubRedirectURI is where GitHub returns after authorizing: pageGitHubCallback.
+func (s *server) githubRedirectURI() string { return s.dashboardURL + "/github/callback" }
+
+// startOAuth sends the browser to GitHub to authorize, remembering why.
+func (s *server) startOAuth(w http.ResponseWriter, r *http.Request, st oauthState) {
+	nonce, _ := newSecret("")
+	st.expires = time.Now().Add(10 * time.Minute)
+	s.oauthStates.Store(nonce, st)
+	http.SetCookie(w, &http.Cookie{Name: oauthStateCookie, Value: nonce, Path: "/github", HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		Secure: r.TLS != nil, MaxAge: 600})
+	http.Redirect(w, r, s.github.authorizeURL(s.githubRedirectURI(), nonce), http.StatusSeeOther)
+}
+
+// takeOAuthState returns the flow a callback belongs to, once.
+func (s *server) takeOAuthState(r *http.Request) (oauthState, error) {
+	nonce := r.URL.Query().Get("state")
+	c, err := r.Cookie(oauthStateCookie)
+	if nonce == "" || err != nil || c.Value != nonce {
+		return oauthState{}, badRequestf("this GitHub sign-in didn't start here, or took too long; try again")
+	}
+	v, _ := s.oauthStates.Load(nonce)
+	st, ok := v.(oauthState)
+	if !ok || st.purpose == "confirm" || time.Now().After(st.expires) {
+		return oauthState{}, badRequestf("this GitHub sign-in expired; try again")
+	}
+	s.oauthStates.Delete(nonce)
+	return st, nil
+}
+
+// needGitHub reports whether GitHub is configured, and shows an error page if not.
+func (s *server) needGitHub(w http.ResponseWriter) bool {
+	if s.github == nil {
+		pageErr(w, notFoundf("GitHub isn't configured on this platform (GITHUB_APP_ID and friends)"))
+		return false
+	}
+	return true
+}
+
+// pageGitHubLogin starts "Sign in with GitHub".
+func (s *server) pageGitHubLogin(w http.ResponseWriter, r *http.Request) {
+	if s.needGitHub(w) {
+		s.startOAuth(w, r, oauthState{purpose: "login", next: safeNext(r.URL.Query().Get("next"))})
+	}
+}
+
+// pageGitHubCallback finishes an OAuth flow: signing in, or connecting an installation.
+// The flow's state is used up, whatever the outcome.
+func (s *server) pageGitHubCallback(w http.ResponseWriter, r *http.Request) {
+	if !s.needGitHub(w) {
+		return
+	}
+	// With "Request user authorization during installation" on, GitHub comes straight
+	// here after an install, with no state of ours.
+	if r.URL.Query().Get("state") == "" && r.URL.Query().Get("installation_id") != "" && r.URL.Query().Get("code") != "" {
+		s.installCallback(w, r)
+		return
+	}
+	st, err := s.takeOAuthState(r)
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: oauthStateCookie, Value: "", Path: "/github", MaxAge: -1})
+	if e := r.URL.Query().Get("error"); e != "" {
+		pageErr(w, badRequestf("GitHub didn't authorize: %s", strings.ReplaceAll(e, "_", " ")))
+		return
+	}
+	ctx := r.Context()
+	token, err := s.github.exchangeCode(ctx, r.URL.Query().Get("code"), s.githubRedirectURI())
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	gu, err := s.github.user(ctx, token)
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	var current *User // who's signed in already, if anyone
+	if u, _, _, err := s.userForRequest(r); err == nil {
+		current = &u
+	}
+
+	switch st.purpose {
+	case "login":
+		s.finishGitHubLogin(w, r, st, gu, current)
+	case "connect":
+		s.finishGitHubConnect(w, r, st, token, gu, current)
+	default:
+		pageErr(w, badRequestf("unknown GitHub flow"))
+	}
+}
+
+// finishGitHubLogin signs GitHub user gu in (starting a session unless someone is
+// signed in already, whose account it links instead) and sends them on to st.next.
+func (s *server) finishGitHubLogin(w http.ResponseWriter, r *http.Request, st oauthState, gu ghUser, current *User) {
+	u, err := s.githubSignIn(r.Context(), gu, current)
+	if err != nil {
+		s.auditAs(r, User{Email: gu.Email}, "", "account.login", "github:"+gu.Login, http.StatusForbidden, map[string]any{"error": err.Error()})
+		pageErr(w, err)
+		return
+	}
+	if current == nil {
+		if err := s.startSession(w, r, u); err != nil {
+			pageErr(w, err)
+			return
+		}
+	}
+	s.auditAs(r, u, "", "account.login", u.Email, http.StatusOK, map[string]any{"via": "github", "github": gu.Login})
+	http.Redirect(w, r, st.next, http.StatusSeeOther)
+}
+
+// finishGitHubConnect connects the installation st names to st's workspace, if the
+// person who started connecting is the one signed in, then shows them the workspace.
+// It also links their GitHub account, best effort, so they can sign in with it.
+func (s *server) finishGitHubConnect(w http.ResponseWriter, r *http.Request, st oauthState, token string, gu ghUser, current *User) {
+	if current == nil || current.ID != st.userID {
+		pageErr(w, &apiError{http.StatusForbidden, "sign in as the person who started connecting GitHub"})
+		return
+	}
+	ctx := r.Context()
+	in, err := s.connectInstallation(ctx, token, *current, st)
+	if err != nil {
+		s.auditAs(r, *current, st.workspaceID, "github.connect", strconv.FormatInt(st.installation, 10), http.StatusForbidden, map[string]any{"error": err.Error()})
+		pageErr(w, err)
+		return
+	}
+	s.linkIdentity(ctx, current.ID, gu) // best effort: they can sign in with GitHub next time
+	s.auditAs(r, *current, st.workspaceID, "github.connect", in.Account.Login, http.StatusOK, map[string]any{"installation": in.ID})
+	var slug string
+	s.db.QueryRow(ctx, `SELECT slug FROM workspaces WHERE id = $1`, st.workspaceID).Scan(&slug)
+	setWorkspaceCookie(w, slug)
+	http.Redirect(w, r, "/workspace#github", http.StatusSeeOther)
+}
+
+// linkIdentity links GitHub user gu to tarmac user userID, for signing in. It fails if
+// userID is linked to another GitHub account; if gu is linked to another user, that
+// link stays, without an error.
+func (s *server) linkIdentity(ctx context.Context, userID string, gu ghUser) error {
+	_, err := s.db.Exec(ctx, `INSERT INTO user_identities (provider, subject, user_id, login) VALUES ('github', $1, $2, $3)
+		ON CONFLICT (provider, subject) DO UPDATE SET login = EXCLUDED.login WHERE user_identities.user_id = EXCLUDED.user_id`,
+		strconv.FormatInt(gu.ID, 10), userID, gu.Login)
+	return err
+}
+
+// githubSignIn finds or makes the account for a GitHub user. current is who's already
+// signed in, if anyone: their account gets the GitHub account linked. Otherwise the
+// account linked to it, or else the one with its verified email (which gets it
+// linked), signs in; failing both, a new account is made.
+func (s *server) githubSignIn(ctx context.Context, gu ghUser, current *User) (User, error) {
+	var u User
+	err := s.db.QueryRow(ctx, `SELECT u.id, u.email, u.name, u.created_at FROM user_identities i JOIN users u ON u.id = i.user_id
+		WHERE i.provider = 'github' AND i.subject = $1`, strconv.FormatInt(gu.ID, 10)).Scan(&u.ID, &u.Email, &u.Name, &u.CreatedAt)
+	switch {
+	case err == nil:
+		if current != nil && current.ID != u.ID {
+			return u, conflictf("GitHub account %s is linked to another tarmac account", gu.Login)
+		}
+		return u, nil
+	case !errors.Is(err, pgx.ErrNoRows):
+		return u, err
+	case current != nil:
+		if err := s.linkIdentity(ctx, current.ID, gu); err != nil {
+			if uniqueViolation(err, "user_identities_provider_user_id_key") {
+				return u, conflictf("your tarmac account is already linked to another GitHub account")
+			}
+			return u, err
+		}
+		return *current, nil
+	case gu.Email == "" || !validEmail(gu.Email):
+		return u, badRequestf("your GitHub account has no verified primary email, which tarmac needs")
+	}
+
+	// An account with that email: link it.
+	err = s.db.QueryRow(ctx, `SELECT id, email, name, created_at FROM users WHERE email = $1`, gu.Email).Scan(&u.ID, &u.Email, &u.Name, &u.CreatedAt)
+	if err == nil {
+		return u, s.linkIdentity(ctx, u.ID, gu)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return u, err
+	}
+	return s.githubSignUp(ctx, gu)
+}
+
+// githubSignUp makes a new account for GitHub user gu, linked to it, and puts it in the
+// workspaces that invited its email, or in a new one. With TARMAC_SIGNUP=invite, only
+// the first user or an invited email may sign up.
+func (s *server) githubSignUp(ctx context.Context, gu ghUser) (User, error) {
+	var (
+		u              User
+		err            error
+		users, invites int
+	)
+	if err := s.db.QueryRow(ctx, `SELECT (SELECT count(*) FROM users),
+		(SELECT count(*) FROM invitations WHERE email = $1 AND accepted_at IS NULL AND expires_at > now())`, gu.Email).Scan(&users, &invites); err != nil {
+		return u, err
+	}
+	if users > 0 && invites == 0 && os.Getenv("TARMAC_SIGNUP") == "invite" {
+		return u, &apiError{http.StatusForbidden, "signups are by invitation only, and " + gu.Email + " has no invitation"}
+	}
+	name := gu.Name
+	if name == "" {
+		name = gu.Login
+	}
+	if u, err = s.createUser(ctx, gu.Email, name, ""); err != nil {
+		return u, err
+	}
+	if err := s.linkIdentity(ctx, u.ID, gu); err != nil {
+		return u, err
+	}
+	if invites > 0 {
+		err = s.acceptInvitationsFor(ctx, u)
+	} else {
+		err = s.placeNewUser(ctx, u, "")
+	}
+	s.writeAudit(nil, u, "", "dashboard", "account.signup", u.Email, http.StatusCreated, map[string]any{"via": "github", "github": gu.Login})
+	return u, err
+}
+
+// acceptInvitationsFor accepts every pending invitation to the user's (verified) email.
+func (s *server) acceptInvitationsFor(ctx context.Context, u User) error {
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO memberships (workspace_id, user_id, role)
+			SELECT workspace_id, $2, role FROM invitations WHERE email = $1 AND accepted_at IS NULL AND expires_at > now()
+			ON CONFLICT (workspace_id, user_id) DO NOTHING`, u.Email, u.ID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE invitations SET accepted_at = now() WHERE email = $1 AND accepted_at IS NULL AND expires_at > now()`, u.Email)
+		return err
+	})
+}
+
+// expireOAuthStates forgets sign-ins and connections that were never finished.
+func (s *server) expireOAuthStates() {
+	s.oauthStates.Range(func(k, v any) bool {
+		var expires time.Time
+		switch x := v.(type) {
+		case oauthState:
+			expires = x.expires
+		case deviceSession:
+			expires = x.expires
+		}
+		if time.Now().After(expires) {
+			s.oauthStates.Delete(k)
+		}
+		return true
+	})
+}

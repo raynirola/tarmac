@@ -1,3 +1,6 @@
+// Tests for build caching (buildcache.go): scoping Railpack's caches and counting cache
+// hits. TestParseSince is here too, though parseSince is in logs.go.
+
 package main
 
 import (
@@ -8,6 +11,8 @@ import (
 	"time"
 )
 
+// TestScopeCaches checks a plan's caches and the steps' references to them are renamed,
+// and the rest of the plan kept.
 func TestScopeCaches(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "plan.json")
 	os.WriteFile(path, []byte(`{"caches":{"npm-install":{"directory":"/root/.npm","type":"shared"},"apt":{"directory":"/var/cache/apt","type":"locked"}},
@@ -36,6 +41,8 @@ func TestScopeCaches(t *testing.T) {
 	}
 }
 
+// TestCacheCounter checks build steps are counted across arbitrary chunks of output,
+// leaving out BuildKit's bookkeeping.
 func TestCacheCounter(t *testing.T) {
 	c := newCacheCounter()
 	// BuildKit plain progress, written in arbitrary chunks.
@@ -51,6 +58,8 @@ func TestCacheCounter(t *testing.T) {
 	}
 }
 
+// TestParseSince checks the lookback durations parseSince accepts, capped at a week, and
+// the ones it refuses.
 func TestParseSince(t *testing.T) {
 	for in, want := range map[string]time.Duration{"30m": 30 * time.Minute, "6h": 6 * time.Hour, "2d": 48 * time.Hour, "30d": 7 * 24 * time.Hour} {
 		if got, err := parseSince(in); err != nil || got != want {
