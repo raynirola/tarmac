@@ -1,3 +1,6 @@
+// The package documentation of the end-to-end suite. The harness is in
+// harness_test.go, the parts of the run in platform_test.go and postgres_test.go.
+
 // Package e2e is tarmac's end-to-end suite: it drives a running platform the way people
 // do (the CLI, the API, apps through the edge router) and checks what comes out. It
 // deploys from an image and from source, provisions every engine, backs up, restores,

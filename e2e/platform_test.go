@@ -1,5 +1,9 @@
 //go:build e2e
 
+// TestPlatform and its parts: deploying an image and source, every database
+// engine, volumes and scaling. The Postgres-only part is in postgres_test.go,
+// the harness in harness_test.go.
+
 package e2e
 
 import (
@@ -72,8 +76,12 @@ func TestPlatform(t *testing.T) {
 	t.Run("no secrets in the process list", func(t *testing.T) { e.secrets.check(t) })
 }
 
+// multiline is a variable value with newlines, shaped like a private key.
 const multiline = "-----BEGIN KEY-----\nline two of the key\n-----END KEY-----"
 
+// testImageDeploy deploys nginx as "web" with a volume and two variables (one
+// multi-line), and checks it serves through the edge and gets the values intact.
+// Later parts use web and its volume.
 func testImageDeploy(t *testing.T, e *env) {
 	e = e.on(t)
 	e.cli("service", "create", "web")
@@ -106,6 +114,9 @@ func testImageDeploy(t *testing.T, e *env) {
 	}
 }
 
+// testSourceDeploy builds examples/node-db from source, linked to the pg and
+// cache databases and with a variable set from stdin, and checks it reaches both
+// databases, its log has a build then a deploy, and the variable arrives.
 func testSourceDeploy(t *testing.T, e *env) {
 	e = e.on(t)
 	e.cli("service", "create", "node-db")
@@ -144,6 +155,8 @@ func testSourceDeploy(t *testing.T, e *env) {
 	}
 }
 
+// deploymentLog is a deployment's build and deploy log, whether the API answers
+// with JSON or plain text.
 func (e *env) deploymentLog(id string) string {
 	e.t.Helper()
 	req, _ := http.NewRequest("GET", apiURL+"/v1/deployments/"+id+"/logs", nil)
@@ -161,6 +174,9 @@ func (e *env) deploymentLog(id string) string {
 	return string(b)
 }
 
+// testDatabases checks every engine at once, a subtest each: it's ready, its
+// password isn't in its container's process arguments, and (where it has them)
+// backups work before and after a password rotation, and cache restores.
 func testDatabases(t *testing.T, e *env) {
 	var wg sync.WaitGroup
 	for _, db := range engines {
@@ -204,6 +220,7 @@ func testDatabases(t *testing.T, e *env) {
 	wg.Wait()
 }
 
+// backup backs a database up with the CLI, and fails the test unless it succeeds.
 func (e *env) backup(name string) {
 	e.t.Helper()
 	out := e.cli("db", "backup", name)
@@ -228,6 +245,8 @@ func (e *env) noPasswordInContainer(name string) {
 	}
 }
 
+// testVolumes fills web's 100 MB volume to 95 MB and checks its usage is
+// measured and a volume.full notification reaches a webhook on this machine.
 func testVolumes(t *testing.T, e *env) {
 	e = e.on(t)
 	// A webhook on this machine, for volume.full.
@@ -268,6 +287,9 @@ func testVolumes(t *testing.T, e *env) {
 	}
 }
 
+// testScaling checks that a service with a volume can't scale, that another
+// scales to two replicas that both serve through the edge, and that autoscaling
+// bounds can be set and turned off.
 func testScaling(t *testing.T, e *env) {
 	e = e.on(t)
 	// web has a volume, so it runs one replica: scaling it is refused.

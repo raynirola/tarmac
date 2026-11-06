@@ -1,3 +1,7 @@
+// Commands on a service's deployments and output: listing, logs and log
+// search, redeploy, rebuild, rollback, cancel, approvals, promote, preview
+// environments and restarts. Deploying a folder is in deploy.go.
+
 package main
 
 import (
@@ -12,6 +16,7 @@ import (
 	"time"
 )
 
+// deployments lists the service's deployments.
 func deployments(args []string) error {
 	flags := flag.NewFlagSet("deployments", flag.ExitOnError)
 	tf := addTargetFlags(flags)
@@ -37,6 +42,8 @@ func deployments(args []string) error {
 	return tw.Flush()
 }
 
+// logs prints (or with -f follows) the runtime output of the live deployment,
+// a given deployment or a job run, or searches it with --search, --since or --all.
 func logs(args []string) error {
 	flags := flag.NewFlagSet("logs", flag.ExitOnError)
 	tf := addTargetFlags(flags)
@@ -75,6 +82,7 @@ func logs(args []string) error {
 	return err
 }
 
+// redeploy runs the live image again with the current config, and follows it.
 func redeploy(args []string) error {
 	flags := flag.NewFlagSet("redeploy", flag.ExitOnError)
 	tf := addTargetFlags(flags)
@@ -86,6 +94,7 @@ func redeploy(args []string) error {
 	return follow(d)
 }
 
+// rollback redeploys an earlier deployment's image and config, and follows it.
 func rollback(args []string) error {
 	if len(args) != 1 {
 		return errors.New("usage: tarmac rollback <deployment> (see tarmac deployments)")
@@ -97,6 +106,7 @@ func rollback(args []string) error {
 	return follow(d)
 }
 
+// cancelCmd asks the API to cancel a deployment; it doesn't wait for it to stop.
 func cancelCmd(args []string) error {
 	if len(args) != 1 {
 		return errors.New("usage: tarmac cancel <deployment>")
@@ -108,6 +118,7 @@ func cancelCmd(args []string) error {
 	return nil
 }
 
+// approve lets a deployment awaiting approval go ahead, and follows it.
 func approve(args []string) error {
 	if len(args) != 1 {
 		return errors.New("usage: tarmac approve <deployment> (see tarmac approvals)")
@@ -120,6 +131,7 @@ func approve(args []string) error {
 	return follow(d)
 }
 
+// reject refuses a deployment awaiting approval.
 func reject(args []string) error {
 	if len(args) != 1 {
 		return errors.New("usage: tarmac reject <deployment>")
@@ -131,6 +143,7 @@ func reject(args []string) error {
 	return nil
 }
 
+// approvals lists the project's deployments awaiting approval.
 func approvals(args []string) error {
 	flags := flag.NewFlagSet("approvals", flag.ExitOnError)
 	tf := addTargetFlags(flags)
@@ -167,6 +180,7 @@ func promoteCmd(args []string) error {
 	return follow(d)
 }
 
+// rebuild builds the live deployment's source again, and follows it.
 func rebuild(args []string) error {
 	flags := flag.NewFlagSet("rebuild", flag.ExitOnError)
 	tf := addTargetFlags(flags)
@@ -261,6 +275,8 @@ func restartCmd(args []string) error {
 	return restartService(t)
 }
 
+// restartService restarts t: an app or worker is redeployed and followed, a
+// database is started again on its data and waited for.
 func restartService(t target) error {
 	req, _ := http.NewRequest(http.MethodPost, apiURL+t.servicePath()+"/restart", nil)
 	resp, err := http.DefaultClient.Do(req)

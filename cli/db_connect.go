@@ -1,9 +1,9 @@
-package main
-
 // tarmac db connect: a local port that tunnels to a database through the API (POST .../tunnel),
 // so it's reachable from this machine wherever it runs, with no public port. It opens
 // the database's client (psql, mysql, redis-cli), or with --tunnel stays open for GUI
 // clients like TablePlus or DBeaver.
+
+package main
 
 import (
 	"errors"
@@ -19,6 +19,10 @@ import (
 	"strings"
 )
 
+// dbConnect opens a local port (port, or any free one for 0) that tunnels to
+// database t, then runs the engine's client on it, or the database's own client
+// inside its container when there's none here. With tunnelOnly, or for an engine
+// without a client, it prints the URL and blocks until Ctrl-C.
 func dbConnect(t target, tunnelOnly bool, port int) error {
 	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	if err != nil {
@@ -26,19 +30,11 @@ func dbConnect(t target, tunnelOnly bool, port int) error {
 	}
 	defer ln.Close()
 	port = ln.Addr().(*net.TCPAddr).Port
-	var info struct{ URL, Engine, User, Database string }
+	var info connectionInfo
 	if err := getJSON(t.servicePath()+"/connection?"+url.Values{"port": {strconv.Itoa(port)}}.Encode(), &info); err != nil {
 		return err
 	}
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go tunnelConn(t, c)
-		}
-	}()
+	go serveTunnel(t, ln)
 
 	client := databaseClient(info.Engine, info.URL)
 	if tunnelOnly || client == nil {
@@ -53,23 +49,7 @@ func dbConnect(t target, tunnelOnly bool, port int) error {
 	}
 	if _, err := exec.LookPath(client[0]); err != nil {
 		// No client here: run the database's own, inside its container.
-		// Each is one shell string (tarmac shell joins its arguments with spaces) that puts
-		// the password in the client's environment and execs it, so the password is gone
-		// from the process list the moment the client starts.
-		inside := map[string]string{"postgres": "exec psql -U " + shq(info.User) + " -d " + shq(info.Database)}
-		if u, err := url.Parse(info.URL); err == nil {
-			pass, _ := u.User.Password() // from the URL: containers' own variables predate rotations
-			switch info.Engine {
-			case "redis", "valkey":
-				inside[info.Engine] = "REDISCLI_AUTH=" + shq(pass) + " VALKEYCLI_AUTH=" + shq(pass) + " exec " + info.Engine + "-cli"
-			case "mongodb":
-				inside["mongodb"] = "TARMAC_MONGO_PASSWORD=" + shq(pass) + " exec mongosh " + shq("mongodb://localhost/"+info.Database) +
-					" --eval " + shq(fmt.Sprintf("db.getSiblingDB('admin').auth(%q, process.env.TARMAC_MONGO_PASSWORD)", info.User)) + " --shell"
-			case "mysql":
-				inside["mysql"] = "MYSQL_PWD=" + shq(pass) + " exec mysql -u " + shq(info.User) + " " + shq(info.Database)
-			}
-		}
-		if cmd, ok := inside[info.Engine]; ok {
+		if cmd, ok := containerClient(info); ok {
 			fmt.Fprintf(os.Stderr, "%s isn't installed here; using the database's own.\n", client[0])
 			return shell([]string{"-p", t.Project, "-e", t.Environment, "-s", t.Service, "--", cmd})
 		}
@@ -79,6 +59,44 @@ func dbConnect(t target, tunnelOnly bool, port int) error {
 	cmd := exec.Command(client[0], client[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd.Run()
+}
+
+// connectionInfo is how to reach a database through a local tunnel port, as the
+// API reports it.
+type connectionInfo struct{ URL, Engine, User, Database string }
+
+// serveTunnel carries each connection ln accepts to database t, until ln is closed.
+func serveTunnel(t target, ln net.Listener) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go tunnelConn(t, c)
+	}
+}
+
+// containerClient is the shell command that runs the database's own client
+// inside its container, and whether its engine has one. Each is one shell
+// string (tarmac shell joins its arguments with spaces) that puts the password
+// in the client's environment and execs it, so the password is gone from the
+// process list the moment the client starts.
+func containerClient(info connectionInfo) (string, bool) {
+	inside := map[string]string{"postgres": "exec psql -U " + shq(info.User) + " -d " + shq(info.Database)}
+	if u, err := url.Parse(info.URL); err == nil {
+		pass, _ := u.User.Password() // from the URL: containers' own variables predate rotations
+		switch info.Engine {
+		case "redis", "valkey":
+			inside[info.Engine] = "REDISCLI_AUTH=" + shq(pass) + " VALKEYCLI_AUTH=" + shq(pass) + " exec " + info.Engine + "-cli"
+		case "mongodb":
+			inside["mongodb"] = "TARMAC_MONGO_PASSWORD=" + shq(pass) + " exec mongosh " + shq("mongodb://localhost/"+info.Database) +
+				" --eval " + shq(fmt.Sprintf("db.getSiblingDB('admin').auth(%q, process.env.TARMAC_MONGO_PASSWORD)", info.User)) + " --shell"
+		case "mysql":
+			inside["mysql"] = "MYSQL_PWD=" + shq(pass) + " exec mysql -u " + shq(info.User) + " " + shq(info.Database)
+		}
+	}
+	cmd, ok := inside[info.Engine]
+	return cmd, ok
 }
 
 // databaseClient is the command that opens an engine's own client on a URL, if it has one.

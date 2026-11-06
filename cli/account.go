@@ -1,10 +1,11 @@
-package main
-
 // Accounts, workspaces, members, tokens, the audit log and usage.
 //
 // tarmac login stores an API token in ~/.config/tarmac/credentials.json (readable only by you);
 // TARMAC_TOKEN overrides it, e.g. in CI. Requests act in the stored workspace, or
-// TARMAC_WORKSPACE, or the account's first one.
+// TARMAC_WORKSPACE, or the account's first one. Password resets are in password.go,
+// signing in with GitHub in github.go.
+
+package main
 
 import (
 	"bufio"
@@ -22,17 +23,22 @@ import (
 	"golang.org/x/term"
 )
 
+// credentials is what tarmac login stores: the API token, the account's email
+// and the workspace requests act in.
 type credentials struct {
 	Token     string `json:"token"`
 	Email     string `json:"email"`
 	Workspace string `json:"workspace"`
 }
 
+// credentialsFile is where the credentials are stored.
 func credentialsFile() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".config", "tarmac", "credentials.json")
 }
 
+// loadCredentials reads the stored credentials, with TARMAC_TOKEN and
+// TARMAC_WORKSPACE overriding them. A missing or unreadable file gives empty ones.
 func loadCredentials() credentials {
 	var c credentials
 	if b, err := os.ReadFile(credentialsFile()); err == nil {
@@ -47,6 +53,7 @@ func loadCredentials() credentials {
 	return c
 }
 
+// saveCredentials writes c to the credentials file, readable only by the user.
 func saveCredentials(c credentials) error {
 	if err := os.MkdirAll(filepath.Dir(credentialsFile()), 0o700); err != nil {
 		return err
@@ -58,6 +65,8 @@ func saveCredentials(c credentials) error {
 // authTransport signs every request to the API with the stored token and workspace.
 type authTransport struct{ base http.RoundTripper }
 
+// RoundTrip adds the token, workspace and User-Agent to a copy of a request for
+// the API, leaving requests elsewhere as they are, and sends it with the base transport.
 func (t authTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if strings.HasPrefix(r.URL.String(), apiURL) {
 		c := loadCredentials()
@@ -73,6 +82,7 @@ func (t authTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return t.base.RoundTrip(r)
 }
 
+// stdin buffers standard input for readLine, so successive prompts share it.
 var stdin = bufio.NewReader(os.Stdin)
 
 // readLine reads one line of input; the last line may lack a newline.
@@ -95,12 +105,16 @@ func readPassword(prompt string) (string, error) {
 	return readLine()
 }
 
+// authResponse is the API's answer to a sign-in: a token, the user, and the
+// workspaces they belong to.
 type authResponse struct {
 	Token      string `json:"token"`
 	User       struct{ Email, Name string }
 	Workspaces []struct{ Slug, Name, Role string }
 }
 
+// authenticate posts body to a sign-in endpoint (signup or login) and saves the
+// resulting login.
 func authenticate(path string, body map[string]string) error {
 	var resp authResponse
 	if err := sendJSON(http.MethodPost, path, body, &resp); err != nil {
@@ -126,6 +140,9 @@ func saveLogin(resp authResponse) error {
 	return nil
 }
 
+// emailAndPassword parses the sign-in flags of command name and returns the
+// request body, with the email from --email or a prompt, and the password from
+// a hidden prompt or stdin.
 func emailAndPassword(args []string, name string) (map[string]string, error) {
 	flags := flag.NewFlagSet(name, flag.ExitOnError)
 	email := flags.String("email", "", "your email")
@@ -152,6 +169,7 @@ func inviteToken(s string) string {
 	return s
 }
 
+// signupCmd creates an account (joining a workspace with --invite) and signs in.
 func signupCmd(args []string) error {
 	body, err := emailAndPassword(args, "signup")
 	if err != nil {
@@ -160,6 +178,8 @@ func signupCmd(args []string) error {
 	return authenticate("/v1/auth/signup", body)
 }
 
+// loginCmd signs in with an email and password, or with --github through GitHub,
+// and stores a token named after this machine.
 func loginCmd(args []string) error {
 	for _, a := range args {
 		if a == "--github" || a == "-github" {
@@ -175,6 +195,8 @@ func loginCmd(args []string) error {
 	return authenticate("/v1/auth/login", body)
 }
 
+// logoutCmd revokes the token and deletes the credentials file. A failed
+// revocation is only a warning.
 func logoutCmd([]string) error {
 	if err := sendJSON(http.MethodPost, "/v1/auth/logout", nil, nil); err != nil {
 		fmt.Fprintln(os.Stderr, "warning:", err)
@@ -184,6 +206,7 @@ func logoutCmd([]string) error {
 	return nil
 }
 
+// whoami prints the signed-in user and their workspaces, marking the current one.
 func whoami([]string) error {
 	var me struct {
 		User       struct{ Email, Name string }
@@ -204,6 +227,8 @@ func whoami([]string) error {
 	return nil
 }
 
+// workspaceCmd lists the user's workspaces, creates one, or switches to one;
+// creating and switching store the workspace in the credentials.
 func workspaceCmd(args []string) error {
 	switch {
 	case len(args) == 0 || args[0] == "list":
@@ -235,6 +260,8 @@ func workspaceCmd(args []string) error {
 	return errors.New("usage: tarmac workspace [list | create <name> | use <slug>]")
 }
 
+// membersCmd lists the workspace's members and invitations, invites someone,
+// changes a member's role, or removes a member.
 func membersCmd(args []string) error {
 	flags := flag.NewFlagSet("members", flag.ExitOnError)
 	roleFlag := flags.String("role", "developer", "viewer, developer, admin or owner")
@@ -287,6 +314,7 @@ func membersCmd(args []string) error {
 	return errors.New("usage: tarmac members [list | invite <email> [--role r] | role <email> <role> | remove <email>]")
 }
 
+// joinCmd accepts an invitation and switches to its workspace.
 func joinCmd(args []string) error {
 	if len(args) != 1 {
 		return errors.New("usage: tarmac join <invitation link or token>")
@@ -304,6 +332,7 @@ func joinCmd(args []string) error {
 	return nil
 }
 
+// tokensCmd lists the user's API tokens, creates one (printed once), or revokes one.
 func tokensCmd(args []string) error {
 	switch {
 	case len(args) == 0 || args[0] == "list":
@@ -342,6 +371,7 @@ func tokensCmd(args []string) error {
 	return errors.New("usage: tarmac tokens [list | create <name> | revoke <id>]")
 }
 
+// auditCmd prints the workspace's audit log, newest first.
 func auditCmd(args []string) error {
 	flags := flag.NewFlagSet("audit", flag.ExitOnError)
 	limit := flags.Int("n", 30, "how many")
@@ -368,6 +398,7 @@ func auditCmd(args []string) error {
 	return tw.Flush()
 }
 
+// usageCmd prints each service's resource usage over the last --days days, and the total.
 func usageCmd(args []string) error {
 	flags := flag.NewFlagSet("usage", flag.ExitOnError)
 	days := flags.Int("days", 30, "how far back")

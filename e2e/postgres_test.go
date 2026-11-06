@@ -1,5 +1,7 @@
 //go:build e2e
 
+// The Postgres part of TestPlatform (platform_test.go): what only Postgres has.
+
 package e2e
 
 import (
