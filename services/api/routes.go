@@ -1,8 +1,8 @@
-package main
-
 // Routes in the NATS "routes" bucket, which the edge router watches. Keys are hostnames:
 // an app's generated domain label (served as <label>.<APPS_DOMAIN>) and its custom
 // domains. Values say which deployment serves them and where its replicas listen.
+
+package main
 
 import (
 	"context"
@@ -15,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// route is a routes bucket value: the service and deployment that serve a hostname,
+// and where its replicas listen.
 type route struct {
 	Service    string   `json:"service"`
 	Deployment string   `json:"deployment"`
@@ -22,6 +24,8 @@ type route struct {
 	Sleeping   bool     `json:"sleeping,omitempty"` // the edge asks for a wake-up first (sleep.go)
 }
 
+// routeValue is the route of deployment d of svc: the addresses of its replicas that
+// listen on a host port.
 func routeValue(svc Service, d Deployment) []byte {
 	r := route{Service: svc.ID, Deployment: d.ID, Sleeping: svc.Sleeping}
 	for _, in := range d.Instances {
@@ -58,6 +62,7 @@ func (s *server) putRoutes(ctx context.Context, svc Service, d Deployment) error
 	return nil
 }
 
+// deleteRoutes removes every hostname of svc from the routes bucket.
 func (s *server) deleteRoutes(ctx context.Context, svc Service) error {
 	hosts, err := s.hostnames(ctx, svc)
 	if err != nil {
@@ -99,8 +104,7 @@ func (s *server) liveRoutes(ctx context.Context) (map[string][]byte, error) {
 	return routes, err
 }
 
-// --- custom domains
-
+// customDomains lists a service's custom hostnames, sorted.
 func (s *server) customDomains(ctx context.Context, serviceID string) ([]string, error) {
 	rows, err := s.db.Query(ctx, `SELECT hostname FROM domains WHERE service_id = $1 ORDER BY hostname`, serviceID)
 	if err != nil {
@@ -109,6 +113,7 @@ func (s *server) customDomains(ctx context.Context, serviceID string) ([]string,
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
+// hostnamePattern is what a custom domain looks like: dot-separated DNS labels.
 var hostnamePattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // checkHostname validates a custom domain. Names under the apps domain (e.g. shop.localhost
@@ -165,6 +170,7 @@ func (s *server) handleAddDomain(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]string{"hostname": host, "url": "http://" + host, "https_url": "https://" + host})
 }
 
+// handleRemoveDomain removes a custom hostname from an app and its route.
 func (s *server) handleRemoveDomain(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	svc, err := s.pathService(r)

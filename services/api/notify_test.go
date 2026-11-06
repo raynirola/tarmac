@@ -1,3 +1,6 @@
+// Tests of notifications (webhook safety, masking and message bodies) and of reading
+// password reset links.
+
 package main
 
 import (
@@ -9,6 +12,8 @@ import (
 	"testing"
 )
 
+// TestWebhooksRefusePrivateAddresses checks that webhooks can't reach a private address
+// unless WEBHOOK_ALLOW_PRIVATE is set.
 func TestWebhooksRefusePrivateAddresses(t *testing.T) {
 	t.Setenv("WEBHOOK_ALLOW_PRIVATE", "")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
@@ -25,6 +30,7 @@ func TestWebhooksRefusePrivateAddresses(t *testing.T) {
 	}
 }
 
+// TestMaskURLHidesSlackCredential checks that listed URLs keep only their host.
 func TestMaskURLHidesSlackCredential(t *testing.T) {
 	for in, want := range map[string]string{
 		"https://hooks.slack.com/services/T0/B0/xyz": "https://hooks.slack.com/…",
@@ -36,6 +42,7 @@ func TestMaskURLHidesSlackCredential(t *testing.T) {
 	}
 }
 
+// TestWebhookBody checks the Slack message and the generic JSON body of an event.
 func TestWebhookBody(t *testing.T) {
 	ev := event{Name: "deploy.failed", Text: "shop/production/web: deploy d1 failed", URL: "http://localhost:8080/deployments/d1"}
 	var slack map[string]string
@@ -50,6 +57,7 @@ func TestWebhookBody(t *testing.T) {
 	}
 }
 
+// TestResetToken checks that a reset token is found in a token or a whole link.
 func TestResetToken(t *testing.T) {
 	for _, in := range []string{"tmr_abc", "http://localhost:8080/reset/tmr_abc", " tmr_abc\n"} {
 		if got := resetToken(in); got != "tmr_abc" {

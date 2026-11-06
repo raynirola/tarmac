@@ -1,0 +1,32 @@
+{{define "crumbs"}}<span class="sep">/</span><span>Account</span>{{end}}
+{{define "content"}}
+<h1>Account</h1>
+{{with .NewToken}}<p class="flash">New API token "{{$.NewTokenName}}". Copy it now; it isn't shown again:<br><code>{{.}}</code><br>Use it as <code>TARMAC_TOKEN</code> in CI.</p>{{end}}
+<h2>Profile</h2>
+<div class="card rows">
+<form class="row" method="post" action="/account/profile">
+  <div class="what"><strong>Name</strong><span>Shown to your teammates.</span></div>
+  <div class="how"><input name="name" value="{{.Me.User.Name}}" aria-label="Name" autocomplete="name" placeholder="Your name"><button>Save</button></div></form>
+<div class="row"><div class="what"><strong>Email</strong><span>{{.Me.User.Email}}</span></div></div>
+<div class="row"><div class="what"><strong>Password</strong><span>{{if .HasPassword}}Changing it signs out your other dashboard sessions.{{else}}You sign in with GitHub. Set a password to sign in with your email too.{{end}}</span></div>
+  <div class="how"><button type="button" data-modal="password">{{if .HasPassword}}Change password{{else}}Set a password{{end}}</button></div></div>
+</div>
+<dialog class="modal" id="password" aria-labelledby="password-title"><form class="form" method="post" action="/account/password">
+  <h2 id="password-title">{{if .HasPassword}}Change password{{else}}Set a password{{end}}</h2>
+  <input type="hidden" name="username" value="{{.Me.User.Email}}" autocomplete="username">
+  {{if .HasPassword}}<label>Current password<input name="current" type="password" autocomplete="current-password" required></label>{{end}}
+  <label>New password (10+ characters)<input name="password" type="password" autocomplete="new-password" minlength="10" required></label>
+  <p class="hint">Your other dashboard sessions are signed out. API tokens keep working.</p>
+  {{template "modal-actions" "Save password"}}</form></dialog>
+<div class="section-head"><h2 id="tokens">API tokens</h2><button type="button" data-modal="new-token">Create token</button></div>
+{{if .Tokens}}<div class="card"><table><tr><th>Token</th><th>Created</th><th>Last used</th><th></th></tr>
+{{range .Tokens}}<tr><td>{{.Name}} <code class="muted">{{.ID}}</code></td><td class="muted">{{ago .CreatedAt}}</td><td class="muted">{{with .LastUsedAt}}{{ago .}}{{else}}never{{end}}</td>
+<td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions for {{.Name}}">⋯</summary><div class="menu-body">
+  <form method="post" action="/account/tokens/{{.ID}}/revoke" onsubmit="return confirm('Revoke ' + {{.Name}} + '? Anything using it stops working.')"><button class="link bad">Revoke</button></form></div></details></td></tr>{{end}}
+</table></div>{{else}}<p class="muted">No tokens yet. Create one for CI, or sign in from a terminal with <code>tarmac login</code>.</p>{{end}}
+<dialog class="modal" id="new-token" aria-labelledby="new-token-title"><form class="form" method="post" action="/account/tokens">
+  <h2 id="new-token-title">Create an API token</h2>
+  <label>Name<input name="name" placeholder="e.g. github-actions"></label>
+  <p class="hint">It acts as you. It's shown once, right after.</p>
+  {{template "modal-actions" "Create token"}}</form></dialog>
+{{end}}

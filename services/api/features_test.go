@@ -1,3 +1,6 @@
+// Tests across features: the OpenAPI document against the routes, autoscaling, image
+// references, scaling settings, connection pooling and sleeping apps' routes.
+
 package main
 
 import (
@@ -14,8 +17,10 @@ import (
 	"tarmac/api/engines"
 )
 
+// update makes TestOpenAPIFile rewrite docs/openapi.json instead of checking it.
 var update = flag.Bool("update", false, "rewrite docs/openapi.json")
 
+// allRoutes is every route pattern registerRoutes adds, in order.
 func allRoutes() []string {
 	s := &server{}
 	rt := &router{mux: http.NewServeMux(), s: s}
@@ -23,6 +28,8 @@ func allRoutes() []string {
 	return rt.patterns
 }
 
+// TestOpenAPIDocsMatchRoutes checks that apiDocs only describes real routes, that
+// every API route is an operation with a unique ID, and that schemas keep secrets out.
 func TestOpenAPIDocsMatchRoutes(t *testing.T) {
 	routes := allRoutes()
 	for p := range apiDocs {
@@ -64,7 +71,8 @@ func TestOpenAPIDocsMatchRoutes(t *testing.T) {
 	}
 }
 
-// docs/openapi.json is what SDK generators read; CI fails if it's stale.
+// TestOpenAPIFile checks that docs/openapi.json, which SDK generators read, is up to
+// date; CI fails if it's stale.
 func TestOpenAPIFile(t *testing.T) {
 	b, err := json.MarshalIndent(openAPISpec(allRoutes()), "", "  ")
 	if err != nil {
@@ -84,6 +92,7 @@ func TestOpenAPIFile(t *testing.T) {
 	}
 }
 
+// TestDesiredReplicas checks the autoscaler's replica counts for CPU and request load.
 func TestDesiredReplicas(t *testing.T) {
 	svc := Service{Type: typeApp, MinReplicas: 1, MaxReplicas: 5} // 1 core limit, 70% target
 	for _, c := range []struct {
@@ -112,6 +121,8 @@ func TestDesiredReplicas(t *testing.T) {
 	}
 }
 
+// TestImageRef checks which image references are accepted, and which are the
+// platform's own builds.
 func TestImageRef(t *testing.T) {
 	for ref, ok := range map[string]bool{
 		"nginx": true, "nginx:1.27": true, "ghcr.io/acme/web:1.4": true, "localhost:5050/x/y:z": true,
@@ -127,6 +138,7 @@ func TestImageRef(t *testing.T) {
 	}
 }
 
+// TestCheckScaling checks the validation of port, autoscaling and sleep settings.
 func TestCheckScaling(t *testing.T) {
 	app, worker := Service{Type: typeApp}, Service{Type: typeWorker}
 	i := func(n int) *int { return &n }
@@ -152,6 +164,8 @@ func TestCheckScaling(t *testing.T) {
 	}
 }
 
+// TestPoolerSettingsStayOutOfPostgres checks that pooler settings aren't applied to
+// Postgres, and that linked services get the pooler's URL and the direct one.
 func TestPoolerSettingsStayOutOfPostgres(t *testing.T) {
 	e, _ := engines.Get("postgres")
 	conf := e.(engines.Configurable)
@@ -171,6 +185,8 @@ func TestPoolerSettingsStayOutOfPostgres(t *testing.T) {
 	}
 }
 
+// TestRouteCarriesSleep checks that a sleeping app's route keeps its targets and says
+// it's asleep.
 func TestRouteCarriesSleep(t *testing.T) {
 	b := routeValue(Service{ID: "svc_a", Sleeping: true}, Deployment{ID: "d1", Instances: []Instance{{Container: "c", HostPort: 21000}}})
 	var r route

@@ -1,8 +1,8 @@
-package main
-
 // The console: a shell (or one command) inside a running service. `tarmac shell` upgrades
 // an HTTP request to a raw byte stream attached to `docker exec`; the dashboard runs
 // single commands and shows their output.
+
+package main
 
 import (
 	"bufio"
@@ -21,6 +21,9 @@ import (
 	"github.com/creack/pty"
 )
 
+// Console settings: the shell started when no command is given (bash if the image has
+// it), how long a single command may run and how much output it keeps, and the Upgrade
+// protocol `tarmac shell` asks for.
 const (
 	defaultShell   = `command -v bash >/dev/null 2>&1 && exec bash || exec sh`
 	execTimeout    = time.Minute

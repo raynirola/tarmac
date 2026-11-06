@@ -1,9 +1,9 @@
-package main
-
 // The audit log: every change, by whom, through what, and whether it worked. Routes are
 // registered through router, which wraps each handler with authentication (protect) and,
 // for anything but reads, an audit entry. Handlers can attach details with auditNote;
 // they never attach secrets (variable values are recorded by name only).
+
+package main
 
 import (
 	"context"
@@ -24,13 +24,16 @@ type router struct {
 	patterns []string // every route, for the OpenAPI document
 }
 
+// HandleFunc registers h for pattern, wrapped with authentication and auditing, and
+// records the pattern for the OpenAPI document.
 func (rt *router) HandleFunc(pattern string, h http.HandlerFunc) {
 	rt.patterns = append(rt.patterns, pattern)
 	rt.s.apiPatterns = rt.patterns
 	rt.mux.HandleFunc(pattern, rt.s.protect(pattern, rt.s.audited(pattern, h)))
 }
 
-// Readable names for changes; anything missing is logged by its route.
+// auditActions are readable names for changes, by route; anything missing is logged by
+// its route.
 var auditActions = map[string]string{
 	"POST /v1/projects":                                                                      "project.create",
 	"DELETE /v1/projects/{project}":                                                          "project.delete",
@@ -143,8 +146,10 @@ var auditActions = map[string]string{
 	"POST /workspace/invitations/{id}/revoke":                     "member.invite_revoke",
 }
 
+// wildcard matches a route pattern's {wildcards}.
 var wildcard = regexp.MustCompile(`\{([a-z]+)(\.\.\.)?\}`)
 
+// auditEntry collects the details a request's handler attaches to its audit entry.
 type auditEntry struct{ details map[string]any }
 
 // auditNote attaches a detail to the request's audit entry. Never pass secrets.
@@ -154,16 +159,19 @@ func auditNote(ctx context.Context, key string, value any) {
 	}
 }
 
+// statusRecorder remembers the status a handler wrote.
 type statusRecorder struct {
 	http.ResponseWriter
 	status int
 }
 
+// WriteHeader records code and writes it.
 func (r *statusRecorder) WriteHeader(code int) {
 	r.status = code
 	r.ResponseWriter.WriteHeader(code)
 }
 
+// Unwrap is the wrapped ResponseWriter, for http.ResponseController.
 func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 // audited records changes made through a route. Reads aren't logged; neither are the
@@ -182,6 +190,7 @@ func (s *server) audited(pattern string, h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// auditAction is a route's readable action name, or the route itself.
 func auditAction(pattern string) string {
 	if a, ok := auditActions[pattern]; ok {
 		return a
@@ -205,6 +214,8 @@ func auditTarget(pattern string, r *http.Request) string {
 	return strings.Join(parts, "/")
 }
 
+// writeAudit records one audit entry; an empty user is "system". Failing to write it
+// isn't reported.
 func (s *server) writeAudit(r *http.Request, u User, wsID, via, action, target string, status int, details map[string]any) {
 	ip := ""
 	if r != nil {
@@ -245,6 +256,7 @@ func (s *server) auditSystem(wsID, action, target string, details map[string]any
 	s.writeAudit(nil, User{}, wsID, "system", action, target, http.StatusOK, details)
 }
 
+// AuditEvent is an audit log entry, as listed.
 type AuditEvent struct {
 	ID      int64          `json:"id"`
 	Actor   string         `json:"actor"`
@@ -257,6 +269,8 @@ type AuditEvent struct {
 	At      time.Time      `json:"at"`
 }
 
+// auditEvents lists a workspace's latest audit entries, newest first, up to limit;
+// with project, only those about it.
 func (s *server) auditEvents(ctx context.Context, wsID, project string, limit int) ([]AuditEvent, error) {
 	query := `SELECT id, actor, via, action, target, status, details, ip, at FROM audit_log WHERE workspace_id = $1`
 	args := []any{wsID, limit}
@@ -274,6 +288,8 @@ func (s *server) auditEvents(ctx context.Context, wsID, project string, limit in
 	})
 }
 
+// handleAudit lists the workspace's audit log: ?limit= (1 to 1000) entries, ?project=
+// to narrow it.
 func (s *server) handleAudit(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	events, err := s.auditEvents(r.Context(), wsFrom(r.Context()), r.URL.Query().Get("project"), min(max(limit, 1), 1000))

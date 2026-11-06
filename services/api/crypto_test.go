@@ -1,3 +1,6 @@
+// Tests of encryption at rest: sealed values, sealed JSON documents and encrypted
+// object streams, with in-memory keys.
+
 package main
 
 import (
@@ -21,6 +24,8 @@ func testKeyring(workspaces ...string) *keyring {
 	return k
 }
 
+// TestSealOpen checks that a sealed value opens only for its workspace and kind, that
+// legacy plaintext passes through, and that nonces aren't reused.
 func TestSealOpen(t *testing.T) {
 	ctx := context.Background()
 	k := testKeyring("ws_a", "ws_b")
@@ -46,6 +51,8 @@ func TestSealOpen(t *testing.T) {
 	}
 }
 
+// TestSealJSON checks that sealed documents fit jsonb columns and that legacy plain
+// documents still read.
 func TestSealJSON(t *testing.T) {
 	ctx := context.Background()
 	k := testKeyring("ws_a")
@@ -67,6 +74,9 @@ func TestSealJSON(t *testing.T) {
 	}
 }
 
+// TestStreams round-trips objects of sizes around the chunk size, and checks that
+// truncated objects, other workspaces and other names fail, and unencrypted ones pass
+// through.
 func TestStreams(t *testing.T) {
 	ctx := context.Background()
 	k := testKeyring("ws_a", "ws_b")

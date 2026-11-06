@@ -1,3 +1,8 @@
+// Variables: what a service's environment resolves to (shared, environment, linked
+// and its own variables, then the platform's, with ${{...}} references between
+// services), the variables API, and env files that carry variables to containers
+// without putting them on a command line. Their storage is in store_variables.go.
+
 package main
 
 import (
@@ -15,6 +20,7 @@ import (
 	"tarmac/api/engines"
 )
 
+// envKeyPattern is what variable names look like; refPattern matches a reference.
 var (
 	envKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	// ${{service.VAR}} reads another service's variable in the same environment;
@@ -32,7 +38,35 @@ func (s *server) serviceEnv(ctx context.Context, svc Service) ([]EnvVar, error) 
 	return s.resolveEnv(ctx, svc, 0)
 }
 
+// resolveEnv is serviceEnv for a service reached through depth references.
 func (s *server) resolveEnv(ctx context.Context, svc Service, depth int) ([]EnvVar, error) {
+	byKey, err := s.envSources(ctx, svc)
+	if err != nil {
+		return nil, err
+	}
+	env := make([]EnvVar, 0, len(byKey))
+	for _, k := range slices.Sorted(maps.Keys(byKey)) {
+		v := byKey[k]
+		if refPattern.MatchString(v.Value) {
+			v.Raw = v.Value
+			v.Value = refPattern.ReplaceAllStringFunc(v.Raw, func(ref string) string {
+				m := refPattern.FindStringSubmatch(ref)
+				val, problem := s.refValue(ctx, svc, m[1], m[2], depth)
+				if problem != "" && v.Problem == "" {
+					v.Problem = ref + ": " + problem
+				}
+				return val
+			})
+		}
+		env = append(env, v)
+	}
+	return env, nil
+}
+
+// envSources merges a service's variables by key, later sources winning: project
+// (shared) → environment → linked services → the service's own → platform. References
+// are left as they are.
+func (s *server) envSources(ctx context.Context, svc Service) (map[string]EnvVar, error) {
 	byKey := map[string]EnvVar{}
 	add := func(vars map[string]string, source string) {
 		for k, v := range vars {
@@ -61,7 +95,13 @@ func (s *server) resolveEnv(ctx context.Context, svc Service, depth int) ([]EnvV
 		return nil, err
 	}
 	add(own, "service")
+	add(s.platformEnv(svc), "platform")
+	return byKey, nil
+}
 
+// platformEnv is what the platform sets for every service: its port, names, private
+// host and, for an app with a domain, its public URL.
+func (s *server) platformEnv(svc Service) map[string]string {
 	platform := map[string]string{
 		"PORT":                strconv.Itoa(svc.listenPort()),
 		"TARMAC_PROJECT":      svc.env.project.Name,
@@ -72,25 +112,7 @@ func (s *server) resolveEnv(ctx context.Context, svc Service, depth int) ([]EnvV
 	if svc.Domain != "" {
 		platform["TARMAC_PUBLIC_URL"] = s.appURL(svc.Domain)
 	}
-	add(platform, "platform")
-
-	env := make([]EnvVar, 0, len(byKey))
-	for _, k := range slices.Sorted(maps.Keys(byKey)) {
-		v := byKey[k]
-		if refPattern.MatchString(v.Value) {
-			v.Raw = v.Value
-			v.Value = refPattern.ReplaceAllStringFunc(v.Raw, func(ref string) string {
-				m := refPattern.FindStringSubmatch(ref)
-				val, problem := s.refValue(ctx, svc, m[1], m[2], depth)
-				if problem != "" && v.Problem == "" {
-					v.Problem = ref + ": " + problem
-				}
-				return val
-			})
-		}
-		env = append(env, v)
-	}
-	return env, nil
+	return platform
 }
 
 // refValue resolves ${{name.key}} for svc: a project-wide variable for "shared", else a
@@ -217,10 +239,7 @@ func (s *server) pathScope(r *http.Request, scope string) (id, source string, er
 // every live app and worker the change reaches, and returns those deployments.
 func (s *server) handleUpdateVariables(scope string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Set   map[string]string `json:"set"`
-			Unset []string          `json:"unset"`
-		}
+		var req variablesRequest
 		if err := decodeJSON(r, &req); err != nil {
 			writeErr(w, err)
 			return
@@ -230,35 +249,7 @@ func (s *server) handleUpdateVariables(scope string) http.HandlerFunc {
 			return
 		}
 		ctx := context.WithoutCancel(r.Context())
-
-		var id string
-		var affected []Service
-		var err error
-		switch scope {
-		case scopeProject:
-			var p Project
-			if p, err = s.pathProject(r); err == nil {
-				id = p.ID
-				for _, e := range p.Environments {
-					var svcs []Service
-					if svcs, err = s.listServices(ctx, e); err != nil {
-						break
-					}
-					affected = append(affected, svcs...)
-				}
-			}
-		case scopeEnvironment:
-			var e Environment
-			if e, err = s.pathEnv(r); err == nil {
-				id = e.ID
-				affected, err = s.listServices(ctx, e)
-			}
-		default:
-			var svc Service
-			if svc, err = s.pathService(r); err == nil {
-				id, affected = svc.ID, []Service{svc}
-			}
-		}
+		id, affected, err := s.variablesTarget(ctx, r, scope)
 		if err == nil {
 			err = s.updateVariables(ctx, scope, id, req.Set, req.Unset)
 		}
@@ -269,25 +260,69 @@ func (s *server) handleUpdateVariables(scope string) http.HandlerFunc {
 
 		changed := append(slices.Sorted(maps.Keys(req.Set)), prefixAll("-", req.Unset)...)
 		auditNote(ctx, "variables", changed) // names only
-		reason := "variables changed (" + strings.Join(changed, ", ") + ")"
-		deployments := []*Deployment{}
-		for _, svc := range affected {
-			if svc.engineBacked() {
-				continue
-			}
-			d, err := s.release(ctx, svc, reason)
-			if err != nil {
-				writeErr(w, err)
-				return
-			}
-			if d != nil {
-				deployments = append(deployments, d)
-			}
+		deployments, err := s.releaseAffected(ctx, affected, "variables changed ("+strings.Join(changed, ", ")+")")
+		if err != nil {
+			writeErr(w, err)
+			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"deployments": deployments})
 	}
 }
 
+// variablesTarget resolves the scope a variables request changes: the ID of its project,
+// environment or service, and the services the change reaches.
+func (s *server) variablesTarget(ctx context.Context, r *http.Request, scope string) (id string, affected []Service, err error) {
+	switch scope {
+	case scopeProject:
+		p, err := s.pathProject(r)
+		if err != nil {
+			return "", nil, err
+		}
+		for _, e := range p.Environments {
+			svcs, err := s.listServices(ctx, e)
+			if err != nil {
+				return p.ID, affected, err
+			}
+			affected = append(affected, svcs...)
+		}
+		return p.ID, affected, nil
+	case scopeEnvironment:
+		e, err := s.pathEnv(r)
+		if err != nil {
+			return "", nil, err
+		}
+		affected, err = s.listServices(ctx, e)
+		return e.ID, affected, err
+	default:
+		svc, err := s.pathService(r)
+		if err != nil {
+			return "", nil, err
+		}
+		return svc.ID, []Service{svc}, nil
+	}
+}
+
+// releaseAffected redeploys, for reason, each of svcs that runs code and has a live
+// deployment, and returns the deployments started. It stops at the first failure.
+func (s *server) releaseAffected(ctx context.Context, svcs []Service, reason string) ([]*Deployment, error) {
+	deployments := []*Deployment{}
+	for _, svc := range svcs {
+		if svc.engineBacked() {
+			continue
+		}
+		d, err := s.release(ctx, svc, reason)
+		if err != nil {
+			return deployments, err
+		}
+		if d != nil {
+			deployments = append(deployments, d)
+		}
+	}
+	return deployments, nil
+}
+
+// checkVariables validates a variables change: something to change, and only names
+// users may set.
 func checkVariables(set map[string]string, unset []string) error {
 	if len(set) == 0 && len(unset) == 0 {
 		return badRequestf("nothing to change")
@@ -305,6 +340,8 @@ func checkVariables(set map[string]string, unset []string) error {
 	return nil
 }
 
+// checkVariableKey fails with a 400 error unless k is a valid variable name that the
+// platform doesn't set itself (PORT, TARMAC_*).
 func checkVariableKey(k string) error {
 	if !envKeyPattern.MatchString(k) {
 		return badRequestf("%q isn't a valid variable name (letters, digits and _, not starting with a digit)", k)
@@ -315,6 +352,7 @@ func checkVariableKey(k string) error {
 	return nil
 }
 
+// prefixAll is ss with prefix before each string.
 func prefixAll(prefix string, ss []string) []string {
 	out := make([]string, len(ss))
 	for i, s := range ss {
@@ -326,7 +364,8 @@ func prefixAll(prefix string, ss []string) []string {
 // writeEnvFile writes env to a private temp file for `docker run --env-file`, so
 // values don't show up in process listings. An env file holds one line per variable,
 // so values with newlines (a private key, a certificate) stay out of it: dockerCmd
-// passes those as -e KEY, with the value in the docker client's own environment.
+// passes those as -e KEY, with the value in the docker client's own environment, and
+// the Engine API runtime reads them from multilineEnv (runtime_engine.go).
 func writeEnvFile(env map[string]string) (path string, cleanup func(), err error) {
 	f, err := os.CreateTemp("", "tarmac-env-*")
 	if err != nil {

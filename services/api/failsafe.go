@@ -1,5 +1,3 @@
-package main
-
 // Fail-safe deploys. A deploy should fail only because of the app (it doesn't build,
 // crashes, or never answers HTTP), never because of the platform. So:
 //
@@ -12,6 +10,8 @@ package main
 //   - Platform hiccups are retried: copying an image to a node, a container that vanished
 //     or a docker command that didn't reach the node (infraError) are retried a few times,
 //     on a fresh placement, before the deploy gives up.
+
+package main
 
 import (
 	"context"
@@ -27,6 +27,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// Fail-safe settings: the advisory lock's key, and how many times a deployment is
+// resumed and its containers started before it fails.
 const (
 	instanceLockKey = 0x7461726d6163 // "tarmac"
 	maxResumes      = 3              // restarts a deployment survives before it's failed
@@ -84,6 +86,8 @@ func (s *server) savePlan(ctx context.Context, d Deployment, plan deployPlan) {
 	}
 }
 
+// clearPlan forgets a deployment's saved plan once it's no longer needed; a deployment
+// awaiting approval keeps it.
 func (s *server) clearPlan(ctx context.Context, id string) {
 	s.db.Exec(ctx, `UPDATE deployments SET plan = NULL WHERE id = $1 AND status NOT IN ($2)`, id, statusAwaiting)
 }
@@ -128,6 +132,9 @@ func (s *server) resumeInterrupted(ctx context.Context) error {
 	return nil
 }
 
+// resumeOne restarts interrupted deployment id from its saved plan (raw, sealed),
+// re-extracting its source if it's gone. It fails if there's no plan, the plan can't
+// be read, or the deployment has been interrupted maxResumes times.
 func (s *server) resumeOne(ctx context.Context, id string, raw []byte) error {
 	if raw == nil {
 		return errors.New("it started before deploys could be resumed")
@@ -220,9 +227,13 @@ var errContainerGone = errors.New("the container disappeared from its node")
 // infraError is a failure of the platform, not the app: worth another try.
 type infraError struct{ err error }
 
+// Error is the underlying error's message.
 func (e infraError) Error() string { return e.err.Error() }
+
+// Unwrap is the underlying error.
 func (e infraError) Unwrap() error { return e.err }
 
+// infra marks err as the platform's failure, worth a retry; nil stays nil.
 func infra(err error) error {
 	if err == nil || isInfra(err) {
 		return err
@@ -230,6 +241,7 @@ func infra(err error) error {
 	return infraError{err}
 }
 
+// isInfra reports whether err, or an error it wraps, is the platform's failure.
 func isInfra(err error) bool {
 	var ie infraError
 	return errors.As(err, &ie)

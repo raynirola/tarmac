@@ -1,10 +1,12 @@
-package main
-
 // The signed-in user's own settings: their name and password. API tokens are theirs too,
-// and are listed with them on the dashboard's account page.
+// and are listed with them on the dashboard's account page (web/account.html); their
+// API is in auth_handlers.go.
+
+package main
 
 import (
 	"context"
+	_ "embed"
 	"net/http"
 	"strings"
 
@@ -12,6 +14,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+// setName changes a user's name (trimmed; at most 100 characters).
 func (s *server) setName(ctx context.Context, userID, name string) error {
 	name = strings.TrimSpace(name)
 	if len(name) > 100 {
@@ -21,6 +24,8 @@ func (s *server) setName(ctx context.Context, userID, name string) error {
 	return err
 }
 
+// hasPassword reports whether a user can sign in with a password (accounts made with
+// GitHub may have none).
 func (s *server) hasPassword(ctx context.Context, userID string) (bool, error) {
 	var has bool
 	err := s.db.QueryRow(ctx, `SELECT password_hash IS NOT NULL AND password_hash <> '' FROM users WHERE id = $1`, userID).Scan(&has)
@@ -89,10 +94,13 @@ func (s *server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// pageAccount shows the dashboard's account page.
 func (s *server) pageAccount(w http.ResponseWriter, r *http.Request) {
 	s.renderAccount(w, r, map[string]any{})
 }
 
+// renderAccount renders the account page with data, plus the user's API tokens and
+// whether they have a password.
 func (s *server) renderAccount(w http.ResponseWriter, r *http.Request, data map[string]any) {
 	ctx := r.Context()
 	p, _ := principalFrom(ctx)
@@ -116,12 +124,15 @@ func (s *server) renderAccount(w http.ResponseWriter, r *http.Request, data map[
 	s.render(w, r, accountPage, data)
 }
 
+// actionUpdateProfile saves the account page's name form.
 func (s *server) actionUpdateProfile(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	err := s.setName(r.Context(), p.User.ID, r.FormValue("name"))
 	done(w, r, "/account", err, "Saved.")
 }
 
+// actionChangePassword changes or sets the password from the account page, keeping
+// the current dashboard session and signing out the others.
 func (s *server) actionChangePassword(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	keep := ""
@@ -135,37 +146,10 @@ func (s *server) actionChangePassword(w http.ResponseWriter, r *http.Request) {
 	done(w, r, "/account", err, "Password changed. Your other dashboard sessions are signed out.")
 }
 
+// accountPage is the account page's template.
 var accountPage = page(accountHTML)
 
-const accountHTML = `{{define "crumbs"}}<span class="sep">/</span><span>Account</span>{{end}}
-{{define "content"}}
-<h1>Account</h1>
-{{with .NewToken}}<p class="flash">New API token "{{$.NewTokenName}}". Copy it now; it isn't shown again:<br><code>{{.}}</code><br>Use it as <code>TARMAC_TOKEN</code> in CI.</p>{{end}}
-<h2>Profile</h2>
-<div class="card rows">
-<form class="row" method="post" action="/account/profile">
-  <div class="what"><strong>Name</strong><span>Shown to your teammates.</span></div>
-  <div class="how"><input name="name" value="{{.Me.User.Name}}" aria-label="Name" autocomplete="name" placeholder="Your name"><button>Save</button></div></form>
-<div class="row"><div class="what"><strong>Email</strong><span>{{.Me.User.Email}}</span></div></div>
-<div class="row"><div class="what"><strong>Password</strong><span>{{if .HasPassword}}Changing it signs out your other dashboard sessions.{{else}}You sign in with GitHub. Set a password to sign in with your email too.{{end}}</span></div>
-  <div class="how"><button type="button" data-modal="password">{{if .HasPassword}}Change password{{else}}Set a password{{end}}</button></div></div>
-</div>
-<dialog class="modal" id="password" aria-labelledby="password-title"><form class="form" method="post" action="/account/password">
-  <h2 id="password-title">{{if .HasPassword}}Change password{{else}}Set a password{{end}}</h2>
-  <input type="hidden" name="username" value="{{.Me.User.Email}}" autocomplete="username">
-  {{if .HasPassword}}<label>Current password<input name="current" type="password" autocomplete="current-password" required></label>{{end}}
-  <label>New password (10+ characters)<input name="password" type="password" autocomplete="new-password" minlength="10" required></label>
-  <p class="hint">Your other dashboard sessions are signed out. API tokens keep working.</p>
-  {{template "modal-actions" "Save password"}}</form></dialog>
-<div class="section-head"><h2 id="tokens">API tokens</h2><button type="button" data-modal="new-token">Create token</button></div>
-{{if .Tokens}}<div class="card"><table><tr><th>Token</th><th>Created</th><th>Last used</th><th></th></tr>
-{{range .Tokens}}<tr><td>{{.Name}} <code class="muted">{{.ID}}</code></td><td class="muted">{{ago .CreatedAt}}</td><td class="muted">{{with .LastUsedAt}}{{ago .}}{{else}}never{{end}}</td>
-<td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions for {{.Name}}">⋯</summary><div class="menu-body">
-  <form method="post" action="/account/tokens/{{.ID}}/revoke" onsubmit="return confirm('Revoke ' + {{.Name}} + '? Anything using it stops working.')"><button class="link bad">Revoke</button></form></div></details></td></tr>{{end}}
-</table></div>{{else}}<p class="muted">No tokens yet. Create one for CI, or sign in from a terminal with <code>tarmac login</code>.</p>{{end}}
-<dialog class="modal" id="new-token" aria-labelledby="new-token-title"><form class="form" method="post" action="/account/tokens">
-  <h2 id="new-token-title">Create an API token</h2>
-  <label>Name<input name="name" placeholder="e.g. github-actions"></label>
-  <p class="hint">It acts as you. It's shown once, right after.</p>
-  {{template "modal-actions" "Create token"}}</form></dialog>
-{{end}}`
+// accountHTML is the account page: profile, password and API tokens.
+//
+//go:embed web/account.html
+var accountHTML string

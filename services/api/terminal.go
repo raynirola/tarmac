@@ -1,19 +1,23 @@
-package main
-
 // The dashboard's terminal: an interactive shell inside a service, over a WebSocket.
 // Binary messages carry keystrokes in and terminal output out; a text message
 // {"cols": n, "rows": n} resizes the pseudo-terminal. (tarmac shell is the CLI's.)
+
+package main
 
 import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"strconv"
 
 	"github.com/coder/websocket"
 	"github.com/creack/pty"
 )
 
+// handleTerminal opens a shell in one of a service's containers (?replica=, default the
+// first) over a WebSocket, until either side ends it. It needs a developer, and is
+// audited.
 func (s *server) handleTerminal(w http.ResponseWriter, r *http.Request) {
 	if err := need(r.Context(), roleDeveloper); err != nil {
 		writeErr(w, err)
@@ -37,7 +41,12 @@ func (s *server) handleTerminal(w http.ResponseWriter, r *http.Request) {
 	if p, ok := principalFrom(r.Context()); ok {
 		s.auditAs(r, p.User, p.Workspace.ID, "service.terminal", svc.Name, http.StatusSwitchingProtocols, map[string]any{"container": container})
 	}
+	runTerminal(conn, container)
+}
 
+// runTerminal runs a shell in container on a pseudo-terminal and connects it to conn
+// until the shell exits or conn closes; then the shell is killed and reaped.
+func runTerminal(conn *websocket.Conn, container string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cmd := runner.ExecCommand(ctx, container, []string{"sh", "-c", defaultShell}, ExecOpts{TTY: true})
@@ -48,17 +57,7 @@ func (s *server) handleTerminal(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 	go func() { // output, until the shell exits
-		buf := make([]byte, 32<<10)
-		for {
-			n, err := f.Read(buf)
-			if n > 0 && conn.Write(ctx, websocket.MessageBinary, buf[:n]) != nil {
-				break
-			}
-			if err != nil {
-				break
-			}
-		}
-		conn.Close(websocket.StatusNormalClosure, "the shell exited")
+		sendTerminalOutput(ctx, conn, f)
 		cancel()
 	}()
 	for {
@@ -81,4 +80,20 @@ func (s *server) handleTerminal(w http.ResponseWriter, r *http.Request) {
 		cmd.Process.Kill()
 	}
 	cmd.Wait()
+}
+
+// sendTerminalOutput copies the shell's output from f to conn as binary messages until
+// either fails, then closes conn.
+func sendTerminalOutput(ctx context.Context, conn *websocket.Conn, f *os.File) {
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := f.Read(buf)
+		if n > 0 && conn.Write(ctx, websocket.MessageBinary, buf[:n]) != nil {
+			break
+		}
+		if err != nil {
+			break
+		}
+	}
+	conn.Close(websocket.StatusNormalClosure, "the shell exited")
 }

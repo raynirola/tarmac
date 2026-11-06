@@ -1,3 +1,6 @@
+// Tests of fail-safe deploys: telling the platform's failures from the app's, retrying,
+// and the resume count surviving in a saved plan.
+
 package main
 
 import (
@@ -8,6 +11,7 @@ import (
 	"testing"
 )
 
+// TestInfraClassification checks which errors count as the platform's, wrapped or not.
 func TestInfraClassification(t *testing.T) {
 	gone := infra(fmt.Errorf("%w: tarmac-svc_x-1", errContainerGone))
 	if !isInfra(gone) || !errors.Is(gone, errContainerGone) {
@@ -34,6 +38,7 @@ func TestInfraClassification(t *testing.T) {
 	}
 }
 
+// TestRetry checks that retry stops at the first success, and at once when cancelled.
 func TestRetry(t *testing.T) {
 	calls := 0
 	err := retry(context.Background(), 3, "test", func() error {
@@ -55,6 +60,7 @@ func TestRetry(t *testing.T) {
 	}
 }
 
+// TestPlanKeepsResumes checks that a plan's resume count survives being saved.
 func TestPlanKeepsResumes(t *testing.T) {
 	// The resume count travels in the saved plan; losing it would resume forever.
 	b, _ := json.Marshal(deployPlan{Src: "var/builds/x", SourceKey: "sources/x.tar.gz", Resumes: 2})

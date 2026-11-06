@@ -1,11 +1,11 @@
-package main
-
 // The public API's OpenAPI 3.1 description, served at GET /v1/openapi.json and kept in
 // docs/openapi.json. Paths come from the router itself, so every endpoint is listed and
 // none goes stale; the core resources' request and response bodies are described from
 // their Go types. Generate SDKs from it (openapi-generator, oapi-codegen, openapi-ts...).
 // `go test ./services/api -run TestOpenAPIFile -update` rewrites docs/openapi.json; CI
 // fails if it's out of date.
+
+package main
 
 import (
 	"encoding/json"
@@ -56,6 +56,7 @@ var apiDocs = map[string]apiDoc{
 	"GET /v1/workspaces":                      {Summary: "Workspaces you belong to", Response: []Workspace{}},
 }
 
+// apiDoc describes one operation: its summary, bodies and query parameters.
 type apiDoc struct {
 	Summary     string
 	Request     any      // body type, described from its fields
@@ -64,15 +65,19 @@ type apiDoc struct {
 	Query       []string // query parameters
 }
 
+// Path prefixes of the environments and services collections, for apiDocs' keys.
 const (
 	envBase = "/v1/projects/{project}/environments"
 	svcBase = envBase + "/{env}/services"
 )
 
+// envDoc is the apiDocs key of an environments route: method, then envBase + rest.
 func envDoc(method, rest string) string { return method + " " + envBase + rest }
+
+// svcDoc is the apiDocs key of a services route: method, then svcBase + rest.
 func svcDoc(method, rest string) string { return method + " " + svcBase + rest }
 
-// Request bodies that are anonymous structs in their handlers.
+// createEnvRequest is the body of POST .../environments (handleCreateEnvironment).
 type createEnvRequest struct {
 	Name    string `json:"name"`
 	From    string `json:"from,omitempty"`    // clone this environment
@@ -82,6 +87,7 @@ type createEnvRequest struct {
 	Default bool   `json:"default,omitempty"`
 }
 
+// updateEnvRequest is the body of PATCH .../environments/{env} (handleUpdateEnvironment).
 type updateEnvRequest struct {
 	Name      *string `json:"name,omitempty"`
 	Default   *bool   `json:"default,omitempty"`
@@ -89,6 +95,8 @@ type updateEnvRequest struct {
 	TTL       *string `json:"ttl,omitempty"`
 }
 
+// createServiceRequest describes the body of POST .../services, an anonymous struct in
+// handleCreateService.
 type createServiceRequest struct {
 	Name            string `json:"name"`
 	Type            string `json:"type,omitempty"`   // app, worker or cron
@@ -100,14 +108,17 @@ type createServiceRequest struct {
 	HealthcheckPath string `json:"healthcheck_path,omitempty"`
 }
 
+// variablesRequest is the body of PATCH .../variables (handleUpdateVariables).
 type variablesRequest struct {
 	Set   map[string]string `json:"set,omitempty"`
 	Unset []string          `json:"unset,omitempty"`
 }
 
+// pathParam matches a path's {parameters}.
 var pathParam = regexp.MustCompile(`\{([a-z_]+)\}`)
 
-// openAPISpec builds the document from the registered routes.
+// openAPISpec builds the document from the registered routes. Only API routes (under
+// /v1/, and /healthz) are in it.
 func openAPISpec(patterns []string) map[string]any {
 	schemas := map[string]any{}
 	paths := map[string]map[string]any{}
@@ -116,49 +127,10 @@ func openAPISpec(patterns []string) map[string]any {
 		if !strings.HasPrefix(path, "/v1/") && path != "/healthz" {
 			continue // the dashboard, webhooks and assets
 		}
-		doc := apiDocs[p]
-		op := map[string]any{"operationId": operationID(method, path), "tags": []string{tagOf(path)}}
-		if doc.Summary != "" {
-			op["summary"] = doc.Summary
-		}
-		if a, ok := auditActions[p]; ok {
-			op["x-tarmac-audit-action"] = a
-		}
-		var params []any
-		for _, m := range pathParam.FindAllStringSubmatch(path, -1) {
-			params = append(params, map[string]any{"name": m[1], "in": "path", "required": true, "schema": map[string]string{"type": "string"}})
-		}
-		for _, q := range doc.Query {
-			params = append(params, map[string]any{"name": q, "in": "query", "schema": map[string]string{"type": "string"}})
-		}
-		if len(params) > 0 {
-			op["parameters"] = params
-		}
-		switch {
-		case doc.RequestType != "":
-			op["requestBody"] = map[string]any{"required": true, "content": map[string]any{doc.RequestType: map[string]any{"schema": map[string]string{"type": "string", "format": "binary"}}}}
-		case doc.Request != nil:
-			op["requestBody"] = map[string]any{"required": true, "content": jsonContent(schemaOf(reflect.TypeOf(doc.Request), schemas))}
-		}
-		ok := map[string]any{"description": "OK"}
-		if doc.Response != nil {
-			ok["content"] = jsonContent(schemaOf(reflect.TypeOf(doc.Response), schemas))
-		}
-		code := "200"
-		if method == http.MethodPost && doc.Response != nil {
-			code = "201"
-		}
-		if method == http.MethodDelete {
-			code, ok = "204", map[string]any{"description": "Deleted"}
-		}
-		op["responses"] = map[string]any{code: ok, "default": map[string]any{"description": "An error", "content": jsonContent(map[string]string{"$ref": "#/components/schemas/Error"})}}
-		if publicRoutes[p] {
-			op["security"] = []any{}
-		}
 		if paths[path] == nil {
 			paths[path] = map[string]any{}
 		}
-		paths[path][strings.ToLower(method)] = op
+		paths[path][strings.ToLower(method)] = openAPIOperation(p, method, path, schemas)
 	}
 	schemas["Error"] = map[string]any{"type": "object", "properties": map[string]any{"error": map[string]string{"type": "string"}}}
 	return map[string]any{
@@ -172,6 +144,52 @@ func openAPISpec(patterns []string) map[string]any {
 	}
 }
 
+// openAPIOperation describes the route pattern p (method and path) from apiDocs,
+// adding the schemas of its bodies to schemas.
+func openAPIOperation(p, method, path string, schemas map[string]any) map[string]any {
+	doc := apiDocs[p]
+	op := map[string]any{"operationId": operationID(method, path), "tags": []string{tagOf(path)}}
+	if doc.Summary != "" {
+		op["summary"] = doc.Summary
+	}
+	if a, ok := auditActions[p]; ok {
+		op["x-tarmac-audit-action"] = a
+	}
+	var params []any
+	for _, m := range pathParam.FindAllStringSubmatch(path, -1) {
+		params = append(params, map[string]any{"name": m[1], "in": "path", "required": true, "schema": map[string]string{"type": "string"}})
+	}
+	for _, q := range doc.Query {
+		params = append(params, map[string]any{"name": q, "in": "query", "schema": map[string]string{"type": "string"}})
+	}
+	if len(params) > 0 {
+		op["parameters"] = params
+	}
+	switch {
+	case doc.RequestType != "":
+		op["requestBody"] = map[string]any{"required": true, "content": map[string]any{doc.RequestType: map[string]any{"schema": map[string]string{"type": "string", "format": "binary"}}}}
+	case doc.Request != nil:
+		op["requestBody"] = map[string]any{"required": true, "content": jsonContent(schemaOf(reflect.TypeOf(doc.Request), schemas))}
+	}
+	ok := map[string]any{"description": "OK"}
+	if doc.Response != nil {
+		ok["content"] = jsonContent(schemaOf(reflect.TypeOf(doc.Response), schemas))
+	}
+	code := "200"
+	if method == http.MethodPost && doc.Response != nil {
+		code = "201"
+	}
+	if method == http.MethodDelete {
+		code, ok = "204", map[string]any{"description": "Deleted"}
+	}
+	op["responses"] = map[string]any{code: ok, "default": map[string]any{"description": "An error", "content": jsonContent(map[string]string{"$ref": "#/components/schemas/Error"})}}
+	if publicRoutes[p] {
+		op["security"] = []any{}
+	}
+	return op
+}
+
+// jsonContent is an OpenAPI content map of one JSON schema.
 func jsonContent(schema any) map[string]any {
 	return map[string]any{"application/json": map[string]any{"schema": schema}}
 }
@@ -206,6 +224,7 @@ func tagOf(path string) string {
 	return "platform"
 }
 
+// timeType is time.Time, described as a date-time string.
 var timeType = reflect.TypeOf(time.Time{})
 
 // schemaOf describes a Go type, adding named structs to schemas and referring to them.
@@ -247,6 +266,8 @@ func schemaOf(t reflect.Type, schemas map[string]any) any {
 	return structSchema(t, schemas)
 }
 
+// structSchema describes a struct's exported fields, by their JSON names; embedded
+// structs without a JSON name contribute their fields.
 func structSchema(t reflect.Type, schemas map[string]any) map[string]any {
 	props := map[string]any{}
 	for i := range t.NumField() {
@@ -272,6 +293,7 @@ func structSchema(t reflect.Type, schemas map[string]any) map[string]any {
 	return map[string]any{"type": "object", "properties": props}
 }
 
+// handleOpenAPI serves the document for the registered routes, indented.
 func (s *server) handleOpenAPI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	enc := json.NewEncoder(w)
