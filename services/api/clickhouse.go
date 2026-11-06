@@ -1,5 +1,3 @@
-package main
-
 // Network logs and metrics live in ClickHouse, which suits append-heavy, time-ordered
 // data far better than Postgres. The API talks to it over HTTP and keeps 7 days.
 //
@@ -9,6 +7,8 @@ package main
 // - app_logs: every platform container's output (see logs.go).
 //
 // All are best effort: if ClickHouse is down, rows are dropped and apps are unaffected.
+
+package main
 
 import (
 	"bufio"
@@ -25,8 +25,10 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
+// metricsInterval is how often containers' resource use is sampled.
 const metricsInterval = 15 * time.Second
 
+// clickhouseSchema creates the access_logs and metrics tables, each kept 7 days.
 var clickhouseSchema = []string{
 	`CREATE TABLE IF NOT EXISTS access_logs (
 		ts DateTime64(3), service_id String, deployment_id String, host String,
@@ -91,6 +93,7 @@ func (s *server) chQuery(ctx context.Context, query string, params map[string]st
 	return sc.Err()
 }
 
+// chInsert inserts rows, each a JSON object, into table.
 func (s *server) chInsert(ctx context.Context, table string, rows [][]byte) error {
 	_, err := s.chExec(ctx, "INSERT INTO "+table+" FORMAT JSONEachRow", nil, bytes.NewReader(bytes.Join(rows, []byte("\n"))))
 	return err
@@ -182,6 +185,8 @@ func (s *server) collectMetrics() {
 	}
 }
 
+// sampleContainers samples the resource use of the context's node's running service
+// containers, as metrics rows (JSON objects).
 func sampleContainers(ctx context.Context) ([][]byte, error) {
 	// Which service and deployment each container belongs to.
 	list, err := runner.List(ctx, "tarmac.service", false)

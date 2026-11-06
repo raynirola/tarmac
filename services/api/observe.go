@@ -1,6 +1,6 @@
-package main
-
 // Reading network logs and metrics, and alerting on them.
+
+package main
 
 import (
 	"bytes"
@@ -32,6 +32,7 @@ type RequestLog struct {
 	TLS        bool    `json:"tls"`
 }
 
+// requestLogs are a service's (or one deployment's) last limit requests, newest first.
 func (s *server) requestLogs(ctx context.Context, serviceID, deploymentID string, limit int) ([]RequestLog, error) {
 	query := `SELECT toString(ts) ts, deployment_id, host, method, path, status, duration_ms, bytes, client_ip, upstream, tls
 		FROM access_logs WHERE service_id = {svc:String}`
@@ -124,6 +125,8 @@ func (s *server) metricSeriesFor(ctx context.Context, serviceIDs []string, span,
 	return points, err
 }
 
+// handleRequests lists a service's recent requests: ?deployment= and ?limit= (1 to
+// 1000).
 func (s *server) handleRequests(w http.ResponseWriter, r *http.Request) {
 	svc, err := s.pathService(r)
 	var logs []RequestLog
@@ -138,6 +141,8 @@ func (s *server) handleRequests(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, logs)
 }
 
+// handleMetrics is a service's metrics a minute at a time over the last ?minutes= (5
+// to 1440; 60 by default).
 func (s *server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	svc, err := s.pathService(r)
 	var points []MetricPoint
@@ -157,7 +162,8 @@ func (s *server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 
 // --- alerts
 
-// Alert metrics and how each is computed over a rule's window.
+// alertMetrics are the metrics alerts can watch, and how each is computed over a rule's
+// window.
 var alertMetrics = map[string]struct {
 	unit  string
 	query string // returns one row {"v": value, "n": samples}
@@ -175,6 +181,7 @@ var alertMetrics = map[string]struct {
 		WHERE service_id = {svc:String} AND ts > now() - INTERVAL {m:UInt32} MINUTE`},
 }
 
+// AlertRule fires when a service's metric stays above a threshold over a window.
 type AlertRule struct {
 	ID            string    `json:"id"`
 	Metric        string    `json:"metric"`
@@ -189,14 +196,17 @@ type AlertRule struct {
 	Events        []AlertEvt `json:"events,omitempty"`
 }
 
+// AlertEvt is an alert rule changing state.
 type AlertEvt struct {
 	State string    `json:"state"`
 	Value *float64  `json:"value,omitempty"`
 	At    time.Time `json:"at"`
 }
 
+// alertCols are alert_rules' columns, as scanAlert reads them.
 const alertCols = `id, service_id, metric, threshold, window_minutes, webhook_url, state, last_value, changed_at`
 
+// scanAlert reads an alert rule from a row of alertCols.
 func scanAlert(row pgx.CollectableRow) (AlertRule, error) {
 	var a AlertRule
 	err := row.Scan(&a.ID, &a.serviceID, &a.Metric, &a.Threshold, &a.WindowMinutes, &a.WebhookURL, &a.State, &a.LastValue, &a.ChangedAt)
@@ -204,6 +214,8 @@ func scanAlert(row pgx.CollectableRow) (AlertRule, error) {
 	return a, err
 }
 
+// alertRules lists a service's alert rules (every rule if serviceID is empty), oldest
+// first, with their webhook URLs decrypted.
 func (s *server) alertRules(ctx context.Context, serviceID string) ([]AlertRule, error) {
 	query, args := `SELECT `+alertCols+` FROM alert_rules ORDER BY created_at`, []any{}
 	if serviceID != "" {
@@ -232,6 +244,7 @@ func (s *server) alertRules(ctx context.Context, serviceID string) ([]AlertRule,
 	return rules, nil
 }
 
+// alertEvents are an alert rule's last 10 state changes, newest first.
 func (s *server) alertEvents(ctx context.Context, ruleID string) ([]AlertEvt, error) {
 	rows, err := s.db.Query(ctx, `SELECT state, value, at FROM alert_events WHERE rule_id = $1 ORDER BY at DESC LIMIT 10`, ruleID)
 	if err != nil {
@@ -340,6 +353,7 @@ func (s *server) notify(rule AlertRule, svc Service, state string, value float64
 	resp.Body.Close()
 }
 
+// handleListAlerts lists a service's alert rules with their recent events.
 func (s *server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 	svc, err := s.pathService(r)
 	var rules []AlertRule
@@ -407,6 +421,7 @@ func (s *server) handleAddAlert(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]string{"id": id})
 }
 
+// handleRemoveAlert deletes one of a service's alert rules.
 func (s *server) handleRemoveAlert(w http.ResponseWriter, r *http.Request) {
 	svc, err := s.pathService(r)
 	if err == nil {

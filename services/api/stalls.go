@@ -1,3 +1,9 @@
+// Stall diagnostics: what's waiting, and for how long, so a request that hangs says
+// where. API requests and the Docker requests that should answer promptly are tracked
+// while in progress. One still waiting after a minute is logged (once); an API request
+// still running after five minutes also gets every goroutine's stack written to
+// var/stalls, at most once every ten minutes, to see what it's stuck on.
+
 package main
 
 import (
@@ -13,12 +19,7 @@ import (
 	"time"
 )
 
-// Stall diagnostics: what's waiting, and for how long, so a request that hangs says
-// where. API requests and the Docker requests that should answer promptly are tracked
-// while in progress. One still waiting after a minute is logged (once); an API request
-// still running after five minutes also gets every goroutine's stack written to
-// var/stalls, at most once every ten minutes, to see what it's stuck on.
-
+// stallEntry is one thing in progress: an API request, or a Docker request.
 type stallEntry struct {
 	what   string
 	api    bool
@@ -26,11 +27,14 @@ type stallEntry struct {
 	warned atomic.Bool
 }
 
+// What's in progress, and when every goroutine's stack was last written.
 var (
 	inflight sync.Map // *stallEntry → struct{}
 	lastDump atomic.Int64
 )
 
+// When something in progress is logged, when a stalled API request gets a dump, and
+// when a finished request counts as slow.
 const (
 	stallWarn = time.Minute
 	stallDump = 5 * time.Minute
@@ -102,6 +106,8 @@ func watchStalls() {
 	}
 }
 
+// dumpGoroutines writes what's in progress and every goroutine's stack to a new file
+// in var/stalls, returning its path.
 func dumpGoroutines() (string, error) {
 	dir := filepath.Join(dataDir, "stalls")
 	if err := os.MkdirAll(dir, 0o700); err != nil {

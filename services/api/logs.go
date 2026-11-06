@@ -1,5 +1,3 @@
-package main
-
 // App logs: every platform container's output (apps, workers, job runs, databases) is
 // collected into ClickHouse and kept 7 days, so it can be searched across deployments,
 // replicas and services, including containers that are long gone.
@@ -7,6 +5,8 @@ package main
 // A collector follows each running container labelled tarmac.service with docker logs,
 // resuming where it left off (by timestamp) after an API restart or a container restart.
 // Like the other telemetry, it's best effort: if ClickHouse is down, lines are dropped.
+
+package main
 
 import (
 	"bufio"
@@ -24,17 +24,20 @@ import (
 	"time"
 )
 
+// How much of a line is kept, and how many lines go to ClickHouse at once at most.
 const (
 	maxLogLine  = 8 << 10 // longer lines are cut
 	logBatchMax = 5000
 )
 
+// appLogsSchema is the app_logs table: a line per row, kept 7 days.
 var appLogsSchema = `CREATE TABLE IF NOT EXISTS app_logs (
 	ts DateTime64(9), service_id String, deployment_id String, run_id String, container String,
 	stream LowCardinality(String), line String,
 	INDEX line_tokens lower(line) TYPE tokenbf_v1(32768, 3, 0) GRANULARITY 4
 ) ENGINE = MergeTree ORDER BY (service_id, ts) TTL toDateTime(ts) + INTERVAL 7 DAY`
 
+// logLine is one line of a container's output, and what the container belongs to.
 type logLine struct {
 	TS         time.Time `json:"ts"`
 	Service    string    `json:"service_id"`
@@ -45,6 +48,7 @@ type logLine struct {
 	Line       string    `json:"line"`
 }
 
+// logCollector follows the platform's containers on every node and ships their lines.
 type logCollector struct {
 	s     *server
 	lines chan logLine
@@ -52,6 +56,8 @@ type logCollector struct {
 	tails map[string]bool // containers being followed
 }
 
+// collectLogs collects every platform container's output into ClickHouse, looking for
+// new containers every 3 seconds, for as long as the API runs.
 func (s *server) collectLogs() {
 	c := &logCollector{s: s, lines: make(chan logLine, 20000), tails: map[string]bool{}}
 	go c.ship()
@@ -68,6 +74,8 @@ func (c *logCollector) scan() {
 	onEachNode(ctx, c.scanNode)
 }
 
+// scanNode starts following the context's node's running containers labelled
+// tarmac.service that aren't followed yet, recording where each is.
 func (c *logCollector) scanNode(ctx context.Context) {
 	list, err := runner.List(ctx, "tarmac.service", false)
 	if err != nil {
@@ -116,6 +124,9 @@ func (c *logCollector) follow(meta logLine) {
 	}
 }
 
+// read queues one stream's timestamped lines newer than since, cut to maxLogLine, and
+// publishes each for live tails. A line that isn't log output is noted in problem
+// (the first only); lines are dropped rather than wait for a full queue.
 func (c *logCollector) read(meta logLine, stream string, r io.Reader, since time.Time, problem *atomic.Value) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
@@ -204,6 +215,7 @@ func (c *logCollector) ship() {
 
 // --- search
 
+// LogEntry is one line of output as log search returns it.
 type LogEntry struct {
 	TS          time.Time `json:"ts"`
 	Service     string    `json:"service"`
@@ -215,6 +227,7 @@ type LogEntry struct {
 	Line        string    `json:"line"`
 }
 
+// logQuery is what a log search looks for.
 type logQuery struct {
 	Text       string        // case-insensitive substring; empty matches everything
 	Since      time.Duration // how far back

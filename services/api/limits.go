@@ -1,15 +1,16 @@
-package main
-
 // CPU and memory limits. Apps, workers and jobs default to 1 core and 512 MB; databases
 // to none (they're sized by their settings, like Postgres's shared_buffers). A change
 // reaches running containers at once (docker update); clearing a database's limit, which
 // docker can't do live, restarts it on the same data.
+
+package main
 
 import (
 	"context"
 	"strconv"
 )
 
+// The limits code services get by default, and the most any service can be given.
 const (
 	defaultAppCPU      = 1.0
 	defaultAppMemoryMB = 512
@@ -26,6 +27,7 @@ func (svc Service) limits() (cpu float64, memoryMB int) {
 	return cpu, memoryMB
 }
 
+// cmpOr is v, or fallback if v is its type's zero value.
 func cmpOr[T comparable](v, fallback T) T {
 	var zero T
 	if v == zero {
@@ -61,6 +63,8 @@ func (svc Service) LimitsText() string {
 	return c + " · " + m
 }
 
+// checkLimits checks the CPU (0.1 to 16 cores) and memory (64 MB to 64 GB) limits in a
+// settings change; 0 is the default.
 func checkLimits(set serviceSettings) error {
 	if c := set.CPULimit; c != nil && (*c < 0 || *c > maxCPU || (*c > 0 && *c < 0.1)) {
 		return badRequestf("CPU: 0.1 to %g cores (0 for the default)", maxCPU)

@@ -1,5 +1,3 @@
-package main
-
 // Automatic failover for Postgres databases with read replicas. Every 10 seconds the
 // primary of each database with failover on is checked; after 3 failed checks in a row
 // (30 seconds) a streaming replica is promoted and takes the primary's place: its data
@@ -10,6 +8,8 @@ package main
 // The old primary is fenced: removed at once if its node answers, otherwise as soon as
 // the node comes back, before it can serve writes as a second primary for long. Its data
 // stays on its volume ("previous data") until it's deleted.
+
+package main
 
 import (
 	"context"
@@ -22,11 +22,15 @@ import (
 	"tarmac/api/engines"
 )
 
+// How often primaries are checked, and how many failed checks in a row fail one over.
 const (
 	failoverCheckEvery = 10 * time.Second
 	failoverAfter      = 3 // failed checks in a row
 )
 
+// runFailover checks every database with failover on every 10 seconds, fencing old
+// primaries, and fails one over once its primary has missed failoverAfter checks in a
+// row. It runs for as long as the API does.
 func (s *server) runFailover() {
 	misses := map[string]int{}
 	for range time.Tick(failoverCheckEvery) {
@@ -66,6 +70,8 @@ func (s *server) runFailover() {
 	}
 }
 
+// primaryHealthy says a database's primary answers its engine's ready check within 5
+// seconds; one on a node that's down doesn't.
 func primaryHealthy(ctx context.Context, svc Service) bool {
 	if n := fleet.node(svc.NodeID); n != nil && !n.up.Load() {
 		return false
@@ -76,23 +82,16 @@ func primaryHealthy(ctx context.Context, svc Service) bool {
 	return runner.Exec(ctx, svc.Container, e.ReadyCheck(svc.Credentials), io.Discard) == nil
 }
 
-// failover promotes a streaming replica to be the database's primary.
+// failover promotes a streaming replica to be the database's primary: the old primary
+// is removed first (or once its node answers), the replica promoted, and the primary's
+// container recreated on the replica's data. It fails if no replica is streaming.
 func (s *server) failover(ctx context.Context, svc Service) error {
 	e, _ := engines.Get(svc.Engine)
 	rep, ok := e.(engines.Replicable)
 	if !ok {
 		return fmt.Errorf("%s can't fail over", svc.Engine)
 	}
-	pick := -1
-	for i := range svc.ReadReplicas {
-		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		up := runner.Exec(cctx, replicaContainer(svc, i), rep.ReplicaReadyCheck(svc.Credentials), io.Discard) == nil
-		cancel()
-		if up {
-			pick = i
-			break
-		}
-	}
+	pick := streamingReplica(ctx, svc, rep)
 	if pick < 0 {
 		s.setServiceState(ctx, svc.ID, svcReady, "the primary isn't answering, and no read replica is streaming to take over")
 		return fmt.Errorf("no streaming replica")
@@ -139,6 +138,20 @@ func (s *server) failover(ctx context.Context, svc Service) error {
 		slog.Warn("replacing the promoted replica", "service", svc.Name, "err", err)
 	}
 	return nil
+}
+
+// streamingReplica is the first of a database's read replicas that answers its
+// engine's replica check within 5 seconds; -1 if none does.
+func streamingReplica(ctx context.Context, svc Service, rep engines.Replicable) int {
+	for i := range svc.ReadReplicas {
+		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		up := runner.Exec(cctx, replicaContainer(svc, i), rep.ReplicaReadyCheck(svc.Credentials), io.Discard) == nil
+		cancel()
+		if up {
+			return i
+		}
+	}
+	return -1
 }
 
 // fenceReturning removes, from a node that just answered again, every database primary

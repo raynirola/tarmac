@@ -1,5 +1,3 @@
-package main
-
 // Nodes: the hosts that run apps, workers, job runs and databases. A cluster is a set of
 // nodes on one private network: "local" is the Docker host the platform has always used
 // (bridge networks); a Swarm cluster (several hosts) uses attachable overlay networks, so
@@ -13,29 +11,32 @@ package main
 // Every docker command goes to a node: one that starts something names its node (in the
 // context, withNode); one about an existing container or volume finds its node from the
 // fleet's map of where each lives, rebuilt by listing the nodes.
+//
+// This file holds the fleet's configuration and its map of what is where. Routing
+// commands is in nodes_routing.go, placement in nodes_placement.go, waiting out a node's
+// outage in nodes_wait.go, networks and published ports in nodes_network.go, images in
+// nodes_images.go, and the operators' API in nodes_api.go.
+
+package main
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"net"
-	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
-	"strings"
 	"sync"
 	"sync/atomic"
-	"tarmac/api/engines"
 	"time"
 )
 
+// localNode is the ID of the Docker host the platform runs on, and of its cluster.
 const localNode = "local"
 
+// node is one Docker host: its configuration from nodes.json, and whether it answers.
 type node struct {
 	ID       string `json:"id"`
 	Cluster  string `json:"cluster"`
@@ -49,8 +50,10 @@ type node struct {
 	outageSince atomic.Int64 // when a wait for it gave up (unix ns); 0 while it answers
 }
 
+// remote says the node is reached through the tunnel, not the local host.
 func (n *node) remote() bool { return n.ID != localNode }
 
+// cluster is a set of nodes on one private network.
 type cluster struct {
 	ID      string `json:"id"`
 	Manager string `json:"manager"` // a Swarm manager node, where overlay networks are created
@@ -58,8 +61,10 @@ type cluster struct {
 	S3Endpoint string `json:"s3_endpoint"`
 }
 
+// overlay says the cluster's networks are Swarm overlays, not the local host's bridges.
 func (c *cluster) overlay() bool { return c.ID != localNode }
 
+// nodesConfig is nodes.json: the remote nodes, their clusters, and how to reach them.
 type nodesConfig struct {
 	DefaultCluster string `json:"default_cluster"` // where new environments go
 	SSH            struct {
@@ -79,6 +84,7 @@ type nodesConfig struct {
 	Nodes    []*node    `json:"nodes"`
 }
 
+// nodeFleet is every node and cluster, and where each container and volume lives.
 type nodeFleet struct {
 	cfg            nodesConfig
 	nodes          map[string]*node
@@ -98,6 +104,7 @@ type nodeFleet struct {
 var fleet = &nodeFleet{nodes: map[string]*node{localNode: {ID: localNode, Cluster: localNode}},
 	clusters: map[string]*cluster{localNode: {ID: localNode}}, defaultCluster: localNode, where: map[string]string{}, recorded: map[string]time.Time{}}
 
+// init marks the local node up: it never goes through the tunnel.
 func init() { fleet.nodes[localNode].up.Store(true) }
 
 // loadNodes reads the remote nodes' configuration, if there is one.
@@ -135,6 +142,7 @@ func loadNodes(dataDir string) error {
 	return nil
 }
 
+// node is the node with that ID; the local node if there's none.
 func (f *nodeFleet) node(id string) *node {
 	if n, ok := f.nodes[id]; ok {
 		return n
@@ -142,6 +150,7 @@ func (f *nodeFleet) node(id string) *node {
 	return f.nodes[localNode]
 }
 
+// remoteNodes are the nodes reached through the tunnel, by ID.
 func (f *nodeFleet) remoteNodes() []*node {
 	var out []*node
 	for _, n := range f.nodes {
@@ -153,8 +162,10 @@ func (f *nodeFleet) remoteNodes() []*node {
 	return out
 }
 
+// all is every node: the local one first, then the remote ones by ID.
 func (f *nodeFleet) all() []*node { return append([]*node{f.nodes[localNode]}, f.remoteNodes()...) }
 
+// clusterNodes are a cluster's nodes, in all's order.
 func (f *nodeFleet) clusterNodes(clusterID string) []*node {
 	var out []*node
 	for _, n := range f.all() {
@@ -163,92 +174,6 @@ func (f *nodeFleet) clusterNodes(clusterID string) []*node {
 		}
 	}
 	return out
-}
-
-// --- routing docker commands
-
-type nodeKey struct{}
-
-// withNode sends the context's docker commands to a node.
-func withNode(ctx context.Context, n *node) context.Context {
-	return context.WithValue(ctx, nodeKey{}, n)
-}
-
-func nodeFrom(ctx context.Context) *node {
-	n, _ := ctx.Value(nodeKey{}).(*node)
-	return n
-}
-
-// locate finds the node of the container or volume a command is about.
-func (f *nodeFleet) locate(args []string) *node {
-	f.mu.RLock()
-	defer f.mu.RUnlock()
-	for _, a := range args {
-		name, _, _ := strings.Cut(a, ":") // -v vol:/path
-		if id, ok := f.where[name]; ok {
-			return f.node(id)
-		}
-	}
-	return f.nodes[localNode]
-}
-
-func (f *nodeFleet) record(name string, n *node) {
-	f.mu.Lock()
-	f.where[name] = n.ID
-	f.recorded[name] = time.Now()
-	f.mu.Unlock()
-}
-
-// find is the node a container or volume is on, if it's known.
-func (f *nodeFleet) find(name string) (*node, bool) {
-	f.mu.RLock()
-	defer f.mu.RUnlock()
-	id, ok := f.where[name]
-	if !ok {
-		return nil, false
-	}
-	return f.node(id), true
-}
-
-// nodeOf is the node a container (or volume) is on.
-func (f *nodeFleet) nodeOf(name string) *node {
-	f.mu.RLock()
-	defer f.mu.RUnlock()
-	if id, ok := f.where[name]; ok {
-		return f.node(id)
-	}
-	return f.nodes[localNode]
-}
-
-// dockerCmd is a docker command for the right node.
-func dockerCmd(ctx context.Context, args ...string) *exec.Cmd {
-	n := nodeFrom(ctx)
-	if n == nil {
-		n = fleet.locate(args)
-	}
-	args, extraEnv := withMultilineEnv(args) // values an env file can't hold (variables.go)
-	args, execEnv := withExecEnv(args)       // secrets for commands in a container (engines.ExecEnv)
-	extraEnv = append(extraEnv, execEnv...)
-	cmd := exec.CommandContext(ctx, "docker", args...)
-	if n.dockerHost != "" || len(extraEnv) > 0 {
-		cmd.Env = os.Environ()
-		if n.dockerHost != "" {
-			cmd.Env = append(cmd.Env, "DOCKER_HOST="+n.dockerHost)
-		}
-		cmd.Env = append(cmd.Env, extraEnv...)
-	}
-	// Remember where new containers and volumes are.
-	if len(args) > 0 && args[0] == "run" {
-		for i, a := range args {
-			if a == "--name" && i+1 < len(args) {
-				fleet.record(args[i+1], n)
-			}
-		}
-	}
-	if len(args) > 2 && args[0] == "volume" && args[1] == "create" {
-		fleet.record(args[len(args)-1], n)
-	}
-	return cmd
 }
 
 // refresh relists every node's containers and volumes. A node that doesn't answer keeps
@@ -289,6 +214,7 @@ func (f *nodeFleet) refresh(ctx context.Context) {
 	}
 }
 
+// runFleet refreshes the fleet every 20 seconds, for as long as the API runs.
 func (s *server) runFleet() {
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -296,224 +222,6 @@ func (s *server) runFleet() {
 		cancel()
 		time.Sleep(20 * time.Second)
 	}
-}
-
-// --- what runs where
-
-// load is the memory a node's platform containers are reserved: 512MB each (apps and
-// workers run with --memory 512m; databases are counted the same).
-func (f *nodeFleet) load(n *node) int {
-	f.mu.RLock()
-	defer f.mu.RUnlock()
-	count := 0
-	for name, id := range f.where {
-		if id == n.ID && strings.HasPrefix(name, "tarmac-svc_") && !strings.HasSuffix(name, "-data") {
-			count++
-		}
-	}
-	return count * 512
-}
-
-// placeOn picks count nodes in a cluster for replicas: the most free memory first, and
-// spread across nodes before doubling up.
-func (f *nodeFleet) placeOn(clusterID string, count int) ([]*node, error) {
-	var candidates []*node
-	for _, n := range f.clusterNodes(clusterID) {
-		if n.up.Load() {
-			candidates = append(candidates, n)
-		}
-	}
-	if len(candidates) == 0 {
-		return nil, fmt.Errorf("no node of cluster %s is reachable", clusterID)
-	}
-	free := map[string]int{}
-	for _, n := range candidates {
-		capacity := n.MemoryMB
-		if capacity == 0 {
-			capacity = 1 << 20 // the local host: not limited here
-		}
-		free[n.ID] = capacity - f.load(n)
-	}
-	// Spread first: a node with fewer of these replicas wins; then the most free memory.
-	placed := map[string]int{}
-	var out []*node
-	for range count {
-		sort.SliceStable(candidates, func(i, j int) bool {
-			a, b := candidates[i].ID, candidates[j].ID
-			if placed[a] != placed[b] {
-				return placed[a] < placed[b]
-			}
-			return free[a] > free[b]
-		})
-		n := candidates[0]
-		out = append(out, n)
-		placed[n.ID]++
-		free[n.ID] -= 512
-	}
-	return out, nil
-}
-
-// pinnedNode is where a service whose data lives on one node runs (databases, apps with
-// volumes): chosen once, then kept.
-func (s *server) pinnedNode(ctx context.Context, svc Service) (*node, error) {
-	if svc.NodeID != "" {
-		n := fleet.node(svc.NodeID)
-		if !n.up.Load() && !waitForNode(ctx, n, nodeWait) { // its link may be reconnecting
-			return nil, fmt.Errorf("%s's data is on node %s, which isn't reachable", svc.Name, n.ID)
-		}
-		return n, nil
-	}
-	nodes, err := fleet.placeOn(svc.env.Cluster, 1)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := s.db.Exec(ctx, `UPDATE services SET node_id = $2 WHERE id = $1 AND node_id IS NULL`, svc.ID, nodes[0].ID); err != nil {
-		return nil, err
-	}
-	return nodes[0], nil
-}
-
-// --- networks and images
-
-// ensureEnvNetwork makes an environment's private network: a bridge on the local host,
-// or an attachable overlay (created on a manager) in a Swarm cluster.
-func ensureEnvNetwork(ctx context.Context, env Environment) error {
-	c := fleet.clusters[env.Cluster]
-	if c == nil {
-		return fmt.Errorf("environment %s is in cluster %q, which isn't configured", env.Name, env.Cluster)
-	}
-	name := envNetwork(env)
-	if !c.overlay() {
-		return ensureNetwork(withNode(ctx, fleet.node(localNode)), name)
-	}
-	return runner.EnsureClusterNetwork(withNode(ctx, fleet.node(c.Manager)), name)
-}
-
-var imageCopies sync.Map // node/image → *sync.Mutex
-
-// copySlots bounds how many images cross the SSH tunnel at once: a burst of deploys (a
-// push to several linked repos) used to send them all together, each taking many
-// minutes, and starve the tunnel's Docker and health-check traffic.
-var copySlots = make(chan struct{}, 2)
-
-// ensureImage copies an image built here to a remote node, if it isn't there yet. The
-// copy is compressed (docker load takes gzip), checked, and retried if it fails.
-// Registry images (deployed with --image) are pulled by the node instead.
-func ensureImage(ctx context.Context, n *node, image string, log io.Writer) error {
-	if !builtHere(image) {
-		return pullImage(ctx, n, image, log)
-	}
-	if !n.remote() {
-		return nil
-	}
-	mu, _ := imageCopies.LoadOrStore(n.ID+"/"+image, &sync.Mutex{})
-	mu.(*sync.Mutex).Lock()
-	defer mu.(*sync.Mutex).Unlock()
-	nctx := withNode(ctx, n)
-	if runner.HasImage(nctx, image) {
-		return nil
-	}
-	select {
-	case copySlots <- struct{}{}:
-		defer func() { <-copySlots }()
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	start := time.Now()
-	err := retry(ctx, 3, "copying "+image+" to "+n.ID, func() error {
-		if err := runner.TransferImage(ctx, n, image); err != nil {
-			return err
-		}
-		if !runner.HasImage(nctx, image) {
-			return fmt.Errorf("the image isn't on %s after loading it", n.ID)
-		}
-		return nil
-	})
-	if err != nil {
-		return infra(err)
-	}
-	fmt.Fprintf(log, "==> copied the image to %s in %s\n", n.ID, time.Since(start).Round(100*time.Millisecond))
-	return nil
-}
-
-// --- reaching published ports
-
-// hostPortAddr is where a published port on a node is reached from here.
-func hostPortAddr(n *node, port int) string {
-	if n.remote() {
-		return net.JoinHostPort(n.Address, fmt.Sprint(port))
-	}
-	return net.JoinHostPort("127.0.0.1", fmt.Sprint(port))
-}
-
-// publishIP is the address a node publishes app ports on: loopback here; on a remote
-// node, its address on the SSH host's VM network, which the SOCKS proxy reaches.
-func publishIP(n *node) string {
-	if n.remote() {
-		return n.Address
-	}
-	return "127.0.0.1"
-}
-
-// nodeDialer dials published ports, through the SOCKS proxy for remote nodes.
-func nodeDialer(ctx context.Context, network, addr string) (net.Conn, error) {
-	host, _, _ := net.SplitHostPort(addr)
-	for _, n := range fleet.remoteNodes() {
-		if n.Address == host && fleet.cfg.Socks != "" {
-			return socksDial(ctx, fleet.cfg.Socks, addr)
-		}
-	}
-	var d net.Dialer
-	return d.DialContext(ctx, network, addr)
-}
-
-var nodeHTTP = &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DialContext: nodeDialer},
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-
-// --- API
-
-type NodeInfo struct {
-	ID         string `json:"id"`
-	Cluster    string `json:"cluster"`
-	Up         bool   `json:"up"`
-	Address    string `json:"address,omitempty"`
-	CPUs       int    `json:"cpus,omitempty"`
-	MemoryMB   int    `json:"memory_mb,omitempty"`
-	ReservedMB int    `json:"reserved_mb"`
-	Containers int    `json:"containers"`
-	Default    bool   `json:"default_cluster"`
-}
-
-func nodeInfos() []NodeInfo {
-	var out []NodeInfo
-	for _, n := range fleet.all() {
-		info := NodeInfo{ID: n.ID, Cluster: n.Cluster, Up: n.up.Load(), Address: n.Address, CPUs: n.CPUs, MemoryMB: n.MemoryMB,
-			ReservedMB: fleet.load(n), Default: n.Cluster == fleet.defaultCluster}
-		info.Containers = info.ReservedMB / 512
-		out = append(out, info)
-	}
-	return out
-}
-
-// handleNodes lists the nodes, for the platform's operators.
-func (s *server) handleNodes(w http.ResponseWriter, r *http.Request) {
-	if err := s.needOperator(r.Context()); err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, nodeInfos())
-}
-
-// needOperator allows the platform's operators: accounts flagged by whoever runs the
-// platform (`just operator <email>`), whatever their workspaces.
-func (s *server) needOperator(ctx context.Context) error {
-	p, _ := principalFrom(ctx)
-	var operator bool
-	s.db.QueryRow(ctx, `SELECT operator FROM users WHERE id = $1`, p.User.ID).Scan(&operator)
-	if !operator {
-		return &apiError{http.StatusForbidden, "this is for the platform's operators"}
-	}
-	return nil
 }
 
 // onEachNode runs fn once per reachable node, with its docker commands going there.
@@ -541,13 +249,7 @@ func removeLabelled(ctx context.Context, label string) {
 	})
 }
 
-func nodeOrLocal(ctx context.Context) *node {
-	if n := nodeFrom(ctx); n != nil {
-		return n
-	}
-	return fleet.node(localNode)
-}
-
+// distinctNodes is nodes without repeats, in their first order.
 func distinctNodes(nodes []*node) []*node {
 	seen := map[string]bool{}
 	var out []*node
@@ -558,133 +260,4 @@ func distinctNodes(nodes []*node) []*node {
 		}
 	}
 	return out
-}
-
-// placeReplicas picks a node per replica: the node holding a service's volumes, else
-// spread across its environment's cluster.
-func (s *server) placeReplicas(ctx context.Context, svc Service, replicas int) ([]*node, error) {
-	vols, err := s.listVolumes(ctx, svc.ID)
-	if err != nil {
-		return nil, err
-	}
-	if len(vols) > 0 {
-		n, err := s.pinnedNode(ctx, svc)
-		if err != nil {
-			return nil, err
-		}
-		out := make([]*node, replicas)
-		for i := range out {
-			out[i] = n
-		}
-		return out, nil
-	}
-	return fleet.placeOn(svc.env.Cluster, replicas)
-}
-
-// withExecEnv turns engines.ExecEnv elements of a docker exec command into -e KEY
-// options, returning their KEY=value pairs for the docker client's environment.
-func withExecEnv(args []string) ([]string, []string) {
-	if len(args) == 0 || args[0] != "exec" {
-		return args, nil
-	}
-	var keys, env []string
-	out := make([]string, 0, len(args))
-	for _, a := range args {
-		if k, v, ok := engines.SplitExecEnv(a); ok {
-			keys, env = append(keys, "-e", k), append(env, k+"="+v)
-			continue
-		}
-		out = append(out, a)
-	}
-	if env == nil {
-		return args, nil
-	}
-	return append(append([]string{"exec"}, keys...), out[1:]...), env
-}
-
-// isNodeConnError says an error is the platform's link to a node failing (the SSH
-// tunnel dropping and reconnecting), not the command: worth waiting out and retrying.
-// A request that never reached the node's Docker is safe to send again.
-func isNodeConnError(msg string) bool {
-	for _, s := range []string{"Cannot connect to the Docker daemon", "error during connect", "connect: no such file or directory",
-		"connect: connection refused", "broken pipe", "unexpected EOF"} {
-		if strings.Contains(msg, s) && (strings.Contains(msg, ".sock") || strings.Contains(msg, "Docker daemon") || strings.Contains(msg, "during connect")) {
-			return true
-		}
-	}
-	return false
-}
-
-// nodeWait is how long a command waits for a node to come back before failing.
-const nodeWait = 90 * time.Second
-
-// outageTry is how long a call waits for a node already found to be in an outage.
-var outageTry = 5 * time.Second
-
-// waitForNode waits until node n answers again (a ping to its Docker through its
-// socket's /_ping), for up to max. The local node never needs it.
-//
-// Once a full wait has given up, the node is in an outage: later calls get one short try
-// instead of another full wait, so a deploy (or anything) needing a node that stays
-// down fails within seconds, saying so, rather than stalling call after call. The
-// outage ends when the node answers.
-func waitForNode(ctx context.Context, n *node, max time.Duration) bool {
-	if n == nil || !n.remote() {
-		return false
-	}
-	if n.outageSince.Load() != 0 {
-		max = min(max, outageTry)
-	}
-	ok := pingUntil(ctx, n, max)
-	if ok {
-		n.outageSince.Store(0)
-	} else if ctx.Err() == nil {
-		n.outageSince.CompareAndSwap(0, time.Now().UnixNano())
-	}
-	return ok
-}
-
-// unreachable is err from a call to node n that waiting couldn't save, saying so.
-func unreachable(n *node, err error) error {
-	if n == nil || err == nil {
-		return err
-	}
-	if since := n.outageSince.Load(); since != 0 {
-		return fmt.Errorf("node %s has been unreachable for %s: %w", n.ID, (time.Since(time.Unix(0, since)) + nodeWait).Round(time.Second), err)
-	}
-	return err
-}
-
-func pingUntil(ctx context.Context, n *node, max time.Duration) bool {
-	deadline := time.Now().Add(max)
-	for time.Now().Before(deadline) {
-		pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		err := ping(pctx, n)
-		cancel()
-		if err == nil {
-			return true
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-time.After(time.Second):
-		}
-	}
-	return false
-}
-
-// waitForNodes waits for every remote node that doesn't answer, e.g. before retrying
-// something whose node isn't known.
-func waitForRemoteNodes(ctx context.Context, max time.Duration) {
-	for _, n := range fleet.remoteNodes() {
-		waitForNode(ctx, n, max)
-	}
-}
-
-// nodeOfCmd is the node a docker command goes to, as dockerCmd picks it.
-func nodeOfCmd(ctx context.Context, args []string) *node {
-	if n := nodeFrom(ctx); n != nil {
-		return n
-	}
-	return fleet.locate(args)
 }

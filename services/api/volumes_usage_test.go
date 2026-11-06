@@ -1,3 +1,5 @@
+// Tests for pacing volume measurements (volumes_usage.go).
+
 package main
 
 import (
@@ -5,6 +7,7 @@ import (
 	"time"
 )
 
+// TestVolumeReadingDue paces measurements by their cost, and every pass near a limit.
 func TestVolumeReadingDue(t *testing.T) {
 	ago := func(d time.Duration) time.Time { return time.Now().Add(-d) }
 	const limit = 100 << 20
