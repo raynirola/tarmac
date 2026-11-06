@@ -1,6 +1,7 @@
-package main
+// Day-2 operations: shell, domains, scaling, resource limits, network logs,
+// metrics, alerts, the local HTTPS CA and the platform's nodes.
 
-// Day-2 operations: shell, domains, scaling, network logs, metrics, alerts, HTTPS CA.
+package main
 
 import (
 	"errors"
@@ -72,6 +73,7 @@ func shell(args []string) error {
 	return err
 }
 
+// domainCmd lists the service's generated and custom domains, adds one, or removes one.
 func domainCmd(args []string) error {
 	flags := flag.NewFlagSet("domain", flag.ExitOnError)
 	tf := addTargetFlags(flags)
@@ -175,6 +177,7 @@ func autoscale(args []string) error {
 	return nil
 }
 
+// autoscaleText describes a service's autoscaling bounds and targets.
 func autoscaleText(svc service) string {
 	cpu := cmpOr(svc.TargetCPU, 70)
 	text := fmt.Sprintf("%d to %d replicas, aiming for %d%% CPU", max(svc.MinReplicas, 1), svc.MaxReplicas, cpu)
@@ -184,6 +187,7 @@ func autoscaleText(svc service) string {
 	return text
 }
 
+// cmpOr is v, or fallback when v is 0.
 func cmpOr(v, fallback int) int {
 	if v == 0 {
 		return fallback
@@ -191,6 +195,8 @@ func cmpOr(v, fallback int) int {
 	return v
 }
 
+// limits shows a service's CPU and memory limits, or sets them with --cpu and
+// --memory (0 restores the default).
 func limits(args []string) error {
 	flags := flag.NewFlagSet("limits", flag.ExitOnError)
 	tf := addTargetFlags(flags)
@@ -238,6 +244,7 @@ func limits(args []string) error {
 	return nil
 }
 
+// requests prints the service's recent requests through the edge router, oldest first.
 func requests(args []string) error {
 	flags := flag.NewFlagSet("requests", flag.ExitOnError)
 	tf := addTargetFlags(flags)
@@ -272,6 +279,7 @@ func requests(args []string) error {
 	return tw.Flush()
 }
 
+// metrics prints the service's per-minute CPU, memory, requests, p95 latency and 5xx count.
 func metrics(args []string) error {
 	flags := flag.NewFlagSet("metrics", flag.ExitOnError)
 	tf := addTargetFlags(flags)
@@ -298,6 +306,7 @@ func metrics(args []string) error {
 	return tw.Flush()
 }
 
+// alertCmd lists the service's alert rules with their state, adds one, or removes one.
 func alertCmd(args []string) error {
 	flags := flag.NewFlagSet("alert", flag.ExitOnError)
 	tf := addTargetFlags(flags)
@@ -384,6 +393,7 @@ func caCmd([]string) error {
 	return nil
 }
 
+// nodesCmd lists the platform's nodes by cluster, with their capacity and load.
 func nodesCmd(args []string) error {
 	var nodes []struct {
 		ID, Cluster, Address string

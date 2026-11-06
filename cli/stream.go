@@ -1,7 +1,7 @@
-package main
-
 // Following deployments and services over the platform's WebSocket stream (GET
 // /v1/stream), instead of polling. Callers fall back to polling if it can't connect.
+
+package main
 
 import (
 	"context"
@@ -15,6 +15,8 @@ import (
 	"github.com/coder/websocket"
 )
 
+// streamMsg is one message from the stream: a topic's state, a log chunk (Text,
+// at Offset), or an error.
 type streamMsg struct {
 	Topic  string          `json:"topic"`
 	Type   string          `json:"type"`
@@ -24,6 +26,7 @@ type streamMsg struct {
 	Error  string          `json:"error"`
 }
 
+// stream is an open connection to the platform's WebSocket stream.
 type stream struct{ c *websocket.Conn }
 
 // openStream connects with the CLI's credentials (http.DefaultClient adds them).
@@ -37,11 +40,13 @@ func openStream(ctx context.Context) (*stream, error) {
 	return &stream{c}, nil
 }
 
+// subscribe asks for a topic's messages, from offset in its log.
 func (s *stream) subscribe(ctx context.Context, topic string, offset int64) error {
 	b, _ := json.Marshal(map[string]any{"subscribe": topic, "offset": offset})
 	return s.c.Write(ctx, websocket.MessageText, b)
 }
 
+// read blocks until the next message arrives or ctx ends.
 func (s *stream) read(ctx context.Context) (streamMsg, error) {
 	var m streamMsg
 	_, b, err := s.c.Read(ctx)
@@ -51,6 +56,7 @@ func (s *stream) read(ctx context.Context) (streamMsg, error) {
 	return m, err
 }
 
+// close closes the connection normally.
 func (s *stream) close() { s.c.Close(websocket.StatusNormalClosure, "") }
 
 // followStream prints a deployment's log as it's written until the deployment settles,

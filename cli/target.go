@@ -1,3 +1,7 @@
+// The target a command acts on (project, environment, service): the -p/-e/-s
+// flags, folder links (tarmac link and unlink), and the defaults that resolve
+// what's left.
+
 package main
 
 import (
@@ -19,16 +23,25 @@ type target struct {
 	Service     string `json:"service"`
 }
 
+// projectPath is the API path of the target's project.
 func (t target) projectPath() string { return "/v1/projects/" + url.PathEscape(t.Project) }
+
+// envPath is the API path of the target's environment.
 func (t target) envPath() string {
 	return t.projectPath() + "/environments/" + url.PathEscape(t.Environment)
 }
-func (t target) servicePath() string { return t.envPath() + "/services/" + url.PathEscape(t.Service) }
-func (t target) String() string      { return t.Project + "/" + t.Environment + "/" + t.Service }
 
-// targetFlags adds -p/--project, -e/--env and -s/--service.
+// servicePath is the API path of the target's service.
+func (t target) servicePath() string { return t.envPath() + "/services/" + url.PathEscape(t.Service) }
+
+// String is project/environment/service.
+func (t target) String() string { return t.Project + "/" + t.Environment + "/" + t.Service }
+
+// targetFlags holds the values of -p/--project, -e/--env and -s/--service.
 type targetFlags struct{ project, env, service string }
 
+// addTargetFlags adds -p/--project, -e/--env and -s/--service to flags, and
+// returns where their values land once flags is parsed.
 func addTargetFlags(flags *flag.FlagSet) *targetFlags {
 	f := &targetFlags{}
 	for _, v := range []struct {
@@ -87,12 +100,15 @@ func defaultEnv(projectName string) string {
 	return "production"
 }
 
-// Links map folders to targets, in ~/.config/tarmac/links.json, so repos stay clean.
+// linksFile is where links map folders to targets: ~/.config/tarmac/links.json,
+// so repos stay clean.
 func linksFile() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".config", "tarmac", "links.json")
 }
 
+// loadLinks reads the links, by absolute folder path. A missing or unreadable
+// file gives none.
 func loadLinks() map[string]target {
 	links := map[string]target{}
 	if b, err := os.ReadFile(linksFile()); err == nil {
@@ -101,6 +117,7 @@ func loadLinks() map[string]target {
 	return links
 }
 
+// saveLinks writes the links file, replacing it.
 func saveLinks(links map[string]target) error {
 	if err := os.MkdirAll(filepath.Dir(linksFile()), 0o755); err != nil {
 		return err
@@ -124,6 +141,8 @@ func findLink(dir string) (target, bool) {
 	}
 }
 
+// linkCmd links the working folder to the resolved target, creating its project
+// and environment if they're new.
 func linkCmd(args []string) error {
 	flags := flag.NewFlagSet("link", flag.ExitOnError)
 	tf := addTargetFlags(flags)
@@ -150,6 +169,7 @@ func linkCmd(args []string) error {
 	return nil
 }
 
+// ignoreExists is err, or nil when err says the thing already exists.
 func ignoreExists(err error) error {
 	if err != nil && strings.Contains(err.Error(), "already") {
 		return nil
@@ -157,6 +177,7 @@ func ignoreExists(err error) error {
 	return err
 }
 
+// unlinkCmd removes the working folder's own link; a parent's link is untouched.
 func unlinkCmd([]string) error {
 	wd, err := os.Getwd()
 	if err != nil {

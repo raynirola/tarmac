@@ -1,9 +1,9 @@
-package main
-
 // HTTPS for local development: a local certificate authority, created on first start,
 // issues a certificate for each routable hostname when a client first connects. Trust
 // the CA (var/edge-ca/ca.crt) to get padlocks without warnings. A production edge would
 // get certificates from an ACME CA such as Let's Encrypt instead.
+
+package main
 
 import (
 	"crypto"
@@ -24,6 +24,8 @@ import (
 	"time"
 )
 
+// certIssuer issues and caches certificates signed by the local CA, safe for
+// concurrent use.
 type certIssuer struct {
 	ca       *x509.Certificate
 	caKey    crypto.Signer
@@ -34,6 +36,8 @@ type certIssuer struct {
 	cache map[string]*tls.Certificate
 }
 
+// newCertIssuer loads the CA in dir, creating it on first start, and issues
+// certificates only for hosts routable accepts.
 func newCertIssuer(dir string, routable func(string) bool) (*certIssuer, error) {
 	ca, key, err := loadOrCreateCA(dir)
 	if err != nil {
@@ -65,6 +69,8 @@ func (c *certIssuer) get(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	return cert, nil
 }
 
+// issue makes a new key and a certificate for host, valid for 30 days, signed
+// by the CA and chained to it.
 func (c *certIssuer) issue(host string) (*tls.Certificate, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -91,6 +97,8 @@ func (c *certIssuer) issue(host string) (*tls.Certificate, error) {
 	return &tls.Certificate{Certificate: [][]byte{der, c.ca.Raw}, PrivateKey: key, Leaf: leaf}, nil
 }
 
+// loadOrCreateCA reads the CA certificate and key from dir (ca.crt, ca.key), or
+// creates a new CA valid for 10 years and writes it there.
 func loadOrCreateCA(dir string) (*x509.Certificate, crypto.Signer, error) {
 	certFile, keyFile := filepath.Join(dir, "ca.crt"), filepath.Join(dir, "ca.key")
 	if certPEM, err := os.ReadFile(certFile); err == nil {
@@ -144,6 +152,7 @@ func loadOrCreateCA(dir string) (*x509.Certificate, crypto.Signer, error) {
 	return cert, key, err
 }
 
+// randomSerial is a random 127-bit certificate serial number.
 func randomSerial() *big.Int {
 	n, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
 	return n

@@ -1,5 +1,10 @@
 //go:build e2e
 
+// The suite's harness: building the CLI, the project under test, running the
+// CLI and calling the API against it, reaching apps through the edge router,
+// and watching the process list for secrets. The tests are in platform_test.go
+// and postgres_test.go.
+
 package e2e
 
 import (
@@ -24,6 +29,7 @@ import (
 	"time"
 )
 
+// The platform under test, and what TestMain sets up before the tests run.
 var (
 	apiURL  = envOr("TARMAC_API_URL", "http://localhost:8080")
 	edge    = envOr("E2E_EDGE", "127.0.0.1:80")
@@ -31,6 +37,7 @@ var (
 	repo    string // the repository's root, for examples/
 )
 
+// envOr is the environment variable key, or fallback when it's unset or empty.
 func envOr(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -38,6 +45,8 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
+// TestMain builds the CLI from this checkout into a temporary directory, runs
+// the tests, and removes it. It exits 1 if the CLI doesn't build.
 func TestMain(m *testing.M) {
 	_, file, _, _ := runtime.Caller(0)
 	repo = filepath.Dir(filepath.Dir(file))
@@ -65,6 +74,8 @@ func only(part string) bool {
 
 // --- the project under test
 
+// env is the project under test, as seen by one test: the CLI and API calls
+// through it fail that test.
 type env struct {
 	t       *testing.T
 	project string
@@ -72,6 +83,9 @@ type env struct {
 	secrets *secretWatch
 }
 
+// newEnv creates a project with a random name (e2e-xxxxxx), deleted when t ends
+// unless E2E_KEEP is set, and starts the secrets watch. It fails t if there's
+// no API or no token.
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	b := make([]byte, 3)
@@ -94,6 +108,8 @@ func newEnv(t *testing.T) *env {
 	return e
 }
 
+// token is the API token the CLI would use: TARMAC_TOKEN, else the one tarmac
+// login stored. It fails t if there's neither.
 func token(t *testing.T) string {
 	if tok := os.Getenv("TARMAC_TOKEN"); tok != "" {
 		return tok
@@ -132,6 +148,8 @@ func (e *env) cliIn(dir string, args ...string) string {
 	return out
 }
 
+// run runs the CLI in dir and returns its combined output and error, without
+// failing the test.
 func (e *env) run(dir string, args ...string) (string, error) {
 	return e.runInput(dir, "", args...)
 }
@@ -146,6 +164,9 @@ func (e *env) cliInput(input string, args ...string) string {
 	return out
 }
 
+// runInput runs the CLI in dir (the temp dir for "") with input on its stdin,
+// adding -p for the project unless the command names one, and returns its
+// combined output and error. A run is killed after 10 minutes.
 func (e *env) runInput(dir, input string, args ...string) (string, error) {
 	if args[0] != "project" && !slices.Contains(args, "-p") { // before any "--": what follows is a command
 		at := len(args)
@@ -164,6 +185,7 @@ func (e *env) runInput(dir, input string, args ...string) (string, error) {
 	return string(out), err
 }
 
+// cmp is a, or b when a is empty.
 func cmp(a, b string) string {
 	if a != "" {
 		return a
@@ -179,10 +201,14 @@ func (e *env) shell(service, command string) string {
 
 // --- the API
 
+// svcPath is the API path of a service in the project's production environment.
 func (e *env) svcPath(service string) string {
 	return "/v1/projects/" + e.project + "/environments/production/services/" + service
 }
 
+// api calls the API with the token, sending body (if non-nil) as JSON and
+// decoding the response into out (if non-nil). A status of 300 or more is an
+// error with the response body.
 func (e *env) api(method, path string, body, out any) error {
 	var r io.Reader
 	if body != nil {
@@ -207,6 +233,7 @@ func (e *env) api(method, path string, body, out any) error {
 	return nil
 }
 
+// mustAPI is api, failing the test on an error.
 func (e *env) mustAPI(method, path string, body, out any) {
 	e.t.Helper()
 	if err := e.api(method, path, body, out); err != nil {
@@ -214,6 +241,7 @@ func (e *env) mustAPI(method, path string, body, out any) {
 	}
 }
 
+// service is the part of a service the suite checks, as the API reports it.
 type service struct {
 	ID          string   `json:"id"`
 	Name        string   `json:"name"`
@@ -230,6 +258,7 @@ type service struct {
 	} `json:"live"`
 }
 
+// service fetches a service of the project, failing the test if it can't.
 func (e *env) service(name string) service {
 	e.t.Helper()
 	var s service
@@ -338,6 +367,9 @@ type secretWatch struct {
 	canary  string // a fake secret put in a process's arguments on purpose: it must be seen
 }
 
+// watchSecrets starts sampling the process list every 50ms, with a canary
+// process to prove the watch sees arguments, when the API is on this machine;
+// otherwise the watch is off. check stops it.
 func watchSecrets(t *testing.T) *secretWatch {
 	w := &secretWatch{hits: map[string]string{}, stop: make(chan struct{}), done: make(chan struct{})}
 	host := strings.TrimPrefix(strings.TrimPrefix(apiURL, "http://"), "https://")

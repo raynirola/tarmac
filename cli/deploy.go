@@ -1,3 +1,7 @@
+// tarmac deploy: uploading a folder (or naming an image) to deploy, and
+// following a deployment's log until it settles. Commands on existing
+// deployments are in deployments.go; the WebSocket stream is in stream.go.
+
 package main
 
 import (
@@ -16,6 +20,7 @@ import (
 	"time"
 )
 
+// deployment is one deployment of a service, as the API reports it.
 type deployment struct {
 	ID          string   `json:"id"`
 	Status      string   `json:"status"`
@@ -31,10 +36,14 @@ type deployment struct {
 	ConfigVars  []string `json:"config_variables"`
 }
 
+// inProgress reports whether a deployment with this status hasn't settled yet.
 func inProgress(status string) bool {
 	return status == "queued" || status == "building" || status == "deploying"
 }
 
+// deploy uploads a folder's source (or with --image names a prebuilt image),
+// creating the project, environment and service if they're new, and follows
+// the deployment.
 func deploy(args []string) error {
 	flags := flag.NewFlagSet("deploy", flag.ExitOnError)
 	tf := addTargetFlags(flags)
@@ -198,6 +207,7 @@ func sourceFiles(dir string) ([]string, error) {
 	return files, err
 }
 
+// writeTarGz writes files, relative to dir, to w as a gzipped tar archive.
 func writeTarGz(w io.Writer, dir string, files []string) error {
 	gz := gzip.NewWriter(w)
 	tw := tar.NewWriter(gz)
@@ -212,6 +222,7 @@ func writeTarGz(w io.Writer, dir string, files []string) error {
 	return gz.Close()
 }
 
+// addFile writes one file, name relative to dir, to the archive.
 func addFile(tw *tar.Writer, dir, name string) error {
 	f, err := os.Open(filepath.Join(dir, name))
 	if err != nil {

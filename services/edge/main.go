@@ -1,8 +1,8 @@
-// Command edge is the tarmac edge router. It serves apps over HTTP and HTTPS by
-// hostname, following the routes the API publishes to the NATS "routes" bucket, and
-// load-balances across each deployment's replicas. It publishes an access log line per
-// request to the NATS subject "edge.access". It keeps serving its last-known routes if
-// the API or NATS goes away.
+// The edge router's entry point and request path: the route table it follows
+// from NATS, proxying to replicas with failover, waking sleeping apps, and the
+// access log. HTTPS certificates are in tls.go, the SOCKS dialer for remote
+// nodes in socks.go.
+
 package main
 
 import (
@@ -34,6 +34,8 @@ type route struct {
 	Sleeping   bool     `json:"sleeping,omitempty"` // stopped while idle: wake it first
 }
 
+// liveRoute is a route in the table, with a reverse proxy per replica target
+// and a round-robin counter.
 type liveRoute struct {
 	route
 	proxies []*httputil.ReverseProxy
@@ -52,6 +54,7 @@ func (r *liveRoute) pick() []int {
 	return order
 }
 
+// routeTable is the edge's live routes, safe for concurrent use.
 type routeTable struct {
 	mu     sync.RWMutex
 	routes map[string]*liveRoute // hostname or generated domain label → route
@@ -72,6 +75,8 @@ func (t *routeTable) get(host string) *liveRoute {
 	return nil
 }
 
+// follow applies the routes bucket's updates to the table as they arrive; it
+// blocks until the watcher stops.
 func (t *routeTable) follow(w jetstream.KeyWatcher) {
 	for e := range w.Updates() {
 		if e == nil { // end of the initial snapshot
@@ -94,6 +99,8 @@ func (t *routeTable) follow(w jetstream.KeyWatcher) {
 	}
 }
 
+// parseRoute turns a routes-bucket value into a live route with its proxies. It
+// returns nil for an awake route with no targets, which has nothing to serve.
 func parseRoute(value []byte) *liveRoute {
 	var r route
 	if err := json.Unmarshal(value, &r); err != nil {
@@ -136,6 +143,9 @@ var upstreams = func() *http.Transport {
 	return t
 }()
 
+// newProxy is a reverse proxy to one replica at target (host:port). On an error
+// it hands a retryable request to the next replica, if serve gave it one, and
+// otherwise answers 502.
 func newProxy(target string) *httputil.ReverseProxy {
 	u := &url.URL{Scheme: "http", Host: target}
 	return &httputil.ReverseProxy{
@@ -157,8 +167,13 @@ func newProxy(target string) *httputil.ReverseProxy {
 	}
 }
 
+// retryKey is the request context key under which serve puts the func that
+// tries the next replica.
 type retryKey struct{}
 
+// retryable reports whether a request that failed with err can safely go to
+// another replica: nothing reached the app, or it's a GET, HEAD or OPTIONS
+// without a body.
 func retryable(r *http.Request, err error) bool {
 	var op *net.OpError
 	if errors.As(err, &op) && op.Op == "dial" {
@@ -194,6 +209,7 @@ type waker struct {
 	table *routeTable
 }
 
+// wakeTimeout is how long a request waits for a sleeping app to wake.
 const wakeTimeout = 90 * time.Second
 
 // wake returns the route of a woken app, or nil with a message for the client.
@@ -236,6 +252,7 @@ type recorder struct {
 	bytes  int64
 }
 
+// WriteHeader records the first status code written and passes it on.
 func (r *recorder) WriteHeader(code int) {
 	if r.status == 0 {
 		r.status = code
@@ -243,6 +260,8 @@ func (r *recorder) WriteHeader(code int) {
 	r.ResponseWriter.WriteHeader(code)
 }
 
+// Write passes b on and counts the bytes written; a body without a status
+// written first is a 200.
 func (r *recorder) Write(b []byte) (int, error) {
 	if r.status == 0 {
 		r.status = http.StatusOK
@@ -252,16 +271,41 @@ func (r *recorder) Write(b []byte) (int, error) {
 	return n, err
 }
 
+// Unwrap returns the wrapped ResponseWriter.
 func (r *recorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
+// main connects to NATS, follows the routes bucket, and serves HTTPS (EDGE_TLS_ADDR)
+// and HTTP (EDGE_ADDR) until either listener fails, which exits 1.
 func main() {
-	ctx := context.Background()
+	nc, watcher := watchRoutes(context.Background())
+	defer nc.Close()
 
+	domain := env("APPS_DOMAIN", "localhost")
+	t := &routeTable{routes: map[string]*liveRoute{}, suffix: "." + domain}
+	go t.follow(watcher)
+	wk := &waker{nc: nc, table: t}
+	handler := newHandler(t, wk, nc, domain)
+
+	certs, err := newCertIssuer(env("EDGE_CA_DIR", "var/edge-ca"), func(host string) bool { return t.get(host) != nil })
+	if err != nil {
+		fatal("local CA", err)
+	}
+	go serveHTTPS(env("EDGE_TLS_ADDR", ":443"), handler, certs)
+
+	addr := env("EDGE_ADDR", ":80")
+	slog.Info("edge listening", "addr", addr, "apps", "*."+domain)
+	if err := http.ListenAndServe(addr, handler); err != nil {
+		fatal("serve", err)
+	}
+}
+
+// watchRoutes connects to NATS (NATS_URL), reconnecting forever, and watches
+// the routes bucket, creating it if it's new. It exits the process if any step fails.
+func watchRoutes(ctx context.Context) (*nats.Conn, jetstream.KeyWatcher) {
 	nc, err := nats.Connect(env("NATS_URL", nats.DefaultURL), nats.MaxReconnects(-1))
 	if err != nil {
 		fatal("nats connect", err)
 	}
-	defer nc.Close()
 	js, err := jetstream.New(nc)
 	if err != nil {
 		fatal("jetstream", err)
@@ -274,13 +318,14 @@ func main() {
 	if err != nil {
 		fatal("watch routes", err)
 	}
+	return nc, watcher
+}
 
-	domain := env("APPS_DOMAIN", "localhost")
-	t := &routeTable{routes: map[string]*liveRoute{}, suffix: "." + domain}
-	go t.follow(watcher)
-	wk := &waker{nc: nc, table: t}
-
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// newHandler serves each request from the route for its host: 404 when there's
+// none, 503 when its app is asleep and can't be woken, otherwise proxied to a
+// replica, with an access log line published to nc.
+func newHandler(t *routeTable, wk *waker, nc *nats.Conn, domain string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		host := strings.ToLower(r.Host)
 		if h, _, err := net.SplitHostPort(host); err == nil {
 			host = h
@@ -310,33 +355,26 @@ func main() {
 			Bytes: rec.bytes, ClientIP: client, Upstream: target, TLS: r.TLS != nil,
 		})
 		nc.Publish("edge.access", line) // best effort: a NATS outage never blocks traffic
-	})
-
-	certs, err := newCertIssuer(env("EDGE_CA_DIR", "var/edge-ca"), func(host string) bool { return t.get(host) != nil })
-	if err != nil {
-		fatal("local CA", err)
-	}
-	tlsAddr := env("EDGE_TLS_ADDR", ":443")
-	go func() {
-		srv := &http.Server{Addr: tlsAddr, Handler: handler, TLSConfig: &tls.Config{GetCertificate: certs.get, MinVersion: tls.VersionTLS12}}
-		slog.Info("edge listening (https)", "addr", tlsAddr, "ca", certs.caFile)
-		if err := srv.ListenAndServeTLS("", ""); err != nil {
-			fatal("serve https", err)
-		}
-	}()
-
-	addr := env("EDGE_ADDR", ":80")
-	slog.Info("edge listening", "addr", addr, "apps", "*."+domain)
-	if err := http.ListenAndServe(addr, handler); err != nil {
-		fatal("serve", err)
 	}
 }
 
+// serveHTTPS serves handler over TLS on addr, with certificates from certs. It
+// blocks, and exits the process if the listener fails.
+func serveHTTPS(addr string, handler http.Handler, certs *certIssuer) {
+	srv := &http.Server{Addr: addr, Handler: handler, TLSConfig: &tls.Config{GetCertificate: certs.get, MinVersion: tls.VersionTLS12}}
+	slog.Info("edge listening (https)", "addr", addr, "ca", certs.caFile)
+	if err := srv.ListenAndServeTLS("", ""); err != nil {
+		fatal("serve https", err)
+	}
+}
+
+// fatal logs msg with err and exits 1.
 func fatal(msg string, err error) {
 	slog.Error(msg, "err", err)
 	os.Exit(1)
 }
 
+// env is the environment variable key, or fallback when it's unset or empty.
 func env(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v

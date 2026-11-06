@@ -1,3 +1,8 @@
+// Projects and services as the API reports them, and the commands that list,
+// create and delete them: tarmac status, open, projects, project, services,
+// service and health. Environments are in env.go, a service's settings in
+// config.go.
+
 package main
 
 import (
@@ -8,12 +13,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
 )
 
+// service is a service (an app, worker, cron job or database), as the API reports it.
 type service struct {
 	Name         string `json:"name"`
 	Type         string `json:"type"`
@@ -61,6 +66,7 @@ type service struct {
 	ConnURL         string `json:"connection_url"`
 }
 
+// environment is one of a project's environments, with its services.
 type environment struct {
 	Name      string    `json:"name"`
 	Default   bool      `json:"default"`
@@ -70,13 +76,17 @@ type environment struct {
 	Services  []service `json:"services"`
 }
 
+// project is a project with its environments.
 type project struct {
 	Name         string        `json:"name"`
 	Environments []environment `json:"environments"`
 }
 
+// table is a writer that aligns tab-separated columns on stdout; callers Flush it.
 func table() *tabwriter.Writer { return tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0) }
 
+// ago says how long ago an RFC 3339 timestamp was ("just now", "5m ago", or a
+// date after a day), or returns ts unchanged if it doesn't parse.
 func ago(ts string) string {
 	t, err := time.Parse(time.RFC3339Nano, ts)
 	if err != nil {
@@ -93,6 +103,8 @@ func ago(ts string) string {
 	return t.Format("Jan 2")
 }
 
+// status prints what this folder deploys to and how that service is doing. A
+// service that can't be fetched is reported, not returned as an error.
 func status(args []string) error {
 	flags := flag.NewFlagSet("status", flag.ExitOnError)
 	tf := addTargetFlags(flags)
@@ -124,6 +136,7 @@ func status(args []string) error {
 	return nil
 }
 
+// openCmd prints the URL of the service's dashboard page.
 func openCmd(args []string) error {
 	flags := flag.NewFlagSet("open", flag.ExitOnError)
 	tf := addTargetFlags(flags)
@@ -133,6 +146,7 @@ func openCmd(args []string) error {
 	return nil
 }
 
+// projects lists the workspace's projects and their environments.
 func projects([]string) error {
 	var ps []project
 	if err := getJSON("/v1/projects", &ps); err != nil {
@@ -154,6 +168,8 @@ func projects([]string) error {
 	return tw.Flush()
 }
 
+// projectCmd creates a project with its first environment, or deletes one
+// after confirmation.
 func projectCmd(args []string) error {
 	flags := flag.NewFlagSet("project", flag.ExitOnError)
 	yes := flags.Bool("yes", false, "don't ask for confirmation")
@@ -181,144 +197,7 @@ func projectCmd(args []string) error {
 	return nil
 }
 
-const envUsage = `usage:
-  tarmac env                                  list the project's environments
-  tarmac env create <name> [--from env] [--default]
-  tarmac env clone <from> <name> [--default] [--data]   copy services, variables, links (--data: and database data)
-  tarmac env rename <name> <new-name>         its apps' URLs follow
-  tarmac env default <name>                   make it the default (short URLs, used when -e is omitted)
-  tarmac env delete <name> [--yes]
-  tarmac env protect|unprotect <name>         protected: deployments wait for approval, deletes refused
-  tarmac env ttl <name> <48h|7d|"">           make it a preview that's deleted later ("" = permanent)`
-
-func envCmd(args []string) error {
-	flags := flag.NewFlagSet("env", flag.ExitOnError)
-	tf := addTargetFlags(flags)
-	from := flags.String("from", "", "environment to clone services, variables and links from")
-	makeDefault := flags.Bool("default", false, "make the new environment the project's default")
-	clusterFlag := flags.String("cluster", "", "the nodes it runs on (default: the platform's default cluster; see tarmac nodes)")
-	ttl := flags.String("ttl", "", "make it a preview environment, deleted after this long (e.g. 48h, 7d)")
-	data := flags.Bool("data", false, "clone: copy the databases' data too (Postgres, MySQL), not just empty ones")
-	yes := flags.Bool("yes", false, "don't ask for confirmation")
-	pos := parseFlags(flags, args)
-	t := tf.resolve(".")
-	verb := "list"
-	if len(pos) > 0 {
-		verb = pos[0]
-	}
-	envPath := func(name string) string { return t.projectPath() + "/environments/" + url.PathEscape(name) }
-
-	switch {
-	case verb == "list" && len(pos) <= 1:
-		var p project
-		if err := getJSON(t.projectPath(), &p); err != nil {
-			return err
-		}
-		tw := table()
-		fmt.Fprintln(tw, "ENVIRONMENT\tDEFAULT\tPROTECTED\tEXPIRES\tCLUSTER\tSERVICES")
-		for _, e := range p.Environments {
-			def, prot := "", ""
-			if e.Default {
-				def = "★"
-			}
-			if e.Protected {
-				prot = "🔒"
-			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\n", e.Name, def, prot, orDash(e.ExpiresAt), e.Cluster, len(e.Services))
-		}
-		return tw.Flush()
-
-	case verb == "create" && len(pos) == 2, verb == "clone" && len(pos) == 3:
-		name, src := pos[1], *from
-		if verb == "clone" {
-			name, src = pos[2], pos[1]
-		}
-		var e environment
-		if err := sendJSON(http.MethodPost, t.projectPath()+"/environments",
-			map[string]any{"name": name, "from": src, "default": *makeDefault, "ttl": *ttl, "cluster": *clusterFlag, "data": *data}, &e); err != nil {
-			return err
-		}
-		note := ""
-		if e.Default {
-			note = " (now the default)"
-		}
-		if e.ExpiresAt != "" {
-			note += " (a preview: deleted " + e.ExpiresAt + ")"
-		}
-		fmt.Printf("Created environment %s in %s%s.\n", e.Name, t.Project, note)
-		if src != "" {
-			if *data {
-				fmt.Printf("Copied %s's services, variables and links; its databases are provisioning, then get a copy of %s's data.\n", src, src)
-			} else {
-				fmt.Printf("Copied %s's services, variables and links; its databases are provisioning fresh and empty.\n", src)
-			}
-			fmt.Printf("Deploy apps into it with: tarmac deploy -e %s\n", e.Name)
-		}
-		return nil
-
-	case verb == "rename" && len(pos) == 3:
-		old, name := pos[1], pos[2]
-		if err := sendJSON(http.MethodPatch, envPath(old), map[string]string{"name": name}, nil); err != nil {
-			return err
-		}
-		// Keep folders linked to the old name working.
-		links := loadLinks()
-		for dir, l := range links {
-			if l.Project == t.Project && l.Environment == old {
-				l.Environment = name
-				links[dir] = l
-			}
-		}
-		if err := saveLinks(links); err != nil {
-			return err
-		}
-		fmt.Printf("Renamed %s/%s to %s; its apps' URLs moved with it.\n", t.Project, old, name)
-		return nil
-
-	case (verb == "protect" || verb == "unprotect") && len(pos) == 2:
-		if err := sendJSON(http.MethodPatch, envPath(pos[1]), map[string]bool{"protected": verb == "protect"}, nil); err != nil {
-			return err
-		}
-		if verb == "protect" {
-			fmt.Printf("%s/%s is protected: deployments wait for approval (tarmac approve), and deletes are refused.\n", t.Project, pos[1])
-		} else {
-			fmt.Printf("%s/%s is no longer protected.\n", t.Project, pos[1])
-		}
-		return nil
-
-	case verb == "ttl" && len(pos) == 3:
-		var e environment
-		if err := sendJSON(http.MethodPatch, envPath(pos[1]), map[string]string{"ttl": pos[2]}, &e); err != nil {
-			return err
-		}
-		if e.ExpiresAt == "" {
-			fmt.Printf("%s/%s is now permanent.\n", t.Project, pos[1])
-		} else {
-			fmt.Printf("%s/%s will be deleted %s.\n", t.Project, pos[1], e.ExpiresAt)
-		}
-		return nil
-
-	case verb == "default" && len(pos) == 2:
-		if err := sendJSON(http.MethodPatch, envPath(pos[1]), map[string]bool{"default": true}, nil); err != nil {
-			return err
-		}
-		fmt.Printf("%s is now %s's default environment; its apps have the short URLs.\n", pos[1], t.Project)
-		return nil
-
-	case verb == "delete" && len(pos) == 2:
-		name := pos[1]
-		if err := confirm("This deletes "+t.Project+"/"+name+" with all its services and their data.", name, *yes); err != nil {
-			return err
-		}
-		if err := sendJSON(http.MethodDelete, envPath(name), nil, nil); err != nil {
-			return err
-		}
-		fmt.Println("Deleted environment", name)
-		return nil
-	}
-	return errors.New(envUsage)
-}
-
+// services lists the services in the target's environment.
 func services(args []string) error {
 	flags := flag.NewFlagSet("services", flag.ExitOnError)
 	tf := addTargetFlags(flags)
@@ -348,6 +227,8 @@ func services(args []string) error {
 	return tw.Flush()
 }
 
+// serviceCmd creates an app, worker or cron service without deploying it, or
+// deletes one after confirmation.
 func serviceCmd(args []string) error {
 	flags := flag.NewFlagSet("service", flag.ExitOnError)
 	tf := addTargetFlags(flags)
@@ -391,96 +272,7 @@ func serviceCmd(args []string) error {
 	return nil
 }
 
-func configCmd(args []string) error {
-	flags := flag.NewFlagSet("config", flag.ExitOnError)
-	tf := addTargetFlags(flags)
-	pos := parseFlags(flags, args)
-	t := tf.resolve(".")
-	var svc service
-	if len(pos) == 0 {
-		if err := getJSON(t.servicePath(), &svc); err != nil {
-			return err
-		}
-	} else {
-		usage := errors.New(`usage: tarmac config set start|pre-deploy|schedule|healthcheck|port|sleep "<value>" (empty to clear)`)
-		if len(pos) < 2 || pos[0] != "set" {
-			return usage
-		}
-		value := strings.Join(pos[2:], " ")
-		var body map[string]any
-		switch pos[1] {
-		case "port": // the port the app listens on, for images that ignore $PORT
-			n := 0
-			if value != "" {
-				var err error
-				if n, err = strconv.Atoi(value); err != nil {
-					return errors.New("usage: tarmac config set port <1-65535> (empty: $PORT, 8080)")
-				}
-			}
-			body = map[string]any{"port": n}
-		case "sleep": // scale to zero after this long without requests
-			secs := 0
-			if value != "" && value != "off" && value != "never" {
-				d, err := time.ParseDuration(value)
-				if err != nil {
-					return errors.New("usage: tarmac config set sleep <10m | 1h | off>")
-				}
-				secs = int(d.Seconds())
-			}
-			body = map[string]any{"sleep_after_s": secs}
-		default:
-			field, ok := map[string]string{"start": "start_command", "pre-deploy": "pre_deploy",
-				"schedule": "schedule", "healthcheck": "healthcheck_path"}[pos[1]]
-			if !ok {
-				return usage
-			}
-			body = map[string]any{field: value}
-		}
-		if err := sendJSON(http.MethodPatch, t.servicePath(), body, &svc); err != nil {
-			return err
-		}
-		if pos[1] == "sleep" {
-			fmt.Println("Saved; it applies now.")
-		} else if pos[1] == "schedule" {
-			fmt.Println("Saved; it applies from the next minute.")
-		} else {
-			fmt.Println("Saved; it applies from the next deploy (`tarmac redeploy` to apply it now).")
-		}
-	}
-	orNone := func(s string) string {
-		if s == "" {
-			return "(default)"
-		}
-		return s
-	}
-	fmt.Printf("type:        %s\nstart:       %s\npre-deploy:  %s\n", svc.Type, orNone(svc.StartCommand), orNone(svc.PreDeploy))
-	if svc.Type == "cron" {
-		fmt.Printf("schedule:    %s (UTC)\nnext run:    %s\n", svc.Schedule, orNone(svc.NextRun))
-	}
-	if svc.Type == "app" {
-		fmt.Printf("healthcheck: %s\n", orNone(svc.Healthcheck))
-		port := "$PORT (8080)"
-		if svc.Port > 0 {
-			port = strconv.Itoa(svc.Port)
-		}
-		sleep := "never"
-		if svc.SleepAfter > 0 {
-			sleep = "after " + (time.Duration(svc.SleepAfter) * time.Second).String() + " without requests"
-			if svc.Sleeping {
-				sleep += " (asleep now; the next request wakes it)"
-			}
-		}
-		fmt.Printf("port:        %s\nsleep:       %s\n", port, sleep)
-	}
-	if svc.MaxReplicas > 0 {
-		fmt.Printf("autoscale:   %s\n", autoscaleText(svc))
-	}
-	for _, v := range svc.Volumes {
-		fmt.Printf("volume:      %s\n", v.Path)
-	}
-	return nil
-}
-
+// health prints the API's health check, and fails unless it answers 200.
 func health([]string) error {
 	client := &http.Client{Timeout: 5 * time.Second}
 	resp, err := client.Get(apiURL + "/healthz")

@@ -1,3 +1,6 @@
+// Tests of the request path in main.go: replica order, route parsing, which
+// failed requests may be retried, and failover to a live replica.
+
 package main
 
 import (
@@ -9,6 +12,7 @@ import (
 	"testing"
 )
 
+// TestPickTriesEveryReplica checks that each pick orders every replica exactly once.
 func TestPickTriesEveryReplica(t *testing.T) {
 	r := parseRoute([]byte(`{"service":"s","deployment":"d","targets":["a:1","b:2","c:3"]}`))
 	for range 4 {
@@ -23,6 +27,8 @@ func TestPickTriesEveryReplica(t *testing.T) {
 	}
 }
 
+// TestSleepingRouteParses checks that a sleeping route without targets stays in
+// the table, and an awake one without targets doesn't.
 func TestSleepingRouteParses(t *testing.T) {
 	if parseRoute([]byte(`{"service":"s","deployment":"d","targets":[],"sleeping":true}`)) == nil {
 		t.Error("a sleeping route must stay in the table so requests can wake it")
@@ -32,6 +38,7 @@ func TestSleepingRouteParses(t *testing.T) {
 	}
 }
 
+// TestRetryable checks which failed requests may go to another replica.
 func TestRetryable(t *testing.T) {
 	dial := &net.OpError{Op: "dial", Err: errors.New("connection refused")}
 	post := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("x"))
@@ -46,7 +53,8 @@ func TestRetryable(t *testing.T) {
 	}
 }
 
-// A replica that refuses connections is skipped for the next one.
+// TestServeFailsOver checks that a replica that refuses connections is skipped
+// for the next one.
 func TestServeFailsOver(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) }))
 	defer up.Close()

@@ -1,8 +1,8 @@
-package main
-
 // A minimal SOCKS5 client (no authentication, CONNECT only): how the edge reaches apps
 // on remote nodes, through the control plane's SSH tunnel (EDGE_SOCKS). The same as the
 // API's services/api/socks.go.
+
+package main
 
 import (
 	"context"
@@ -15,6 +15,8 @@ import (
 	"time"
 )
 
+// socksDial connects to target (host:port) through the SOCKS5 proxy at proxy.
+// ctx's deadline, if any, bounds the handshake; the returned connection has none.
 func socksDial(ctx context.Context, proxy, target string) (net.Conn, error) {
 	host, portStr, err := net.SplitHostPort(target)
 	if err != nil {
