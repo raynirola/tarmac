@@ -1,7 +1,8 @@
-package main
-
 // Engine settings and read replicas, for engines that implement engines.Configurable and
-// engines.Replicable. Like everything engine-related, nothing here is engine-specific.
+// engines.Replicable: checking a change, applying it, and starting or removing replicas.
+// Like everything engine-related, nothing here is engine-specific.
+
+package main
 
 import (
 	"bytes"
@@ -20,6 +21,7 @@ import (
 	"tarmac/api/engines"
 )
 
+// Limits on read replicas.
 const (
 	maxReadReplicas     = 5
 	replicaReadyTimeout = 5 * time.Minute // a replica starts by copying the whole primary
@@ -35,40 +37,73 @@ func checkEngineSettings(svc Service, set serviceSettings) error {
 	if !ok {
 		return fmt.Errorf("unknown engine %q", svc.Engine)
 	}
-	if set.BackupSchedule != nil || set.BackupRetention != nil {
-		if _, err := backuper(svc); err != nil {
+	if err := checkBackupSettings(svc, set); err != nil {
+		return err
+	}
+	if err := checkSettingValues(svc, e, set.Settings); err != nil {
+		return err
+	}
+	if err := checkReplicaSettings(svc, e, set); err != nil {
+		return err
+	}
+	if (len(set.Settings) > 0 || set.ReadReplicas != nil) && svc.Status != svcReady {
+		return conflictf("%s is %s; change settings once it's ready", svc.Name, svc.Status)
+	}
+	return nil
+}
+
+// checkBackupSettings validates a change to the backup schedule or retention: only for
+// engines with backups, a valid cron schedule, 1 to 100 kept.
+func checkBackupSettings(svc Service, set serviceSettings) error {
+	if set.BackupSchedule == nil && set.BackupRetention == nil {
+		return nil
+	}
+	if _, err := backuper(svc); err != nil {
+		return err
+	}
+	if set.BackupSchedule != nil && *set.BackupSchedule != "" {
+		if err := checkSchedule(*set.BackupSchedule); err != nil {
 			return err
 		}
-		if set.BackupSchedule != nil && *set.BackupSchedule != "" {
-			if err := checkSchedule(*set.BackupSchedule); err != nil {
-				return err
-			}
-		}
-		if n := set.BackupRetention; n != nil && (*n < 1 || *n > 100) {
-			return badRequestf("backup retention: 1 to 100 scheduled backups")
+	}
+	if n := set.BackupRetention; n != nil && (*n < 1 || *n > 100) {
+		return badRequestf("backup retention: 1 to 100 scheduled backups")
+	}
+	return nil
+}
+
+// checkSettingValues validates engine settings: each must be one the engine has, and
+// its value one of the setting's choices or a match for its pattern.
+func checkSettingValues(svc Service, e engines.Engine, settings map[string]string) error {
+	if len(settings) == 0 {
+		return nil
+	}
+	conf, ok := e.(engines.Configurable)
+	if !ok {
+		return badRequestf("%s (%s) has no settings", svc.Name, svc.Engine)
+	}
+	defs := map[string]engines.Setting{}
+	for _, d := range conf.Settings() {
+		defs[d.Key] = d
+	}
+	for k, v := range settings {
+		d, known := defs[k]
+		switch {
+		case !known:
+			return badRequestf("%s settings: %s", svc.Engine, strings.Join(slices.Sorted(maps.Keys(defs)), ", "))
+		case len(d.Choices) > 0 && !slices.Contains(d.Choices, v):
+			return badRequestf("%s: one of %s", k, strings.Join(d.Choices, ", "))
+		case d.Pattern != "" && !regexp.MustCompile(d.Pattern).MatchString(v):
+			return badRequestf("%s: %q isn't valid (%s)", k, v, d.Description)
 		}
 	}
-	if len(set.Settings) > 0 {
-		conf, ok := e.(engines.Configurable)
-		if !ok {
-			return badRequestf("%s (%s) has no settings", svc.Name, svc.Engine)
-		}
-		defs := map[string]engines.Setting{}
-		for _, d := range conf.Settings() {
-			defs[d.Key] = d
-		}
-		for k, v := range set.Settings {
-			d, known := defs[k]
-			switch {
-			case !known:
-				return badRequestf("%s settings: %s", svc.Engine, strings.Join(slices.Sorted(maps.Keys(defs)), ", "))
-			case len(d.Choices) > 0 && !slices.Contains(d.Choices, v):
-				return badRequestf("%s: one of %s", k, strings.Join(d.Choices, ", "))
-			case d.Pattern != "" && !regexp.MustCompile(d.Pattern).MatchString(v):
-				return badRequestf("%s: %q isn't valid (%s)", k, v, d.Description)
-			}
-		}
-	}
+	return nil
+}
+
+// checkReplicaSettings validates the read replica count (for engines with replicas, up
+// to maxReadReplicas) and automatic failover (Postgres only, and only with a replica to
+// promote), as they'd be after the change.
+func checkReplicaSettings(svc Service, e engines.Engine, set serviceSettings) error {
 	if n := set.ReadReplicas; n != nil {
 		if _, ok := e.(engines.Replicable); !ok {
 			return badRequestf("%s (%s) doesn't support read replicas", svc.Name, svc.Engine)
@@ -89,9 +124,6 @@ func checkEngineSettings(svc Service, set serviceSettings) error {
 	}
 	if failover && replicas == 0 {
 		return badRequestf("automatic failover promotes a read replica: keep at least one, or turn failover off")
-	}
-	if (len(set.Settings) > 0 || set.ReadReplicas != nil) && svc.Status != svcReady {
-		return conflictf("%s is %s; change settings once it's ready", svc.Name, svc.Status)
 	}
 	return nil
 }
@@ -156,8 +188,11 @@ func runInContainer(ctx context.Context, container string, cmds [][]string) erro
 	return nil
 }
 
+// replicaContainer names svc's read replica i's container.
 func replicaContainer(svc Service, i int) string { return fmt.Sprintf("tarmac-%s-r%d", svc.ID, i) }
-func replicaHost(svc Service) string             { return svc.Name + "-replica" }
+
+// replicaHost is the private DNS name of svc's read replicas, shared by all of them.
+func replicaHost(svc Service) string { return svc.Name + "-replica" }
 
 // newReplicaVolume names a fresh volume for a new replica i: never one that exists, like
 // the primary's after a failover or the previous data it left, so a new replica always
@@ -176,6 +211,7 @@ func replicaVolumeOf(ctx context.Context, container string) string {
 	return strings.Join(vols, " ")
 }
 
+// volumeExists reports whether a volume called name is on any node that's up.
 func volumeExists(ctx context.Context, name string) bool {
 	for _, n := range fleet.all() {
 		if n.up.Load() && runner.VolumeExists(withNode(ctx, n), name) {
@@ -211,25 +247,21 @@ func (s *server) setReadReplicas(ctx context.Context, svc Service) error {
 		}
 	}
 	for i := svc.ReadReplicas; i < have; i++ {
-		volume := replicaVolumeOf(ctx, replicaContainer(svc, i))
-		runner.Remove(ctx, replicaContainer(svc, i))
-		if volume != "" {
-			runner.RemoveVolumes(ctx, volume)
-		}
+		removeReplica(ctx, svc, i)
 	}
 	if (have == 0) != (svc.ReadReplicas == 0) {
-		users, err := s.linkedBy(ctx, svc.ID)
-		if err != nil {
-			return err
-		}
-		for _, u := range users {
-			u.env = svc.env
-			if _, err := s.release(ctx, u, "read replicas of "+svc.Name+" changed"); err != nil {
-				return err
-			}
-		}
+		return s.releaseLinkedToEngine(ctx, svc, "read replicas of "+svc.Name+" changed")
 	}
 	return nil
+}
+
+// removeReplica deletes svc's read replica i and its data volume.
+func removeReplica(ctx context.Context, svc Service, i int) {
+	volume := replicaVolumeOf(ctx, replicaContainer(svc, i))
+	runner.Remove(ctx, replicaContainer(svc, i))
+	if volume != "" {
+		runner.RemoveVolumes(ctx, volume)
+	}
 }
 
 // startReplica runs replica i on the environment's network as <name>-replica; with

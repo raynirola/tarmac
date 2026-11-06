@@ -1,10 +1,10 @@
-package main
-
 // Looking into a Redis or Valkey server: its stats (memory, keys, hit rate, clients,
 // throughput, persistence, per-command latency) from INFO, and its keys: browsing them
 // with SCAN, a value's contents, setting and deleting keys. Key names and values travel
 // as command arguments, never spliced into commands; listing and reading run as Lua
 // scripts that return JSON, so binary-safe names survive.
+
+package main
 
 import (
 	"bufio"
@@ -20,12 +20,14 @@ import (
 	"tarmac/api/engines"
 )
 
+// KVKeyspace is one logical database's key counts and average TTL, from INFO.
 type KVKeyspace struct {
 	Name           string
 	Keys, Expiring int64
 	AvgTTL         time.Duration
 }
 
+// KVCommand is one command's call count and time spent, from INFO's commandstats.
 type KVCommand struct {
 	Name    string
 	Calls   int64
@@ -33,6 +35,7 @@ type KVCommand struct {
 	Total   time.Duration
 }
 
+// KVStats is a Redis or Valkey server's state, from INFO and SLOWLOG LEN.
 type KVStats struct {
 	Version                     string
 	Uptime                      time.Duration
@@ -53,6 +56,7 @@ type KVStats struct {
 	LastSaveOK, LastAOFWrite    bool
 }
 
+// Keys counts the keys across every keyspace.
 func (st KVStats) Keys() (n int64) {
 	for _, k := range st.Keyspaces {
 		n += k.Keys
@@ -60,6 +64,8 @@ func (st KVStats) Keys() (n int64) {
 	return n
 }
 
+// HitRate is the share of key lookups that found the key, like "93.1%", or "–" before
+// any.
 func (st KVStats) HitRate() string {
 	if st.Hits+st.Misses == 0 {
 		return "–"
@@ -87,19 +93,22 @@ func (st KVStats) UptimeText() string {
 	return fmt.Sprintf("%dm", int(d.Minutes()))
 }
 
+// keyValueCLI is the command-line client in svc's container. It refuses a service that
+// isn't a running Redis or Valkey server.
 func keyValueCLI(svc Service) (string, error) {
 	e, _ := engines.Get(svc.Engine)
 	cli, ok := e.(engines.CommandLine)
 	if !ok || e.Category() != "cache" {
 		return "", badRequestf("%s isn't a Redis or Valkey server", svc.Name)
 	}
-	if svc.Status != svcReady || svc.Container == "" {
-		return "", conflictf("%s is %s; try again once it's ready", svc.Name, svc.Status)
+	if err := needRunningEngine(svc); err != nil {
+		return "", err
 	}
 	return cli.CLI(), nil
 }
 
-// kvCommand runs one command; args are passed as they are, one argument each.
+// kvCommand runs one command and returns its raw output; args are passed as they are,
+// one argument each. An error reply is a bad request.
 func kvCommand(ctx context.Context, svc Service, args ...string) (string, error) {
 	cli, err := keyValueCLI(svc)
 	if err != nil {
@@ -116,6 +125,7 @@ func kvCommand(ctx context.Context, svc Service, args ...string) (string, error)
 	return out, nil
 }
 
+// keyValueStats reads a running Redis or Valkey server's stats.
 func (s *server) keyValueStats(ctx context.Context, svc Service) (KVStats, error) {
 	var st KVStats
 	slowlog := make(chan string, 1) // asked alongside INFO: each is a round trip
@@ -173,6 +183,7 @@ func (s *server) keyValueStats(ctx context.Context, svc Service) (KVStats, error
 
 // --- keys
 
+// KVKey is one key in a listing: its type, TTL and size.
 type KVKey struct {
 	Key  string `json:"key"`
 	Type string `json:"type"`
@@ -186,11 +197,14 @@ func (k KVKey) SizeText() string {
 	return strconv.FormatInt(k.Size, 10) + " " + cmpOr(unit, "")
 }
 
+// KVPage is one page of a key listing, and the cursor for the next.
 type KVPage struct {
 	Keys   []KVKey `json:"keys"`
 	Cursor string  `json:"cursor"` // "0" at the end
 }
 
+// kvScanScript runs one SCAN and returns the keys with their types, TTLs and sizes, as
+// JSON.
 const kvScanScript = `local r = redis.call('SCAN', ARGV[1], 'MATCH', ARGV[2], 'COUNT', ARGV[3])
 local keys = {}
 for i, k in ipairs(r[2]) do
@@ -235,6 +249,8 @@ func (s *server) scanKeys(ctx context.Context, svc Service, pattern, cursor stri
 	return page, nil
 }
 
+// kvReadScript returns a key's type, TTL, and value (the first part of a large one), as
+// JSON.
 const kvReadScript = `local k = KEYS[1]
 local t = redis.call('TYPE', k)['ok']
 local v
@@ -249,6 +265,7 @@ elseif t == 'stream' then
 end
 return cjson.encode({type = t, ttl = redis.call('TTL', k), value = v})`
 
+// KVValue is a key's value, in the field that fits its type.
 type KVValue struct {
 	Key   string
 	Type  string
@@ -305,6 +322,7 @@ func (s *server) setKey(ctx context.Context, svc Service, key, value string, ttl
 	return err
 }
 
+// deleteKey removes a key (UNLINK: its memory is freed in the background).
 func (s *server) deleteKey(ctx context.Context, svc Service, key string) error {
 	_, err := kvCommand(ctx, svc, "UNLINK", key)
 	return err
@@ -313,6 +331,8 @@ func (s *server) deleteKey(ctx context.Context, svc Service, key string) error {
 // --- the API: GET .../keys?match=&cursor=, GET .../keys/value?key=, PUT .../keys {key, value, ttl},
 // DELETE .../keys?key=
 
+// handleKeys lists, reads, sets and deletes keys, by method (see above). Values are
+// data, so it's for developers.
 func (s *server) handleKeys(w http.ResponseWriter, r *http.Request) {
 	if err := need(r.Context(), roleDeveloper); err != nil { // values are data
 		writeErr(w, err)
@@ -366,6 +386,7 @@ func (s *server) handleKeys(w http.ResponseWriter, r *http.Request) {
 
 // --- the dashboard
 
+// actionSetKey is the dashboard's form for setting a string key.
 func (s *server) actionSetKey(w http.ResponseWriter, r *http.Request) {
 	svc, err := s.pathService(r)
 	if err == nil {
@@ -378,6 +399,7 @@ func (s *server) actionSetKey(w http.ResponseWriter, r *http.Request) {
 	done(w, r, pathURL(r)+"#keys", err, "Saved "+r.FormValue("key")+".")
 }
 
+// actionDeleteKey is the dashboard's delete button for a key.
 func (s *server) actionDeleteKey(w http.ResponseWriter, r *http.Request) {
 	svc, err := s.pathService(r)
 	if err == nil {

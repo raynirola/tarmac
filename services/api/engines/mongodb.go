@@ -1,3 +1,5 @@
+// MongoDB, run as its root user, with mongodump backups and live password changes.
+
 package engines
 
 import (
@@ -7,17 +9,28 @@ import (
 	"strings"
 )
 
+// init registers MongoDB.
 func init() { Register(mongodb{}) }
 
+// mongodb is MongoDB. The data files of a newer major version read an older one's only
+// after its featureCompatibilityVersion is set, a manual step, so it doesn't upgrade in
+// place (no InPlaceUpgrader).
 type mongodb struct{}
 
-func (mongodb) Type() string       { return "mongodb" }
-func (mongodb) Category() string   { return "database" }
-func (mongodb) Name() string       { return "MongoDB" }
+// Type is "mongodb".
+func (mongodb) Type() string { return "mongodb" }
+
+// Category is "database".
+func (mongodb) Category() string { return "database" }
+
+// Name is "MongoDB".
+func (mongodb) Name() string { return "MongoDB" }
+
+// Versions are the supported major versions, default first.
 func (mongodb) Versions() []string { return []string{"8", "7"} }
 
-// The user is MongoDB's root user, created in the admin database on first start; apps
-// connect to their own database with authSource=admin.
+// NewCredentials makes MongoDB's root user, created in the admin database on first
+// start; apps connect to their own database with authSource=admin.
 func (mongodb) NewCredentials(dbName string) Credentials {
 	return Credentials{
 		"user":     "tarmac",
@@ -26,6 +39,8 @@ func (mongodb) NewCredentials(dbName string) Credentials {
 	}
 }
 
+// Container runs the official image, which creates the root user and database on its
+// first start.
 func (mongodb) Container(version string, c Credentials) Container {
 	return Container{
 		Image:   "mongo:" + version,
@@ -72,11 +87,14 @@ func (mongodb) ReadyCheck(c Credentials) []string {
 	return mongosh(c, "const n = db.adminCommand({ getCmdLineOpts: 1 }).parsed.net || {}; quit(n.bindIpAll || n.bindIp === '*' || n.bindIp === '0.0.0.0' ? 0 : 1)")
 }
 
+// URL is a mongodb:// URL for the app's database, authenticated against admin.
 func (mongodb) URL(c Credentials, host string, port int) string {
 	return fmt.Sprintf("mongodb://%s:%s@%s/%s?authSource=admin",
 		url.PathEscape(c["user"]), url.PathEscape(c["password"]), hostPort(host, port), c["database"])
 }
 
+// AppEnv gives apps the URL under the names common drivers and frameworks read, and its
+// parts.
 func (m mongodb) AppEnv(c Credentials, host string, port int) map[string]string {
 	u := m.URL(c, host, port)
 	return map[string]string{
@@ -92,22 +110,21 @@ func (m mongodb) AppEnv(c Credentials, host string, port int) map[string]string 
 	}
 }
 
-// PHP apps need the mongodb extension for the driver.
+// BuildHints add PHP's mongodb extension, which the driver needs.
 func (mongodb) BuildHints() map[string]string {
 	return map[string]string{"RAILPACK_PHP_EXTENSIONS": "mongodb"}
 }
 
-// Backups are mongodump archives, gzipped: every database on the server. Restoring drops
-// each collection before loading it, so the data matches the backup.
+// BackupCommand writes a gzipped mongodump archive of every database on the server.
 func (mongodb) BackupCommand(c Credentials) []string {
 	return mongoTool(c, "mongodump", "--quiet --archive --gzip")
 }
 
+// RestoreCommand loads a BackupCommand archive, dropping each collection before loading
+// it, so the data matches the backup.
 func (mongodb) RestoreCommand(c Credentials) []string {
 	return mongoTool(c, "mongorestore", "--quiet --archive --gzip --drop")
 }
 
+// BackupExtension is "archive.gz".
 func (mongodb) BackupExtension() string { return "archive.gz" }
-
-// The data files of a newer major version read an older one's after its
-// featureCompatibilityVersion is set; that's a manual step, so no in-place upgrades.

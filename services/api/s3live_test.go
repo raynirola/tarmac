@@ -1,3 +1,5 @@
+// A test of signed object storage against a real store, skipped without one.
+
 package main
 
 import (
@@ -10,7 +12,9 @@ import (
 	"testing"
 )
 
-// Run against a real store: S3TEST_ENDPOINT=http://localhost:18333 S3TEST_ADMIN=key:secret S3TEST_WS=key:secret
+// TestSignedStoreLive checks that the admin account reaches the platform's bucket, a
+// workspace account only its own, and anonymous requests nothing. Run it against a real
+// store: S3TEST_ENDPOINT=http://localhost:18333 S3TEST_ADMIN=key:secret S3TEST_WS=key:secret
 func TestSignedStoreLive(t *testing.T) {
 	ep := os.Getenv("S3TEST_ENDPOINT")
 	if ep == "" {

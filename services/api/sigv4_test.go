@@ -1,3 +1,5 @@
+// Tests of SigV4 signing against AWS's published example, and of S3's URI encoding.
+
 package main
 
 import (
@@ -7,7 +9,8 @@ import (
 	"time"
 )
 
-// The GET Object example from AWS's Signature Version 4 documentation.
+// TestSignV4AWSExample signs the GET Object example from AWS's Signature Version 4
+// documentation and expects its signature.
 func TestSignV4AWSExample(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodGet, "https://examplebucket.s3.amazonaws.com/test.txt", nil)
 	req.Header.Set("Range", "bytes=0-9")
@@ -19,6 +22,7 @@ func TestSignV4AWSExample(t *testing.T) {
 	}
 }
 
+// TestURIEncode checks that paths keep their slashes and queries don't.
 func TestURIEncode(t *testing.T) {
 	if got := uriEncode("a b/c~d+e", true); got != "a%20b/c~d%2Be" {
 		t.Errorf("path: %s", got)

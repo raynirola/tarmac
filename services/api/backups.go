@@ -1,10 +1,10 @@
-package main
-
 // Database backups. Engines that implement engines.Backuper can be backed up on demand
 // or on a schedule (UTC cron), to the tarmac-backups bucket in the platform's object
 // storage, and restored into the same database or another of the same engine, e.g. a
 // production backup into a preview environment. Scheduled backups beyond the service's
 // retention are deleted, oldest first.
+
+package main
 
 import (
 	"bytes"
@@ -24,6 +24,7 @@ import (
 	"tarmac/api/engines"
 )
 
+// Backup statuses, and how long a backup or restore may take.
 const (
 	backupRunning   = "running"
 	backupCompleted = "completed"
@@ -31,6 +32,8 @@ const (
 	restoreTimeout  = 15 * time.Minute
 )
 
+// Backup is one backup of a database: how it was started, how it went, and where its
+// file is in the backups bucket.
 type Backup struct {
 	ID         string     `json:"id"`
 	ServiceID  string     `json:"service_id"`
@@ -43,8 +46,10 @@ type Backup struct {
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
 }
 
+// backupCols are the backups table's columns, in scanBackup's order.
 const backupCols = `id, service_id, trigger, status, object_key, size_bytes, error, started_at, finished_at`
 
+// scanBackup reads a Backup from a row of backupCols; no row is errNotFound.
 func scanBackup(row pgx.Row) (Backup, error) {
 	var b Backup
 	err := row.Scan(&b.ID, &b.ServiceID, &b.Trigger, &b.Status, &b.ObjectKey, &b.SizeBytes, &b.Error, &b.StartedAt, &b.FinishedAt)
@@ -60,6 +65,7 @@ func (s *server) getBackup(ctx context.Context, id string) (Backup, error) {
 	return b, err
 }
 
+// listBackups lists a database's 50 newest backups, newest first.
 func (s *server) listBackups(ctx context.Context, serviceID string) ([]Backup, error) {
 	rows, err := s.db.Query(ctx, `SELECT `+backupCols+` FROM backups WHERE service_id = $1 ORDER BY started_at DESC LIMIT 50`, serviceID)
 	if err != nil {
@@ -68,6 +74,8 @@ func (s *server) listBackups(ctx context.Context, serviceID string) ([]Backup, e
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Backup, error) { return scanBackup(row) })
 }
 
+// backuper is svc's engine as an engines.Backuper; it refuses services that can't be
+// backed up.
 func backuper(svc Service) (engines.Backuper, error) {
 	e, ok := engines.Get(svc.Engine)
 	if !ok {
@@ -102,6 +110,8 @@ func (s *server) startBackup(ctx context.Context, svc Service, trigger string) (
 	return s.getBackup(ctx, id)
 }
 
+// runBackup takes backup id of svc and records how it went: pruning old scheduled
+// backups after a success, sending a backup.failed event after a failure.
 func (s *server) runBackup(id string, svc Service) {
 	ctx, cancel := context.WithTimeout(context.Background(), restoreTimeout)
 	defer cancel()
@@ -239,6 +249,7 @@ func (s *server) startDueBackups(ctx context.Context, at time.Time) {
 	}
 }
 
+// failInterruptedBackups marks backups left running by a previous API process failed.
 func (s *server) failInterruptedBackups(ctx context.Context) error {
 	_, err := s.db.Exec(ctx, `UPDATE backups SET status = 'failed', error = 'interrupted: the API restarted mid-backup', finished_at = now()
 		WHERE status = 'running'`)
@@ -247,6 +258,7 @@ func (s *server) failInterruptedBackups(ctx context.Context) error {
 
 // --- handlers
 
+// handleListBackups lists the database's newest backups.
 func (s *server) handleListBackups(w http.ResponseWriter, r *http.Request) {
 	svc, err := s.pathService(r)
 	var bs []Backup
@@ -260,6 +272,7 @@ func (s *server) handleListBackups(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, bs)
 }
 
+// handleStartBackup starts a manual backup and returns it, running.
 func (s *server) handleStartBackup(w http.ResponseWriter, r *http.Request) {
 	svc, err := s.pathService(r)
 	var b Backup
@@ -273,6 +286,7 @@ func (s *server) handleStartBackup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, b)
 }
 
+// handleGetBackup returns backup {id}.
 func (s *server) handleGetBackup(w http.ResponseWriter, r *http.Request) {
 	b, err := s.getBackup(r.Context(), r.PathValue("id"))
 	if errors.Is(err, errNotFound) {

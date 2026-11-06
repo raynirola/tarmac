@@ -1,10 +1,10 @@
-package main
-
 // Branching databases: cloning an environment with its data (`tarmac env clone production
 // qa --data`, `tarmac preview pr-42 --from staging --data`) gives each database a copy of
 // its source's data as it is now, streamed from the source's dump straight into the new
 // database (no detour through object storage). Engines with backups support it
 // (Postgres, MySQL); others start empty, as without --data.
+
+package main
 
 import (
 	"bytes"
@@ -17,6 +17,7 @@ import (
 	"time"
 )
 
+// branchTimeout bounds copying one database's data into its clone.
 const branchTimeout = time.Hour
 
 // copyBranchData copies a cloned database's source data into it, if it was cloned with

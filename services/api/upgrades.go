@@ -1,11 +1,12 @@
-package main
-
 // Database version upgrades. A minor one (18.5 to 18.6) pulls the newest image for the
 // version and recreates the container on the same data: a few seconds' outage. A major
 // one (Postgres 17 to 18) can't reuse the data directory: it copies everything into a new
 // server of the new version, on a new volume, while the old one is read-only (reads keep
 // working, writes fail), then swaps them. The old version's data stays, on its volume,
-// until it's deleted, so a bad upgrade can be undone by hand.
+// until it's deleted, so a bad upgrade can be undone by hand. Engines that read an older
+// version's data as is (engines.InPlaceUpgrader) upgrade by a restart on the new image.
+
+package main
 
 import (
 	"bytes"
@@ -68,10 +69,17 @@ func (s *server) updateMinor(ctx context.Context, svc Service) (bool, error) {
 	return err == nil, err
 }
 
+// copyUpgradeEngines are the engines whose major upgrades copy the data into a server of
+// the new version (upgradeMajor) rather than restart on it in place.
+var copyUpgradeEngines = map[string]bool{"postgres": true}
+
+// upgradesByCopy reports whether svc's major upgrades copy its data (upgradeMajor).
+func upgradesByCopy(svc Service) bool { return copyUpgradeEngines[svc.Engine] }
+
 // newerMajors are the versions a database can be upgraded to.
 func newerMajors(svc Service) []string {
 	e, ok := engines.Get(svc.Engine)
-	if _, inPlace := e.(engines.InPlaceUpgrader); !ok || (svc.Engine != "postgres" && !inPlace) {
+	if _, inPlace := e.(engines.InPlaceUpgrader); !ok || (!upgradesByCopy(svc) && !inPlace) {
 		return nil
 	}
 	cur, _ := strconv.ParseFloat(svc.Version, 64) // MySQL's are like 8.4
@@ -85,6 +93,9 @@ func newerMajors(svc Service) []string {
 	return out
 }
 
+// checkMajorUpgrade refuses an upgrade of svc to version to that can't happen now: it
+// isn't ready, to isn't a newer version, point-in-time restore is on, or (upgrading in
+// place) it has read replicas.
 func checkMajorUpgrade(svc Service, to string) error {
 	if svc.Status != svcReady || svc.Container == "" {
 		return conflictf("%s is %s; upgrade it once it's ready", svc.Name, svc.Status)
@@ -96,7 +107,7 @@ func checkMajorUpgrade(svc Service, to string) error {
 	if svc.PITR {
 		return conflictf("turn off point-in-time restore first (its archive is for this version); turn it on again after")
 	}
-	if svc.Engine != "postgres" && svc.ReadReplicas > 0 {
+	if !upgradesByCopy(svc) && svc.ReadReplicas > 0 {
 		return conflictf("remove the read replicas first; add them again after")
 	}
 	return nil
@@ -112,125 +123,171 @@ func (s *server) upgradeInPlace(ctx context.Context, svc Service, to string) err
 	return err
 }
 
+// pgUpgrade is one major upgrade of a Postgres database in progress (upgradeMajor).
+type pgUpgrade struct {
+	s        *server
+	svc      Service
+	e        engines.Engine
+	from, to string
+	old      string // the running container, of the old version
+	user     string
+	volume   string // the new version's data volume
+	temp     string // the new version's server while the data is copied
+}
+
 // upgradeMajor moves a Postgres database to a newer major version. It runs in the
 // background: the service is "provisioning" meanwhile, and ready (or failed, with the old
 // version running again) after.
 func (s *server) upgradeMajor(ctx context.Context, svc Service, to string) error {
 	e, _ := engines.Get(svc.Engine)
-	from := svc.Version
 	n := fleet.node(svc.NodeID)
 	ctx = withNode(ctx, n)
-	old, user := svc.Container, svc.Credentials["user"]
-	volume := fmt.Sprintf("tarmac-%s-data-pg%s", svc.ID, to)
-	if volume == engineVolume(svc) {
-		volume += "-" + newID()[:4]
-	}
-	temp := engineContainer(svc) + "-upgrade"
-	step := func(msg string) {
-		s.setServiceState(ctx, svc.ID, svcProvisioning, "upgrading to PostgreSQL "+to+": "+msg)
-	}
-	undo := func(cause error) error { // the old version takes writes again
-		runner.Remove(ctx, temp)
-		runner.RemoveVolumes(ctx, volume)
-		psql(ctx, svc, old, "ALTER SYSTEM RESET default_transaction_read_only")
-		psql(ctx, svc, old, "SELECT pg_reload_conf()")
-		s.setServiceState(ctx, svc.ID, svcReady, "")
-		return fmt.Errorf("upgrading to PostgreSQL %s: %w (still on %s)", to, cause, from)
+	u := &pgUpgrade{s: s, svc: svc, e: e, from: svc.Version, to: to, old: svc.Container, user: svc.Credentials["user"],
+		volume: fmt.Sprintf("tarmac-%s-data-pg%s", svc.ID, to), temp: engineContainer(svc) + "-upgrade"}
+	if u.volume == engineVolume(svc) {
+		u.volume += "-" + newID()[:4]
 	}
 
-	step("pausing writes")
+	u.step(ctx, "pausing writes")
+	if err := u.pauseWrites(ctx); err != nil {
+		return u.undo(ctx, err)
+	}
+	u.step(ctx, "starting the new version")
+	cleanup, err := u.startNewVersion(ctx)
+	defer cleanup()
+	if err != nil {
+		return u.undo(ctx, err)
+	}
+	u.step(ctx, "copying the data")
+	if err := u.copyData(ctx); err != nil {
+		return u.undo(ctx, err)
+	}
+	u.step(ctx, "switching over")
+	return u.switchOver(ctx)
+}
+
+// step shows what the upgrade is doing on the service, which stays provisioning.
+func (u *pgUpgrade) step(ctx context.Context, msg string) {
+	u.s.setServiceState(ctx, u.svc.ID, svcProvisioning, "upgrading to PostgreSQL "+u.to+": "+msg)
+}
+
+// undo abandons the upgrade before the switch-over: the new version's server and data
+// go, and the old version takes writes again. It returns cause, explained.
+func (u *pgUpgrade) undo(ctx context.Context, cause error) error {
+	runner.Remove(ctx, u.temp)
+	runner.RemoveVolumes(ctx, u.volume)
+	psql(ctx, u.svc, u.old, "ALTER SYSTEM RESET default_transaction_read_only")
+	psql(ctx, u.svc, u.old, "SELECT pg_reload_conf()")
+	u.s.setServiceState(ctx, u.svc.ID, svcReady, "")
+	return fmt.Errorf("upgrading to PostgreSQL %s: %w (still on %s)", u.to, cause, u.from)
+}
+
+// pauseWrites makes the old version read-only and ends its client connections, so
+// nothing is written after the copy starts.
+func (u *pgUpgrade) pauseWrites(ctx context.Context) error {
 	for _, stmt := range []string{"ALTER SYSTEM SET default_transaction_read_only = on", "SELECT pg_reload_conf()",
 		"SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()"} {
-		if _, err := psql(ctx, svc, old, stmt); err != nil {
-			return undo(err)
+		if _, err := psql(ctx, u.svc, u.old, stmt); err != nil {
+			return err
 		}
 	}
+	return nil
+}
 
-	step("starting the new version")
-	spec := e.Container(to, svc.Credentials)
+// startNewVersion runs a server of the new version on a new volume, off the network, and
+// waits until it's ready. The caller calls cleanup (never nil) once it's done with the
+// server, whether this failed or not.
+func (u *pgUpgrade) startNewVersion(ctx context.Context) (cleanup func(), err error) {
+	spec := u.e.Container(u.to, u.svc.Credentials)
 	envFile, cleanup, err := writeEnvFile(spec.Env)
 	if err != nil {
-		return undo(err)
+		return func() {}, err
 	}
-	defer cleanup()
-	if err := runner.CreateVolume(ctx, volume, "tarmac.service="+svc.ID); err != nil {
-		return undo(err)
+	if err := runner.CreateVolume(ctx, u.volume, "tarmac.service="+u.svc.ID); err != nil {
+		return cleanup, err
 	}
-	if err := runner.Start(ctx, InstanceSpec{Name: temp, Image: spec.Image, EnvFile: envFile, NoRestart: true,
-		Labels: []string{"tarmac.upgrade-of=" + svc.ID}, Mounts: []Mount{{Volume: volume, Path: spec.DataDir}}}, io.Discard); err != nil {
-		return undo(err)
+	if err := runner.Start(ctx, InstanceSpec{Name: u.temp, Image: spec.Image, EnvFile: envFile, NoRestart: true,
+		Labels: []string{"tarmac.upgrade-of=" + u.svc.ID}, Mounts: []Mount{{Volume: u.volume, Path: spec.DataDir}}}, io.Discard); err != nil {
+		return cleanup, err
 	}
-	if err := waitFor(ctx, temp, e.ReadyCheck(svc.Credentials), engineReadyTimeout); err != nil {
-		return undo(err)
-	}
+	return cleanup, waitFor(ctx, u.temp, u.e.ReadyCheck(u.svc.Credentials), engineReadyTimeout)
+}
 
-	step("copying the data")
-	dump := runner.ExecCommand(ctx, old, []string{"pg_dumpall", "-U", user}, ExecOpts{})
-	load := runner.ExecCommand(ctx, temp, []string{"psql", "-U", user, "-d", "postgres", "-q"}, ExecOpts{Stdin: true})
+// pgUpgradeCount lists every user table with its exact row count, to compare the copy
+// with the original (it reads every table once).
+const pgUpgradeCount = `SELECT coalesce(string_agg(format('%s.%s=%s', schemaname, relname,
+		(xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', schemaname, relname), false, true, '')))[1]::text), ',' ORDER BY schemaname, relname), '')
+		FROM pg_stat_user_tables`
+
+// copyData pipes pg_dumpall of the old version into the new one, then checks that every
+// table made it, with every row.
+func (u *pgUpgrade) copyData(ctx context.Context) error {
+	dump := runner.ExecCommand(ctx, u.old, []string{"pg_dumpall", "-U", u.user}, ExecOpts{})
+	load := runner.ExecCommand(ctx, u.temp, []string{"psql", "-U", u.user, "-d", "postgres", "-q"}, ExecOpts{Stdin: true})
 	pipe, err := dump.StdoutPipe()
 	if err != nil {
-		return undo(err)
+		return err
 	}
 	var dumpErr, loadOut bytes.Buffer
 	dump.Stderr, load.Stdin, load.Stdout, load.Stderr = &dumpErr, pipe, &loadOut, &loadOut
 	if err := dump.Start(); err != nil {
-		return undo(err)
+		return err
 	}
 	loadErr := load.Run()
 	if err := dump.Wait(); err != nil {
-		return undo(fmt.Errorf("pg_dumpall: %w: %s", err, strings.TrimSpace(dumpErr.String())))
+		return fmt.Errorf("pg_dumpall: %w: %s", err, strings.TrimSpace(dumpErr.String()))
 	}
 	if loadErr != nil {
-		return undo(fmt.Errorf("loading: %w: %s", loadErr, lastLine(loadOut.String())))
+		return fmt.Errorf("loading: %w: %s", loadErr, lastLine(loadOut.String()))
 	}
-	// Every table made it, with every row (exact counts, so this reads them all once).
-	count := `SELECT coalesce(string_agg(format('%s.%s=%s', schemaname, relname,
-		(xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', schemaname, relname), false, true, '')))[1]::text), ',' ORDER BY schemaname, relname), '')
-		FROM pg_stat_user_tables`
-	want, err := psql(ctx, svc, old, count)
+	want, err := psql(ctx, u.svc, u.old, pgUpgradeCount)
 	if err != nil {
-		return undo(err)
-	}
-	got, err := psql(ctx, svc, temp, count)
-	if err != nil {
-		return undo(err)
-	}
-	if got != want {
-		return undo(errors.New("the copy doesn't match the original (tables or row counts differ)"))
-	}
-
-	step("switching over")
-	runner.Remove(ctx, temp)
-	if err := runner.Remove(ctx, old); err != nil {
-		return undo(err)
-	}
-	for i := range runningReplicas(ctx, svc) { // they stream the old version: rebuilt below
-		volume := replicaVolumeOf(ctx, replicaContainer(svc, i))
-		runner.Remove(ctx, replicaContainer(svc, i))
-		if volume != "" {
-			runner.RemoveVolumes(ctx, volume)
-		}
-	}
-	if _, err := s.db.Exec(ctx, `UPDATE services SET version = $2, data_volume = $3, container = '' WHERE id = $1`, svc.ID, to, volume); err != nil {
 		return err
 	}
+	got, err := psql(ctx, u.svc, u.temp, pgUpgradeCount)
+	if err != nil {
+		return err
+	}
+	if got != want {
+		return errors.New("the copy doesn't match the original (tables or row counts differ)")
+	}
+	return nil
+}
+
+// switchOver replaces the old version with the new: the database starts on the new
+// volume, its read replicas (which streamed the old version) are rebuilt, and it's
+// marked ready. Past removing the old container there's no undo: a failure to start
+// marks it failed, saying where the old data is.
+func (u *pgUpgrade) switchOver(ctx context.Context) error {
+	s, svc := u.s, u.svc
+	runner.Remove(ctx, u.temp)
+	if err := runner.Remove(ctx, u.old); err != nil {
+		return u.undo(ctx, err)
+	}
+	for i := range runningReplicas(ctx, svc) { // they stream the old version: rebuilt below
+		removeReplica(ctx, svc, i)
+	}
+	if _, err := s.db.Exec(ctx, `UPDATE services SET version = $2, data_volume = $3, container = '' WHERE id = $1`, svc.ID, u.to, u.volume); err != nil {
+		return err
+	}
+	var err error
 	if svc, err = s.serviceByID(ctx, svc.ID); err != nil {
 		return err
 	}
 	if err := s.startEngine(ctx, svc); err != nil {
-		s.setServiceState(ctx, svc.ID, svcFailed, fmt.Sprintf("upgraded to PostgreSQL %s but it didn't start: %v; the %s data is in volume tarmac-%s-data", to, err, from, svc.ID))
+		s.setServiceState(ctx, svc.ID, svcFailed, fmt.Sprintf("upgraded to PostgreSQL %s but it didn't start: %v; the %s data is in volume tarmac-%s-data", u.to, err, u.from, svc.ID))
 		return err
 	}
 	if svc, err = s.serviceByID(ctx, svc.ID); err != nil { // with its new container
 		return err
 	}
 	if svc.ReadReplicas > 0 {
-		step("rebuilding read replicas")
+		u.step(ctx, "rebuilding read replicas")
 		if err := s.setReadReplicas(ctx, svc); err != nil {
 			slog.Warn("rebuilding read replicas after an upgrade", "service", svc.Name, "err", err)
 		}
 	}
-	slog.Info("upgraded", "service", svc.Name, "from", from, "to", to)
+	slog.Info("upgraded", "service", svc.Name, "from", u.from, "to", u.to)
 	return s.setServiceState(ctx, svc.ID, svcReady, "")
 }
 
@@ -240,6 +297,7 @@ func oldDataVolumes(ctx context.Context, svc Service) []string {
 	return slices.Collect(maps.Keys(oldVolumesByNode(ctx, svc)))
 }
 
+// oldVolumesByNode is oldDataVolumes, with the node each is on.
 func oldVolumesByNode(ctx context.Context, svc Service) map[string]*node {
 	keep := map[string]bool{engineVolume(svc): true} // replicas' volumes are in use: inUse
 	old := map[string]*node{}
@@ -263,6 +321,7 @@ func oldVolumesByNode(ctx context.Context, svc Service) map[string]*node {
 	return old
 }
 
+// inUse reports whether any container uses volume.
 func inUse(ctx context.Context, volume string) bool {
 	using, _ := runner.UsingVolume(ctx, volume)
 	return len(using) > 0
@@ -303,7 +362,7 @@ func (s *server) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auditNote(r.Context(), "to", req.To)
-	if svc.Engine != "postgres" {
+	if !upgradesByCopy(svc) {
 		if err := s.upgradeInPlace(ctx, svc, req.To); err != nil {
 			writeErr(w, err)
 			return
@@ -345,6 +404,8 @@ func (s *server) handleDeleteOldData(w http.ResponseWriter, r *http.Request) {
 
 // --- the dashboard
 
+// actionUpgrade is the dashboard's upgrade button: to the form's version, or to the
+// newest image of the current one.
 func (s *server) actionUpgrade(w http.ResponseWriter, r *http.Request) {
 	to := r.FormValue("to")
 	var res struct {
@@ -364,6 +425,7 @@ func (s *server) actionUpgrade(w http.ResponseWriter, r *http.Request) {
 	done(w, r, pathURL(r)+"#config", err, msg)
 }
 
+// actionDeleteOldData is the dashboard's button for deleting old data volumes.
 func (s *server) actionDeleteOldData(w http.ResponseWriter, r *http.Request) {
 	err := s.viaAPI(r, s.handleDeleteOldData, nil, nil)
 	done(w, r, pathURL(r)+"#config", err, "Deleted the old data.")

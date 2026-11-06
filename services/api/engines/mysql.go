@@ -1,3 +1,6 @@
+// MySQL, with settings applied live (SET PERSIST), mysqldump backups and in-place
+// major upgrades.
+
 package engines
 
 import (
@@ -6,15 +9,26 @@ import (
 	"strings"
 )
 
+// init registers MySQL.
 func init() { Register(mysql{}) }
 
+// mysql is MySQL.
 type mysql struct{}
 
-func (mysql) Type() string       { return "mysql" }
-func (mysql) Category() string   { return "database" }
-func (mysql) Name() string       { return "MySQL" }
+// Type is "mysql".
+func (mysql) Type() string { return "mysql" }
+
+// Category is "database".
+func (mysql) Category() string { return "database" }
+
+// Name is "MySQL".
+func (mysql) Name() string { return "MySQL" }
+
+// Versions are the supported versions, default first.
 func (mysql) Versions() []string { return []string{"8.4", "9"} }
 
+// NewCredentials makes an app user and a root password, and names the database after
+// the service (with _ for -).
 func (mysql) NewCredentials(dbName string) Credentials {
 	return Credentials{
 		"user":          "tarmac",
@@ -24,6 +38,8 @@ func (mysql) NewCredentials(dbName string) Credentials {
 	}
 }
 
+// Container runs the official image, which creates the user and database on its first
+// start.
 func (mysql) Container(version string, c Credentials) Container {
 	return Container{
 		Image:   "mysql:" + version,
@@ -38,7 +54,7 @@ func (mysql) Container(version string, c Credentials) Container {
 	}
 }
 
-// Settings are applied with SET PERSIST: live, and kept in the data directory
+// Settings are MySQL's server variables, applied with SET PERSIST: live, and kept in the data directory
 // (mysqld-auto.cnf) across restarts. Sizes are given like 256M and set in bytes.
 func (mysql) Settings() []Setting {
 	size := `^[0-9]+(M|G)$`
@@ -52,8 +68,10 @@ func (mysql) Settings() []Setting {
 	}
 }
 
+// Configure does nothing: ApplyCommands sets everything on the running server.
 func (mysql) Configure(*Container, Credentials, map[string]string) {}
 
+// ApplyCommands sets every setting with SET PERSIST, as root, in one statement list.
 func (mysql) ApplyCommands(c Credentials, s map[string]string) [][]string {
 	var stmts []string
 	for _, st := range (mysql{}).Settings() {
@@ -83,31 +101,38 @@ func MySQLAsRoot(sql string) []string {
 // UpgradesInPlace: MySQL upgrades an older version's data directory when it starts.
 func (mysql) UpgradesInPlace() bool { return true }
 
+// BuildHints add PHP's MySQL extensions.
 func (mysql) BuildHints() map[string]string {
 	return map[string]string{"RAILPACK_PHP_EXTENSIONS": "pdo_mysql,mysqli"}
 }
 
-// The root password reaches the client as MYSQL_PWD, from the container's environment,
-// so it isn't in any process's arguments.
+// BackupCommand dumps the app's database with mysqldump, as root. The root password
+// reaches the client as MYSQL_PWD, from the container's environment, so it isn't in any
+// process's arguments.
 func (mysql) BackupCommand(c Credentials) []string {
 	return []string{"sh", "-c", `MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysqldump --single-transaction --routines --triggers -u root ` + c["database"]}
 }
 
+// RestoreCommand runs a BackupCommand dump into the app's database, as root.
 func (mysql) RestoreCommand(c Credentials) []string {
 	return []string{"sh", "-c", `MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -u root ` + c["database"]}
 }
 
+// BackupExtension is "sql".
 func (mysql) BackupExtension() string { return "sql" }
 
+// ReadyCheck pings the server as the app user.
 func (mysql) ReadyCheck(c Credentials) []string {
 	// Over TCP: the image's temporary init server runs with networking off.
 	return []string{ExecEnv("MYSQL_PWD", c["password"]), "mysqladmin", "ping", "-h", "127.0.0.1", "-u", c["user"], "--silent"}
 }
 
+// URL is a mysql:// URL for the app user and database.
 func (mysql) URL(c Credentials, host string, port int) string {
 	return fmt.Sprintf("mysql://%s:%s@%s/%s", c["user"], c["password"], hostPort(host, port), c["database"])
 }
 
+// AppEnv gives apps DATABASE_URL, MYSQL_URL, and Laravel's DB_* variables.
 func (m mysql) AppEnv(c Credentials, host string, port int) map[string]string {
 	url := m.URL(c, host, port)
 	return map[string]string{
