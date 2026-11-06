@@ -1,3 +1,6 @@
+// PostgreSQL (with pgvector): settings, read replicas, PgBouncer pooling, pg_dump backups,
+// and point-in-time restore with WAL-G.
+
 package engines
 
 import (
@@ -7,19 +10,33 @@ import (
 	"time"
 )
 
+// init registers PostgreSQL.
 func init() { Register(postgres{}) }
 
+// postgres is PostgreSQL. Its major upgrades copy the data into a server of the new
+// version (the platform's upgradeMajor), so it isn't an InPlaceUpgrader.
 type postgres struct{}
 
-func (postgres) Type() string       { return "postgres" }
-func (postgres) Category() string   { return "database" }
-func (postgres) Name() string       { return "PostgreSQL" }
+// Type is "postgres".
+func (postgres) Type() string { return "postgres" }
+
+// Category is "database".
+func (postgres) Category() string { return "database" }
+
+// Name is "PostgreSQL".
+func (postgres) Name() string { return "PostgreSQL" }
+
+// Versions are the supported major versions, default first.
 func (postgres) Versions() []string { return []string{"18", "17", "16"} }
 
+// NewCredentials makes the app user and names the database after the service (with _
+// for -).
 func (postgres) NewCredentials(dbName string) Credentials {
 	return Credentials{"user": "tarmac", "password": Password(), "database": strings.ReplaceAll(dbName, "-", "_")}
 }
 
+// Container runs the image of version, which creates the user and database on its first
+// start.
 func (postgres) Container(version string, c Credentials) Container {
 	return Container{
 		Image:   postgresImage(version),
@@ -53,8 +70,11 @@ func (postgres) Settings() []Setting {
 	}
 }
 
+// Configure does nothing: ApplyCommands sets everything on the running server.
 func (postgres) Configure(*Container, Credentials, map[string]string) {}
 
+// ApplyCommands sets the server's settings with ALTER SYSTEM (not the pooler's), loads or
+// unloads pg_stat_statements for query_stats, and reloads the configuration.
 func (postgres) ApplyCommands(c Credentials, s map[string]string) [][]string {
 	sql := func(stmt string) []string {
 		return []string{"psql", "-U", c["user"], "-d", c["database"], "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", stmt}
@@ -81,8 +101,11 @@ func (postgres) ApplyCommands(c Credentials, s map[string]string) [][]string {
 // poolerSettings configure PgBouncer, not Postgres.
 var poolerSettings = map[string]bool{"pooling": true, "pool_mode": true, "pool_size": true}
 
+// pgbouncerImage is the PgBouncer image the pooler runs.
 const pgbouncerImage = "edoburu/pgbouncer:v1.25.2-p0"
 
+// PoolerContainer runs PgBouncer in front of the server at primaryHost:port, with the
+// pool settings, authenticating clients with the app user's password.
 func (postgres) PoolerContainer(c Credentials, primaryHost string, port int, s map[string]string) Container {
 	return Container{
 		Image: pgbouncerImage,
@@ -96,6 +119,7 @@ func (postgres) PoolerContainer(c Credentials, primaryHost string, port int, s m
 	}
 }
 
+// PoolerEnv gives apps DATABASE_POOL_URL and the pooler's host and port.
 func (p postgres) PoolerEnv(c Credentials, host string, port int) map[string]string {
 	return map[string]string{
 		"DATABASE_POOL_URL": p.URL(c, host, port),
@@ -105,6 +129,13 @@ func (p postgres) PoolerEnv(c Credentials, host string, port int) map[string]str
 	}
 }
 
+// PoolerReadyCheck queries the database through the pooler with psql, the password in
+// its environment.
+func (postgres) PoolerReadyCheck(c Credentials, poolerHost string) []string {
+	return []string{ExecEnv("PGPASSWORD", c["password"]), "psql", "-h", poolerHost, "-U", c["user"], "-d", c["database"], "-XAtc", "select 1"}
+}
+
+// PendingRestart prints "t" while a changed setting waits for a restart.
 func (postgres) PendingRestart(c Credentials) []string {
 	return []string{"psql", "-U", c["user"], "-d", c["database"], "-XAtc", "SELECT count(*) > 0 FROM pg_settings WHERE pending_restart"}
 }
@@ -124,30 +155,38 @@ func postgresDataDir(version string) string {
 	return "/var/lib/postgresql"
 }
 
+// BuildHints add PHP's Postgres extensions.
 func (postgres) BuildHints() map[string]string {
 	return map[string]string{"RAILPACK_PHP_EXTENSIONS": "pdo_pgsql,pgsql"}
 }
 
-// Backups are pg_dump's custom format: compressed, and restorable object by object.
+// BackupCommand dumps the app's database in pg_dump's custom format: compressed, and
+// restorable object by object.
 func (postgres) BackupCommand(c Credentials) []string {
 	return []string{"pg_dump", "-Fc", "-U", c["user"], "-d", c["database"]}
 }
 
+// RestoreCommand replaces the database's objects with a BackupCommand dump's, in one
+// transaction.
 func (postgres) RestoreCommand(c Credentials) []string {
 	return []string{"pg_restore", "--clean", "--if-exists", "--no-owner", "--single-transaction", "-U", c["user"], "-d", c["database"]}
 }
 
+// BackupExtension is "pgdump".
 func (postgres) BackupExtension() string { return "pgdump" }
 
+// ReadyCheck asks pg_isready over TCP.
 func (postgres) ReadyCheck(c Credentials) []string {
 	// Over TCP, so it fails while the init scripts' socket-only server is running.
 	return []string{"pg_isready", "-h", "127.0.0.1", "-U", c["user"], "-d", c["database"]}
 }
 
+// URL is a postgres:// URL for the app user and database.
 func (postgres) URL(c Credentials, host string, port int) string {
 	return fmt.Sprintf("postgres://%s:%s@%s/%s", c["user"], c["password"], hostPort(host, port), c["database"])
 }
 
+// AppEnv gives apps DATABASE_URL, libpq's PG* variables, and Laravel's DB_* ones.
 func (p postgres) AppEnv(c Credentials, host string, port int) map[string]string {
 	url := p.URL(c, host, port)
 	return map[string]string{
@@ -178,7 +217,7 @@ func (postgres) ReplicationSetup(c Credentials) [][]string {
 	}
 }
 
-// A replica clones the primary with pg_basebackup on its first start (-R writes the
+// postgresReplicaScript starts a replica. It clones the primary with pg_basebackup on its first start (-R writes the
 // standby configuration), then streams changes and serves reads as a hot standby.
 const postgresReplicaScript = `set -e
 export PGPASSWORD="$POSTGRES_PASSWORD"
@@ -189,6 +228,7 @@ if [ ! -s "$PGDATA/PG_VERSION" ]; then
 fi
 exec gosu postgres postgres -c hot_standby=on`
 
+// ReplicaContainer runs postgresReplicaScript on the primary's image.
 func (p postgres) ReplicaContainer(version string, c Credentials, primaryHost string) Container {
 	spec := p.Container(version, c)
 	spec.Entrypoint = "/bin/sh"
@@ -197,10 +237,12 @@ func (p postgres) ReplicaContainer(version string, c Credentials, primaryHost st
 	return spec
 }
 
+// ReplicaReadyCheck succeeds once the replica is in recovery: a streaming hot standby.
 func (postgres) ReplicaReadyCheck(c Credentials) []string {
 	return []string{"sh", "-c", `[ "$(psql -U ` + c["user"] + ` -d ` + c["database"] + ` -tAc 'select pg_is_in_recovery()')" = t ]`}
 }
 
+// ReplicaEnv gives apps DATABASE_READ_URL and the replicas' host.
 func (p postgres) ReplicaEnv(c Credentials, host string, port int) map[string]string {
 	url := p.URL(c, host, port)
 	return map[string]string{
@@ -212,6 +254,7 @@ func (p postgres) ReplicaEnv(c Credentials, host string, port int) map[string]st
 
 // --- point-in-time restore, with WAL-G (https://github.com/wal-g/wal-g)
 
+// The WAL-G release the archiver image installs, and its checksums.
 const (
 	walgVersion = "v3.0.9"
 	// sha256 of wal-g-pg-24.04-<arch>.tar.gz, from the release's .sha256 files
@@ -219,6 +262,8 @@ const (
 	walgSHA256Amd64 = "444ce216230c254edef803e098a59a1746806da3e0d55671d7b0f0082db14ef4"
 )
 
+// ArchiverImage is the image of version with WAL-G added, checked against its release's
+// checksum.
 func (postgres) ArchiverImage(version string) (string, string) {
 	return "tarmac/postgres-walg:" + version + "-" + walgVersion, `FROM ` + postgresImage(version) + `
 ARG TARGETARCH
@@ -239,9 +284,11 @@ RUN set -eu; \
 `
 }
 
-// archive_timeout bounds how much can be lost: at most a minute of changes.
+// archiveArgs start Postgres archiving its log with WAL-G. archive_timeout bounds how much
+// can be lost: at most a minute of changes.
 var archiveArgs = []string{"postgres", "-c", "archive_mode=on", "-c", "archive_command=wal-g wal-push %p", "-c", "archive_timeout=60"}
 
+// Archive adds the archive's environment to spec and starts Postgres with archiveArgs.
 func (postgres) Archive(spec *Container, c Credentials, archive map[string]string) {
 	for k, v := range archive {
 		spec.Env[k] = v
@@ -251,30 +298,39 @@ func (postgres) Archive(spec *Container, c Credentials, archive map[string]strin
 	spec.Args = archiveArgs
 }
 
+// BaseBackup pushes a base backup of the data directory with WAL-G.
 func (postgres) BaseBackup() []string {
 	return []string{"sh", "-c", `exec wal-g backup-push "$PGDATA"`}
 }
 
+// ArchiverUser is "postgres", which owns the data directory.
+func (postgres) ArchiverUser() string { return "postgres" }
+
+// Retain keeps the newest keep full base backups with WAL-G.
 func (postgres) Retain(keep int) []string {
 	return []string{"wal-g", "delete", "retain", "FULL", strconv.Itoa(keep), "--confirm"}
 }
 
+// ListBackups lists WAL-G's base backups in detail, as JSON.
 func (postgres) ListBackups() []string { return []string{"wal-g", "backup-list", "--json", "--detail"} }
 
+// DeleteArchive deletes everything in the WAL-G archive.
 func (postgres) DeleteArchive() []string {
 	return []string{"wal-g", "delete", "everything", "FORCE", "--confirm"}
 }
 
+// SwitchLog runs pg_switch_wal, which closes the current segment so it's archived.
 func (postgres) SwitchLog(c Credentials) []string {
 	return []string{"psql", "-U", c["user"], "-d", c["database"], "-qtAc", "select pg_switch_wal()"}
 }
 
+// ArchiverStatus reads pg_stat_archiver, with the last archived time in RFC 3339.
 func (postgres) ArchiverStatus(c Credentials) []string {
 	return []string{"psql", "-U", c["user"], "-d", c["database"], "-tAc",
 		`select archived_count, failed_count, coalesce(to_char(last_archived_time at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), '-') from pg_stat_archiver`}
 }
 
-// The recovering container's first start: fetch the base backup into the empty data
+// postgresRecoverScript is the recovering container's first start: fetch the base backup into the empty data
 // directory, then let Postgres replay the log from the source archive up to the target
 // and promote. The source archive's settings are passed as TARMAC_FROM_* variables.
 const postgresRecoverScript = `set -e
@@ -290,6 +346,8 @@ if [ ! -s "$PGDATA/PG_VERSION" ]; then
 fi
 exec docker-entrypoint.sh "$@"`
 
+// Recover passes the source archive and the target to postgresRecoverScript, which runs
+// before the image's own entrypoint.
 func (postgres) Recover(spec *Container, from map[string]string, backup string, target time.Time) {
 	spec.Env["TARMAC_FROM_PREFIX"], spec.Env["TARMAC_FROM_KEY"] = from["WALG_S3_PREFIX"], from["WALG_LIBSODIUM_KEY"]
 	spec.Env["TARMAC_FROM_BACKUP"], spec.Env["TARMAC_TARGET_TIME"] = backup, target.UTC().Format("2006-01-02 15:04:05.999999-07")
@@ -297,6 +355,7 @@ func (postgres) Recover(spec *Container, from map[string]string, backup string, 
 	spec.Args = append([]string{"-c", postgresRecoverScript, "recover"}, spec.Args...)
 }
 
+// Recovered succeeds once the server is out of recovery.
 func (postgres) Recovered(c Credentials) []string {
 	return []string{"sh", "-c", `[ "$(psql -U ` + c["user"] + ` -d ` + c["database"] + ` -tAc 'select pg_is_in_recovery()')" = f ]`}
 }

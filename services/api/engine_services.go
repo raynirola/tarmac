@@ -1,19 +1,17 @@
-package main
-
-// Engine-backed services (databases, caches, ...) and links. Nothing here knows about a
+// Engine-backed services (databases, caches, ...): the engines on offer, creating one,
+// provisioning it in the background, and restarting it. Starting its container is in
+// engine_start.go, links to apps in engine_links.go. Nothing here knows about a
 // specific engine: everything type-specific comes from the engines package.
 
+package main
+
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
-	"math/rand/v2"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -21,6 +19,7 @@ import (
 	"tarmac/api/engines"
 )
 
+// The host ports databases are published on, and how long one may take to start.
 const (
 	engineHostPortMin  = 30000
 	engineHostPortMax  = 39999
@@ -30,8 +29,8 @@ const (
 // startRetries are the waits between attempts to start a database before it's marked failed.
 var startRetries = []time.Duration{5 * time.Second, 20 * time.Second, 60 * time.Second}
 
-var envPrefixPattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,30}$`)
-
+// handleEngines lists the engines on offer: their versions, the variables they give
+// linked services, their settings, and whether they have backups and read replicas.
 func (s *server) handleEngines(w http.ResponseWriter, r *http.Request) {
 	type engineInfo struct {
 		Type         string            `json:"type"`
@@ -114,6 +113,17 @@ func (s *server) createEngineService(ctx context.Context, env Environment, engin
 // to it while it was starting. It runs in the background.
 func (s *server) provisionEngine(id string) {
 	ctx := context.Background()
+	svc, started := s.startEngineRetrying(ctx, id)
+	if !started {
+		return
+	}
+	s.finishEngineProvisioning(ctx, id, svc)
+}
+
+// startEngineRetrying starts service id's engine, waiting startRetries between failed
+// tries. It returns the service as last read, and whether it's running: not if the
+// service was deleted meanwhile, or every try failed (it's marked failed then).
+func (s *server) startEngineRetrying(ctx context.Context, id string) (Service, bool) {
 	var svc Service
 	var err error
 	// Starting is repeatable (the container is recreated on the same data), so a failure
@@ -121,14 +131,14 @@ func (s *server) provisionEngine(id string) {
 	linkWaits := 0
 	for attempt := 1; ; attempt++ {
 		if svc, err = s.serviceByID(ctx, id); errors.Is(err, errNotFound) {
-			return // deleted meanwhile
+			return svc, false // deleted meanwhile
 		}
 		if err == nil {
 			runner.Remove(ctx, engineContainer(svc)) // a running one, when restarting
 			err = s.startEngine(ctx, svc)
 		}
 		if err == nil {
-			break
+			return svc, true
 		}
 		slog.Error("starting a database", "service", id, "attempt", attempt, "err", err)
 		if isNodeConnError(err.Error()) && linkWaits < 10 {
@@ -143,7 +153,7 @@ func (s *server) provisionEngine(id string) {
 		runner.Remove(ctx, engineContainer(svc))
 		if attempt > len(startRetries) {
 			s.setServiceState(ctx, id, svcFailed, err.Error())
-			return
+			return svc, false
 		}
 		if _, restoring := s.recoveries.Load(id); restoring {
 			// A restore fetches its data first: start that over, rather than starting on half of it.
@@ -153,7 +163,13 @@ func (s *server) provisionEngine(id string) {
 		s.setServiceState(ctx, id, svcProvisioning, fmt.Sprintf("starting failed (try %d of %d), trying again in %s: %v", attempt, len(startRetries)+1, wait, err))
 		time.Sleep(wait)
 	}
+}
 
+// finishEngineProvisioning brings up what follows a running database (its read
+// replicas, a branch's data, the connection pooler), redeploys the services linked to
+// it, and marks it ready. Failures along the way are logged; it's marked ready anyway.
+func (s *server) finishEngineProvisioning(ctx context.Context, id string, svc Service) {
+	var err error
 	// Redeploy linked services before reporting ready, so a client that sees "ready"
 	// also sees their redeploys. Check again afterwards for links made in between;
 	// links made after that see "ready" and redeploy themselves.
@@ -202,226 +218,6 @@ func (s *server) provisionEngine(id string) {
 	redeployUsers()
 }
 
-// startEngine runs the engine's container on the environment's private network under
-// the service's name, with a host port for tools on this machine.
-func (s *server) startEngine(ctx context.Context, svc Service) error {
-	e, ok := engines.Get(svc.Engine)
-	if !ok {
-		return fmt.Errorf("unknown engine %q", svc.Engine)
-	}
-	spec := e.Container(svc.Version, svc.Credentials)
-	conf, configurable := e.(engines.Configurable)
-	settings := engines.Effective(e, svc.SettingOverrides)
-	if configurable {
-		conf.Configure(&spec, svc.Credentials, settings)
-	}
-	recovering, err := s.archiveSpec(ctx, svc, &spec) // point-in-time restore (pitr.go)
-	if err != nil {
-		return err
-	}
-	ready := engineReadyTimeout
-	if recovering != nil { // fetching a base backup and replaying the log can take a while
-		ready = recoveryTimeout
-	}
-	used, err := s.usedEnginePorts(ctx)
-	if err != nil {
-		return err
-	}
-	envFile, cleanup, err := writeEnvFile(spec.Env)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	if err := ensureEnvNetwork(ctx, svc.env); err != nil {
-		return err
-	}
-	// A database stays on the node holding its data (nodes.go).
-	n, err := s.pinnedNode(ctx, svc)
-	if err != nil {
-		return err
-	}
-	ctx = withNode(ctx, n)
-	if strings.HasPrefix(spec.Image, "tarmac/") { // built here (the point-in-time archiver); a node pulls public images itself
-		if err := ensureImage(ctx, n, spec.Image, io.Discard); err != nil {
-			return err
-		}
-	}
-
-	container := engineContainer(svc)
-	runErr := errors.New("no free host port")
-	for range 5 {
-		port := engineHostPortMin + rand.IntN(engineHostPortMax-engineHostPortMin+1)
-		if used[port] {
-			continue
-		}
-		cpu, mem := svc.limits()
-		inst := InstanceSpec{Name: container, Image: spec.Image, Entrypoint: spec.Entrypoint, Command: spec.Args,
-			EnvFile: envFile, Network: envNetwork(svc.env), Aliases: []string{svc.Name},
-			Labels: []string{"tarmac.service=" + svc.ID, "tarmac.engine=" + svc.Engine},
-			Mounts: []Mount{{Volume: engineVolume(svc), Path: spec.DataDir}},
-			// For tools and tunnels, not other containers: loopback here; a remote node's own
-			// address, which only the platform reaches (through the SOCKS proxy).
-			Publish: &Publish{HostIP: publishIP(n), HostPort: port, Port: spec.Port},
-			CPU:     cpu, MemoryMB: mem, ExtraHosts: spec.ExtraHosts}
-		var out bytes.Buffer
-		if runErr = runner.Start(ctx, inst, &out); runErr == nil {
-			if err := s.setServiceContainer(ctx, svc.ID, container, port); err != nil {
-				return err
-			}
-			if err := waitFor(ctx, container, e.ReadyCheck(svc.Credentials), ready); err != nil {
-				return err
-			}
-			if recovering != nil {
-				if err := s.finishRecovery(ctx, svc, container); err != nil {
-					return err
-				}
-			}
-			if init, ok := e.(engines.Initializer); ok {
-				for _, cmd := range init.InitCommands(svc.Credentials) {
-					if err := waitEngineReady(ctx, container, cmd); err != nil {
-						return fmt.Errorf("initializing: %w", err)
-					}
-				}
-			}
-			if configurable {
-				if err := runInContainer(ctx, container, conf.ApplyCommands(svc.Credentials, settings)); err != nil {
-					return fmt.Errorf("applying settings: %w", err)
-				}
-				// Settings only read at startup (new data, an upgrade): restart once for them.
-				if r, ok := e.(engines.Restarter); ok {
-					if out, err := runner.ExecOutput(ctx, container, r.PendingRestart(svc.Credentials)); err == nil && out == "t" {
-						if err := runner.Restart(ctx, container); err != nil {
-							return fmt.Errorf("restarting for settings: %w", err)
-						}
-						if err := waitFor(ctx, container, e.ReadyCheck(svc.Credentials), ready); err != nil {
-							return err
-						}
-					}
-				}
-			}
-			return nil
-		}
-		runErr = fmt.Errorf("%w: %s", runErr, bytes.TrimSpace(out.Bytes()))
-	}
-	return fmt.Errorf("starting container: %w", runErr)
-}
-
-func waitEngineReady(ctx context.Context, container string, check []string) error {
-	return waitFor(ctx, container, check, engineReadyTimeout)
-}
-
-// waitFor runs check in the container until it succeeds, the container stops, or timeout.
-func waitFor(ctx context.Context, container string, check []string, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if runner.Exec(ctx, container, check, io.Discard) == nil {
-			return nil
-		}
-		st, err := runner.State(ctx, container)
-		if err != nil {
-			return err
-		}
-		if st.Status == "exited" || st.Status == "dead" {
-			var logs bytes.Buffer
-			runner.Logs(ctx, container, 20, false, &logs)
-			return fmt.Errorf("exited during startup: %s", strings.TrimSpace(logs.String()))
-		}
-		time.Sleep(time.Second)
-	}
-	return fmt.Errorf("not ready after %s", timeout)
-}
-
-// handleLink links {"target", "prefix"?} to the service and redeploys it.
-func (s *server) handleLink(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Target, Prefix string }
-	if err := decodeJSON(r, &req); err != nil {
-		writeErr(w, err)
-		return
-	}
-	ctx := context.WithoutCancel(r.Context())
-	svc, err := s.pathService(r)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	target, err := s.getService(ctx, svc.env, req.Target)
-	if errors.Is(err, errNotFound) {
-		err = notFoundf("%s/%s has no service named %s", svc.env.project.Name, svc.env.Name, req.Target)
-	}
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	d, err := s.linkServices(ctx, svc, target, req.Prefix)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{"deployment": d})
-}
-
-// linkServices records the link and redeploys svc if target is ready. It refuses links
-// whose variables would collide with another link's; a prefix avoids that.
-func (s *server) linkServices(ctx context.Context, svc, target Service, prefix string) (*Deployment, error) {
-	switch {
-	case svc.engineBacked():
-		return nil, badRequestf("%s is a %s; only apps and workers can be linked to other services", svc.Name, svc.Type)
-	case !target.engineBacked():
-		return nil, badRequestf("%s is an %s; link databases and caches. Apps reach each other at <name>:%d on the private network", target.Name, target.Type, appPort)
-	case prefix != "" && !envPrefixPattern.MatchString(prefix):
-		return nil, badRequestf("prefixes are uppercase letters, digits and _, e.g. CACHE")
-	}
-	existing, err := s.links(ctx, svc)
-	if err != nil {
-		return nil, err
-	}
-	newKeys := linkEnv(target, prefix)
-	for _, l := range existing {
-		for k := range linkEnv(l.target, l.Prefix) {
-			if _, clash := newKeys[k]; clash && l.Target != target.Name {
-				return nil, conflictf("%s already gets %s from %s; link with a prefix (e.g. --prefix %s) to keep both",
-					svc.Name, k, l.Target, strings.ToUpper(strings.ReplaceAll(target.Name, "-", "_")))
-			}
-		}
-	}
-	if err := s.insertLink(ctx, svc.ID, target.ID, prefix); errors.Is(err, errExists) {
-		return nil, conflictf("%s is already linked to %s", svc.Name, target.Name)
-	} else if err != nil {
-		return nil, err
-	}
-	if target.Status != svcReady {
-		return nil, nil
-	}
-	return s.release(ctx, svc, "linked "+target.Name)
-}
-
-func (s *server) handleUnlink(w http.ResponseWriter, r *http.Request) {
-	ctx := context.WithoutCancel(r.Context())
-	svc, err := s.pathService(r)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	name := r.PathValue("target")
-	target, err := s.getService(ctx, svc.env, name)
-	if err == nil {
-		err = s.deleteLink(ctx, svc.ID, target.ID)
-	}
-	if errors.Is(err, errNotFound) {
-		err = notFoundf("%s isn't linked to %s", svc.Name, name)
-	}
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	d, err := s.release(ctx, svc, "unlinked "+name)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"deployment": d})
-}
-
 // restartService starts a service again: a database's container is recreated on its
 // data (with the same retries as provisioning), an app or worker is redeployed.
 func (s *server) restartService(ctx context.Context, svc Service) (*Deployment, error) {
@@ -445,6 +241,17 @@ func (s *server) restartService(ctx context.Context, svc Service) (*Deployment, 
 	return nil, nil
 }
 
+// needRunningEngine refuses, as a conflict, a database that isn't ready or has no
+// container to run commands in.
+func needRunningEngine(svc Service) error {
+	if svc.Status != svcReady || svc.Container == "" {
+		return conflictf("%s is %s; try again once it's ready", svc.Name, svc.Status)
+	}
+	return nil
+}
+
+// handleRestart restarts a service: 202 for a database (it restarts in the background),
+// 201 with the deployment for an app or worker.
 func (s *server) handleRestart(w http.ResponseWriter, r *http.Request) {
 	svc, err := s.pathService(r)
 	var d *Deployment

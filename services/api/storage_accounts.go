@@ -1,5 +1,3 @@
-package main
-
 // Object storage accounts. With S3_ACCESS_KEY and S3_SECRET_KEY set, the platform's own
 // requests are signed with them (an admin account it creates in the store), and the store
 // stops accepting anonymous requests. Each workspace gets its own bucket and an account
@@ -9,6 +7,8 @@ package main
 //
 // Accounts are made in SeaweedFS with weed shell's s3.configure, run in its container
 // (S3_CONTAINER). Another store would take its own IAM calls here.
+
+package main
 
 import (
 	"context"
@@ -26,9 +26,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// kindStorage is what sealed workspace storage secrets are bound to.
 const kindStorage = "storage-credentials"
 
-var storageSetup sync.Mutex // one account change at a time
+// storageSetup serializes account changes: one at a time.
+var storageSetup sync.Mutex
 
 // weedShell runs one SeaweedFS shell command in the store's container.
 func weedShell(ctx context.Context, command string) error {
@@ -61,6 +63,8 @@ func ensurePlatformAccount(ctx context.Context, c *s3Credentials) error {
 	return weedShell(ctx, fmt.Sprintf("s3.configure -user=tarmac-platform -access_key=%s -secret_key=%s -actions=Admin -apply", c.AccessKey, c.SecretKey))
 }
 
+// randomKey is a random key: n uppercase hex digits if upper (an access key), or n
+// random bytes, URL-safe base64 encoded (a secret key).
 func randomKey(n int, upper bool) string {
 	b := make([]byte, n)
 	rand.Read(b)

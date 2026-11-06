@@ -1,9 +1,7 @@
-// Package engines defines the database types tarmac can provision.
-//
-// To add a database type, add one file that implements Engine and calls Register
-// in an init func. Provisioning, private networking, attaching to apps, env
-// injection, the API, CLI and dashboard all work through this interface, so
-// nothing else changes.
+// The Engine interface, its optional capabilities, and the registry of engines. Each
+// engine lives in its own file (postgres.go, mysql.go, ...) and registers itself; the
+// package documentation is in doc.go.
+
 package engines
 
 import (
@@ -40,6 +38,9 @@ type Initializer interface {
 	InitCommands(c Credentials) [][]string
 }
 
+// Engine is a database type: what it's called, how to run it, how to tell it's ready,
+// and what apps it's attached to are given to reach it. Every engine implements it;
+// what only some can do is in the optional interfaces around it.
 type Engine interface {
 	// Type is the stable identifier used in the API and CLI, e.g. "postgres".
 	Type() string
@@ -169,6 +170,9 @@ type Poolable interface {
 	PoolerContainer(c Credentials, primaryHost string, port int, s map[string]string) Container
 	// PoolerEnv returns the variables for reaching the pooler at host:port.
 	PoolerEnv(c Credentials, host string, port int) map[string]string
+	// PoolerReadyCheck, run inside the server's container, prints 1 once the pooler at
+	// poolerHost accepts connections and reaches the server through itself.
+	PoolerReadyCheck(c Credentials, poolerHost string) []string
 }
 
 // PointInTime is optionally implemented by engines that can be restored to any moment:
@@ -181,10 +185,12 @@ type PointInTime interface {
 	ArchiverImage(version string) (image, dockerfile string)
 	// Archive configures spec to archive continuously.
 	Archive(spec *Container, c Credentials, archive map[string]string)
-	// BaseBackup, run inside the container, takes a base backup.
+	// BaseBackup, run inside the container as ArchiverUser, takes a base backup.
 	BaseBackup() []string
-	// Retain, run inside the container, deletes all but the newest keep base backups and
-	// the log before them.
+	// ArchiverUser is the container user that BaseBackup and Retain run as.
+	ArchiverUser() string
+	// Retain, run inside the container as ArchiverUser, deletes all but the newest keep
+	// base backups and the log before them.
 	Retain(keep int) []string
 	// ListBackups, run with the archive's environment, prints the base backups as JSON:
 	// [{"backup_name": ..., "finish_time": ...}].
@@ -206,6 +212,8 @@ type PointInTime interface {
 	FinishRecovery(c Credentials) [][]string
 }
 
+// registry holds every registered engine by type. Engines register from init funcs, so
+// it's only written before main starts.
 var registry = map[string]Engine{}
 
 // Register makes an engine available. Call it from an init func.
@@ -241,13 +249,13 @@ func Types() []string {
 	return types
 }
 
-// Password returns a random URL-safe password.
 // ExecEnv sets an environment variable for a command run inside a container, as an
 // element at the start of the command: dockerCmd turns it into docker exec -e KEY,
 // with the value in the docker client's environment, so secrets reach the command
 // without being in any process's arguments.
 func ExecEnv(key, value string) string { return execEnvMark + key + "=" + value }
 
+// execEnvMark starts an ExecEnv element. Its NUL byte can't occur in a real argument.
 const execEnvMark = "\x00tarmac-env:"
 
 // SplitExecEnv reads an ExecEnv element.
@@ -272,12 +280,15 @@ func Redact(cmd []string) []string {
 	return out
 }
 
+// Password returns a random URL-safe password: 32 hex digits, so it's also safe inside
+// SQL and shell quotes.
 func Password() string {
 	b := make([]byte, 16)
 	rand.Read(b)
 	return hex.EncodeToString(b)
 }
 
+// hostPort joins host and port as host:port.
 func hostPort(host string, port int) string {
 	return fmt.Sprintf("%s:%d", host, port)
 }

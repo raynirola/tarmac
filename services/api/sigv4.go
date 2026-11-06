@@ -1,7 +1,7 @@
-package main
-
 // AWS Signature Version 4 for the platform's object storage requests. Bodies are sent
 // as UNSIGNED-PAYLOAD, so uploads can stream; the headers, path and query are signed.
+
+package main
 
 import (
 	"crypto/hmac"
@@ -14,11 +14,13 @@ import (
 	"time"
 )
 
+// s3Credentials are an access key pair, and the region to sign for.
 type s3Credentials struct {
 	AccessKey, SecretKey string
 	Region               string // the local store accepts any; us-east-1 by default
 }
 
+// hmacSHA256 is HMAC-SHA256 of data with key.
 func hmacSHA256(key []byte, data string) []byte {
 	h := hmac.New(sha256.New, key)
 	h.Write([]byte(data))
@@ -46,7 +48,9 @@ func signV4(req *http.Request, c s3Credentials, now time.Time) {
 	signV4Payload(req, c, now, "UNSIGNED-PAYLOAD")
 }
 
-// signV4Payload signs every header req has so far, plus host.
+// signV4Payload signs req for S3 at now, with payloadHash as the body's hash: every
+// header req has so far, plus host, and its path and query. It sets X-Amz-Date,
+// X-Amz-Content-Sha256 and Authorization.
 func signV4Payload(req *http.Request, c s3Credentials, now time.Time, payloadHash string) {
 	region := c.Region
 	if region == "" {

@@ -1,3 +1,6 @@
+// RabbitMQ, with quorum queues by default and settings applied as a policy on every
+// queue.
+
 package engines
 
 import (
@@ -6,19 +9,30 @@ import (
 	"strings"
 )
 
+// init registers RabbitMQ.
 func init() { Register(rabbitmq{}) }
 
+// rabbitmq is RabbitMQ.
 type rabbitmq struct{}
 
-func (rabbitmq) Type() string       { return "rabbitmq" }
-func (rabbitmq) Category() string   { return "queue" }
-func (rabbitmq) Name() string       { return "RabbitMQ" }
+// Type is "rabbitmq".
+func (rabbitmq) Type() string { return "rabbitmq" }
+
+// Category is "queue".
+func (rabbitmq) Category() string { return "queue" }
+
+// Name is "RabbitMQ".
+func (rabbitmq) Name() string { return "RabbitMQ" }
+
+// Versions are the supported major versions, default first.
 func (rabbitmq) Versions() []string { return []string{"4"} }
 
+// NewCredentials makes the default user.
 func (rabbitmq) NewCredentials(string) Credentials {
 	return Credentials{"user": "tarmac", "password": Password()}
 }
 
+// Container runs the Alpine image of version with the default user set.
 func (rabbitmq) Container(version string, c Credentials) Container {
 	return Container{
 		Image:   "rabbitmq:" + version + "-alpine",
@@ -31,14 +45,17 @@ func (rabbitmq) Container(version string, c Credentials) Container {
 	}
 }
 
+// ReadyCheck succeeds once the broker accepts connections on its ports.
 func (rabbitmq) ReadyCheck(Credentials) []string {
 	return []string{"rabbitmq-diagnostics", "-q", "check_port_connectivity"}
 }
 
+// URL is an amqp:// URL for the default user and vhost.
 func (rabbitmq) URL(c Credentials, host string, port int) string {
 	return fmt.Sprintf("amqp://%s:%s@%s", c["user"], c["password"], hostPort(host, port))
 }
 
+// AppEnv gives apps AMQP_URL, RABBITMQ_URL and their parts.
 func (r rabbitmq) AppEnv(c Credentials, host string, port int) map[string]string {
 	url := r.URL(c, host, port)
 	return map[string]string{
@@ -64,8 +81,11 @@ func (rabbitmq) Settings() []Setting {
 	}
 }
 
+// Configure does nothing: ApplyCommands sets everything on the running broker.
 func (rabbitmq) Configure(*Container, Credentials, map[string]string) {}
 
+// ApplyCommands makes quorum the default queue type and sets the tarmac-settings policy
+// on every queue.
 func (rabbitmq) ApplyCommands(_ Credentials, s map[string]string) [][]string {
 	def := []string{fmt.Sprintf(`"delivery-limit":%s`, s["delivery_limit"])}
 	if s["dead_letter_exchange"] != "" {

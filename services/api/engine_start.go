@@ -1,0 +1,190 @@
+// Starting a database's container: its spec from the engine (configured, and archiving
+// or recovering for point-in-time restore), on the node holding its data, on a free host
+// port, then waiting for it and setting it up. Provisioning, which retries this, is in
+// engine_services.go.
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"strings"
+	"time"
+
+	"tarmac/api/engines"
+)
+
+// engineLaunch is what startEngine works out about a database's container before it
+// runs it.
+type engineLaunch struct {
+	e          engines.Engine
+	spec       engines.Container
+	settings   map[string]string // the effective settings; nil for an engine without any
+	recovering *recovery         // set on a point-in-time restore's first start
+	ready      time.Duration     // how long the server may take to accept connections
+}
+
+// startEngine runs the engine's container on the environment's private network under
+// the service's name, with a host port for tools on this machine.
+func (s *server) startEngine(ctx context.Context, svc Service) error {
+	l, err := s.engineLaunchFor(ctx, svc)
+	if err != nil {
+		return err
+	}
+	used, err := s.usedEnginePorts(ctx)
+	if err != nil {
+		return err
+	}
+	envFile, cleanup, err := writeEnvFile(l.spec.Env)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	if err := ensureEnvNetwork(ctx, svc.env); err != nil {
+		return err
+	}
+	// A database stays on the node holding its data (nodes.go).
+	n, err := s.pinnedNode(ctx, svc)
+	if err != nil {
+		return err
+	}
+	ctx = withNode(ctx, n)
+	if strings.HasPrefix(l.spec.Image, "tarmac/") { // built here (the point-in-time archiver); a node pulls public images itself
+		if err := ensureImage(ctx, n, l.spec.Image, io.Discard); err != nil {
+			return err
+		}
+	}
+	return s.runEngineContainer(ctx, svc, l, n, envFile, used)
+}
+
+// engineLaunchFor builds svc's container spec: the engine's, configured with its
+// settings, and archiving (or recovering) for point-in-time restore. It fails for an
+// unknown engine, or when the archive can't be set up.
+func (s *server) engineLaunchFor(ctx context.Context, svc Service) (engineLaunch, error) {
+	e, ok := engines.Get(svc.Engine)
+	if !ok {
+		return engineLaunch{}, fmt.Errorf("unknown engine %q", svc.Engine)
+	}
+	l := engineLaunch{e: e, spec: e.Container(svc.Version, svc.Credentials),
+		settings: engines.Effective(e, svc.SettingOverrides), ready: engineReadyTimeout}
+	if conf, ok := e.(engines.Configurable); ok {
+		conf.Configure(&l.spec, svc.Credentials, l.settings)
+	}
+	var err error
+	if l.recovering, err = s.archiveSpec(ctx, svc, &l.spec); err != nil { // point-in-time restore (pitr.go)
+		return l, err
+	}
+	if l.recovering != nil { // fetching a base backup and replaying the log can take a while
+		l.ready = recoveryTimeout
+	}
+	return l, nil
+}
+
+// runEngineContainer runs svc's container on node n, on a random free host port (up to
+// five tries), records it, and sets it up (setUpStartedEngine).
+func (s *server) runEngineContainer(ctx context.Context, svc Service, l engineLaunch, n *node, envFile string, used map[int]bool) error {
+	container := engineContainer(svc)
+	runErr := errors.New("no free host port")
+	for range 5 {
+		port := engineHostPortMin + rand.IntN(engineHostPortMax-engineHostPortMin+1)
+		if used[port] {
+			continue
+		}
+		cpu, mem := svc.limits()
+		inst := InstanceSpec{Name: container, Image: l.spec.Image, Entrypoint: l.spec.Entrypoint, Command: l.spec.Args,
+			EnvFile: envFile, Network: envNetwork(svc.env), Aliases: []string{svc.Name},
+			Labels: []string{"tarmac.service=" + svc.ID, "tarmac.engine=" + svc.Engine},
+			Mounts: []Mount{{Volume: engineVolume(svc), Path: l.spec.DataDir}},
+			// For tools and tunnels, not other containers: loopback here; a remote node's own
+			// address, which only the platform reaches (through the SOCKS proxy).
+			Publish: &Publish{HostIP: publishIP(n), HostPort: port, Port: l.spec.Port},
+			CPU:     cpu, MemoryMB: mem, ExtraHosts: l.spec.ExtraHosts}
+		var out bytes.Buffer
+		if runErr = runner.Start(ctx, inst, &out); runErr == nil {
+			if err := s.setServiceContainer(ctx, svc.ID, container, port); err != nil {
+				return err
+			}
+			return s.setUpStartedEngine(ctx, svc, l, container)
+		}
+		runErr = fmt.Errorf("%w: %s", runErr, bytes.TrimSpace(out.Bytes()))
+	}
+	return fmt.Errorf("starting container: %w", runErr)
+}
+
+// setUpStartedEngine waits for a just-started container to accept connections, finishes
+// a point-in-time recovery, runs the engine's init commands, and applies its settings.
+func (s *server) setUpStartedEngine(ctx context.Context, svc Service, l engineLaunch, container string) error {
+	if err := waitFor(ctx, container, l.e.ReadyCheck(svc.Credentials), l.ready); err != nil {
+		return err
+	}
+	if l.recovering != nil {
+		if err := s.finishRecovery(ctx, svc, container); err != nil {
+			return err
+		}
+	}
+	if init, ok := l.e.(engines.Initializer); ok {
+		for _, cmd := range init.InitCommands(svc.Credentials) {
+			if err := waitEngineReady(ctx, container, cmd); err != nil {
+				return fmt.Errorf("initializing: %w", err)
+			}
+		}
+	}
+	return applyStartSettings(ctx, svc, l, container)
+}
+
+// applyStartSettings applies a Configurable engine's settings to its just-started
+// server, and restarts it once if some only take effect on a restart (Restarter).
+func applyStartSettings(ctx context.Context, svc Service, l engineLaunch, container string) error {
+	conf, ok := l.e.(engines.Configurable)
+	if !ok {
+		return nil
+	}
+	if err := runInContainer(ctx, container, conf.ApplyCommands(svc.Credentials, l.settings)); err != nil {
+		return fmt.Errorf("applying settings: %w", err)
+	}
+	// Settings only read at startup (new data, an upgrade): restart once for them.
+	r, ok := l.e.(engines.Restarter)
+	if !ok {
+		return nil
+	}
+	if out, err := runner.ExecOutput(ctx, container, r.PendingRestart(svc.Credentials)); err == nil && out == "t" {
+		if err := runner.Restart(ctx, container); err != nil {
+			return fmt.Errorf("restarting for settings: %w", err)
+		}
+		if err := waitFor(ctx, container, l.e.ReadyCheck(svc.Credentials), l.ready); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// waitEngineReady runs check in the container until it succeeds, for up to
+// engineReadyTimeout (see waitFor).
+func waitEngineReady(ctx context.Context, container string, check []string) error {
+	return waitFor(ctx, container, check, engineReadyTimeout)
+}
+
+// waitFor runs check in the container until it succeeds, the container stops, or timeout.
+func waitFor(ctx context.Context, container string, check []string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if runner.Exec(ctx, container, check, io.Discard) == nil {
+			return nil
+		}
+		st, err := runner.State(ctx, container)
+		if err != nil {
+			return err
+		}
+		if st.Status == "exited" || st.Status == "dead" {
+			var logs bytes.Buffer
+			runner.Logs(ctx, container, 20, false, &logs)
+			return fmt.Errorf("exited during startup: %s", strings.TrimSpace(logs.String()))
+		}
+		time.Sleep(time.Second)
+	}
+	return fmt.Errorf("not ready after %s", timeout)
+}

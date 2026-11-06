@@ -1,3 +1,5 @@
+// S3-compatible object storage, with SeaweedFS: one bucket per service.
+
 package engines
 
 import (
@@ -5,16 +7,25 @@ import (
 	"strings"
 )
 
+// init registers SeaweedFS.
 func init() { Register(seaweedfs{}) }
 
 // seaweedfs is S3-compatible object storage with one bucket per service.
 type seaweedfs struct{}
 
-func (seaweedfs) Type() string       { return "seaweedfs" }
-func (seaweedfs) Category() string   { return "storage" }
-func (seaweedfs) Name() string       { return "S3-compatible object storage (SeaweedFS)" }
+// Type is "seaweedfs".
+func (seaweedfs) Type() string { return "seaweedfs" }
+
+// Category is "storage".
+func (seaweedfs) Category() string { return "storage" }
+
+// Name says what it is before what runs it.
+func (seaweedfs) Name() string { return "S3-compatible object storage (SeaweedFS)" }
+
+// Versions are the supported versions, default first.
 func (seaweedfs) Versions() []string { return []string{"4.50"} }
 
+// NewCredentials makes an access key pair and names the bucket after the service.
 func (seaweedfs) NewCredentials(name string) Credentials {
 	bucket := strings.ToLower(name)
 	if len(bucket) < 3 { // S3 bucket names are 3-63 characters
@@ -23,11 +34,12 @@ func (seaweedfs) NewCredentials(name string) Credentials {
 	return Credentials{"access_key": "tarmac" + Password()[:12], "secret_key": Password(), "bucket": bucket}
 }
 
-// The S3 gateway reads its credentials from a JSON file, written from the environment at start.
+// seaweedS3Config starts the server. Its S3 gateway reads its credentials from a JSON file, written from the environment at start.
 const seaweedS3Config = `printf '{"identities":[{"name":"tarmac","credentials":[{"accessKey":"%s","secretKey":"%s"}],` +
 	`"actions":["Admin","Read","Write","List","Tagging"]}]}' "$S3_ACCESS_KEY" "$S3_SECRET_KEY" > /etc/tarmac-s3.json && ` +
 	`exec weed server -dir=/data -ip.bind=0.0.0.0 -s3 -s3.port=8333 -s3.config=/etc/tarmac-s3.json`
 
+// Container runs a single SeaweedFS server with its S3 gateway on port 8333.
 func (seaweedfs) Container(version string, c Credentials) Container {
 	return Container{
 		Image:      "chrislusf/seaweedfs:" + version,
@@ -39,6 +51,7 @@ func (seaweedfs) Container(version string, c Credentials) Container {
 	}
 }
 
+// ReadyCheck succeeds once the S3 port accepts connections.
 func (seaweedfs) ReadyCheck(Credentials) []string {
 	return []string{"nc", "-z", "127.0.0.1", "8333"}
 }
@@ -50,10 +63,13 @@ func (seaweedfs) InitCommands(c Credentials) [][]string {
 		"echo 's3.bucket.list'" + shell + " | grep -qw " + c["bucket"]}}
 }
 
+// URL is the S3 endpoint; credentials and bucket are separate variables.
 func (seaweedfs) URL(_ Credentials, host string, port int) string {
 	return fmt.Sprintf("http://%s", hostPort(host, port))
 }
 
+// AppEnv gives apps the endpoint, bucket and keys under the AWS SDKs' names, and
+// Laravel's s3 disk's.
 func (s seaweedfs) AppEnv(c Credentials, host string, port int) map[string]string {
 	endpoint := s.URL(c, host, port)
 	return map[string]string{
@@ -69,7 +85,7 @@ func (s seaweedfs) AppEnv(c Credentials, host string, port int) map[string]strin
 	}
 }
 
-// object_ttl is the bucket's lifecycle rule: objects written after it's set are deleted
+// Settings are the bucket's lifecycle rule, object_ttl: objects written after it's set are deleted
 // once they're that old. SeaweedFS applies TTLs when objects are written, so existing
 // objects keep the TTL they were written with.
 func (seaweedfs) Settings() []Setting {
@@ -78,8 +94,10 @@ func (seaweedfs) Settings() []Setting {
 	}
 }
 
+// Configure does nothing: ApplyCommands sets everything on the running server.
 func (seaweedfs) Configure(*Container, Credentials, map[string]string) {}
 
+// ApplyCommands sets or removes the bucket's TTL with weed shell's fs.configure.
 func (seaweedfs) ApplyCommands(c Credentials, s map[string]string) [][]string {
 	rule := "fs.configure -locationPrefix=/buckets/" + c["bucket"] + "/ -delete -apply"
 	if ttl := s["object_ttl"]; ttl != "" {

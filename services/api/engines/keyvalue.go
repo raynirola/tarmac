@@ -1,3 +1,6 @@
+// Redis and Valkey: one engine type serving both, since Valkey is Redis's open-source
+// fork with the same server, protocol and settings.
+
 package engines
 
 import (
@@ -5,6 +8,7 @@ import (
 	"strconv"
 )
 
+// init registers Valkey and Redis.
 func init() {
 	Register(keyValue{typ: "valkey", name: "Valkey (Redis-compatible)", image: "valkey/valkey", server: "valkey-server", cli: "valkey-cli", versions: []string{"8"}})
 	Register(keyValue{typ: "redis", name: "Redis", image: "redis", server: "redis-server", cli: "redis-cli", versions: []string{"8", "7"}})
@@ -17,18 +21,28 @@ type keyValue struct {
 	versions                      []string
 }
 
-func (k keyValue) Type() string       { return k.typ }
-func (keyValue) Category() string     { return "cache" }
-func (k keyValue) Name() string       { return k.name }
+// Type is "valkey" or "redis".
+func (k keyValue) Type() string { return k.typ }
+
+// Category is "cache".
+func (keyValue) Category() string { return "cache" }
+
+// Name is the server's human-readable name.
+func (k keyValue) Name() string { return k.name }
+
+// Versions are the server's supported major versions, default first.
 func (k keyValue) Versions() []string { return k.versions }
 
 // CLI is the server's command-line client, inside its container.
 func (k keyValue) CLI() string { return k.cli }
 
+// NewCredentials makes the server's password; there's no user or database name.
 func (keyValue) NewCredentials(string) Credentials {
 	return Credentials{"password": Password()}
 }
 
+// Container runs the Alpine image of version with the password set and append-only
+// persistence on.
 func (k keyValue) Container(version string, c Credentials) Container {
 	return Container{
 		Image:   k.image + ":" + version + "-alpine",
@@ -52,18 +66,22 @@ func (k keyValue) auth(c Credentials) []string {
 	return []string{ExecEnv("REDISCLI_AUTH", c["password"]), ExecEnv("VALKEYCLI_AUTH", c["password"])}
 }
 
+// BuildHints add PHP's redis extension.
 func (keyValue) BuildHints() map[string]string {
 	return map[string]string{"RAILPACK_PHP_EXTENSIONS": "redis"}
 }
 
+// ReadyCheck pings the server with its client.
 func (k keyValue) ReadyCheck(c Credentials) []string {
 	return append(k.auth(c), k.cli, "ping")
 }
 
+// URL is a redis:// URL for the default user.
 func (keyValue) URL(c Credentials, host string, port int) string {
 	return fmt.Sprintf("redis://default:%s@%s", c["password"], hostPort(host, port))
 }
 
+// AppEnv gives apps REDIS_URL and its parts.
 func (k keyValue) AppEnv(c Credentials, host string, port int) map[string]string {
 	return map[string]string{
 		"REDIS_URL":      k.URL(c, host, port),
@@ -73,6 +91,7 @@ func (k keyValue) AppEnv(c Credentials, host string, port int) map[string]string
 	}
 }
 
+// Settings are the memory limit, what's evicted at it, and how data persists.
 func (keyValue) Settings() []Setting {
 	return []Setting{
 		{Key: "maxmemory", Description: "memory limit before eviction, e.g. 256mb (0 = no limit)", Default: "0", Pattern: `^(0|[0-9]+(kb|mb|gb))$`},
@@ -83,6 +102,7 @@ func (keyValue) Settings() []Setting {
 	}
 }
 
+// Configure puts the settings in the server's arguments, after the fixed ones.
 func (keyValue) Configure(spec *Container, _ Credentials, s map[string]string) {
 	spec.Args = append(spec.Args[:kvArgs:kvArgs], "--maxmemory", s["maxmemory"], "--maxmemory-policy", s["maxmemory-policy"])
 	switch s["persistence"] {
@@ -99,7 +119,7 @@ func (keyValue) Configure(spec *Container, _ Credentials, s map[string]string) {
 // recreates the container (with its data) to keep them across restarts.
 func (keyValue) ApplyCommands(Credentials, map[string]string) [][]string { return nil }
 
-// Backups are RDB snapshots, streamed by the client from the server.
+// BackupCommand streams an RDB snapshot from the server through its client.
 func (k keyValue) BackupCommand(c Credentials) []string {
 	return append(k.auth(c), k.cli, "--rdb", "-")
 }
@@ -116,6 +136,7 @@ mv /data/dump.rdb.restoring /data/dump.rdb
 if [ "$(`+cli+` CONFIG GET appendonly | tail -1)" = yes ]; then `+cli+` BGREWRITEAOF >/dev/null; fi`)
 }
 
+// BackupExtension is "rdb".
 func (keyValue) BackupExtension() string { return "rdb" }
 
 // UpgradesInPlace: a newer server reads an older one's data files, so a major upgrade
