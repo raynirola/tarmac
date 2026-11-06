@@ -1,9 +1,9 @@
-package main
-
 // Password resets. Asking for one always looks the same, whether or not the email has an
 // account, so it can't be used to find out who's signed up. A reset link (tmr_...) works
 // once, for an hour; using it sets the new password and ends the user's dashboard
 // sessions. API tokens keep working, so CI isn't broken by a forgotten password.
+
+package main
 
 import (
 	"context"
@@ -16,6 +16,8 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+// Password reset settings: how long a link works, how many an account gets an hour,
+// and what links and tokens look like.
 const (
 	resetLifetime  = time.Hour
 	resetsPerHour  = 3 // per account; more requests are quietly dropped

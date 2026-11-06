@@ -1,6 +1,6 @@
-package main
-
 // Workspaces, members and invitations.
+
+package main
 
 import (
 	"context"
@@ -12,8 +12,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// invitationLifetime is how long an invitation link works.
 const invitationLifetime = 7 * 24 * time.Hour
 
+// Member is a member of a workspace, with their role there.
 type Member struct {
 	UserID    string    `json:"user_id"`
 	Email     string    `json:"email"`
@@ -22,6 +24,8 @@ type Member struct {
 	CreatedAt time.Time `json:"joined_at"`
 }
 
+// Invitation is a pending invitation to a workspace. Its link (Token, URL) is only
+// returned when it's created.
 type Invitation struct {
 	ID        string    `json:"id"`
 	Email     string    `json:"email"`
@@ -114,6 +118,7 @@ func (s *server) acceptInvitation(ctx context.Context, u User, token string) (Wo
 	return w, err
 }
 
+// members lists a workspace's members, earliest to join first.
 func (s *server) members(ctx context.Context, wsID string) ([]Member, error) {
 	rows, err := s.db.Query(ctx,
 		`SELECT u.id, u.email, u.name, m.role, m.created_at FROM memberships m JOIN users u ON u.id = m.user_id
@@ -127,6 +132,8 @@ func (s *server) members(ctx context.Context, wsID string) ([]Member, error) {
 	})
 }
 
+// invitations lists a workspace's pending invitations that haven't expired, oldest
+// first.
 func (s *server) invitations(ctx context.Context, wsID string) ([]Invitation, error) {
 	rows, err := s.db.Query(ctx,
 		`SELECT id, email, role, created_at, expires_at FROM invitations
@@ -230,8 +237,7 @@ func (s *server) memberID(ctx context.Context, idOrEmail string) (string, error)
 	return id, err
 }
 
-// --- handlers
-
+// handleListWorkspaces lists the signed-in user's workspaces.
 func (s *server) handleListWorkspaces(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	workspaces, err := s.workspacesFor(r.Context(), p.User.ID)
@@ -242,6 +248,7 @@ func (s *server) handleListWorkspaces(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, workspaces)
 }
 
+// handleCreateWorkspace creates a workspace {"name"} owned by the signed-in user.
 func (s *server) handleCreateWorkspace(w http.ResponseWriter, r *http.Request) {
 	var req struct{ Name string }
 	if err := decodeJSON(r, &req); err != nil {
@@ -261,6 +268,7 @@ func (s *server) handleCreateWorkspace(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, ws)
 }
 
+// handleUpdateWorkspace renames the current workspace {"name"}; it needs an admin.
 func (s *server) handleUpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 	var req struct{ Name string }
 	if err := decodeJSON(r, &req); err != nil {
@@ -278,6 +286,7 @@ func (s *server) handleUpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// handleMembers lists the workspace's members and, for admins, its pending invitations.
 func (s *server) handleMembers(w http.ResponseWriter, r *http.Request) {
 	members, err := s.members(r.Context(), wsFrom(r.Context()))
 	if err != nil {
@@ -294,6 +303,7 @@ func (s *server) handleMembers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"members": members, "invitations": invites})
 }
 
+// handleInvite invites {"email", "role"} to the workspace.
 func (s *server) handleInvite(w http.ResponseWriter, r *http.Request) {
 	var req struct{ Email, Role string }
 	if err := decodeJSON(r, &req); err != nil {
@@ -310,6 +320,7 @@ func (s *server) handleInvite(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, inv)
 }
 
+// handleRevokeInvite revokes a pending invitation; it needs an admin.
 func (s *server) handleRevokeInvite(w http.ResponseWriter, r *http.Request) {
 	err := need(r.Context(), roleAdmin)
 	if err == nil {
@@ -326,6 +337,8 @@ func (s *server) handleRevokeInvite(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// handleAcceptInvite adds the signed-in user to the workspace of an invitation
+// {"token"}.
 func (s *server) handleAcceptInvite(w http.ResponseWriter, r *http.Request) {
 	var req struct{ Token string }
 	if err := decodeJSON(r, &req); err != nil {

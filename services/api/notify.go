@@ -1,5 +1,3 @@
-package main
-
 // Notifications: a workspace's channels get its events (deploys, approvals, alerts,
 // failed job runs and backups). A channel is a Slack incoming webhook, which gets a
 // readable message, or a generic webhook, which gets JSON signed with the channel's
@@ -13,39 +11,36 @@ package main
 // three attempts, then it's recorded as failed. Webhooks can't reach private or loopback
 // addresses unless WEBHOOK_ALLOW_PRIVATE=true (development), so a channel can't be used
 // to probe the platform's own network.
+//
+// This file holds channels, events and their handlers; sending them is in
+// notify_deliver.go.
+
+package main
 
 import (
-	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
-	"sync"
-	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
-// Events a channel can subscribe to.
+// notificationEvents are the events a channel can subscribe to.
 var notificationEvents = []string{
 	"deploy.succeeded", "deploy.failed", "deploy.awaiting_approval", "deploy.approved", "deploy.rejected",
 	"alert.firing", "alert.resolved", "job.failed", "backup.failed", "database.failover", "volume.full",
 }
 
+// deliveryBackoff is how long to wait before each delivery attempt.
 var deliveryBackoff = []time.Duration{0, 2 * time.Second, 10 * time.Second}
 
+// Channel is a workspace's notification channel, as its admins see it.
 type Channel struct {
 	ID         string     `json:"id"`
 	Name       string     `json:"name"`
@@ -58,6 +53,7 @@ type Channel struct {
 	Deliveries []Delivery `json:"deliveries,omitempty"`
 }
 
+// Delivery is one event sent to one channel, and how it went.
 type Delivery struct {
 	ID       int64     `json:"id"`
 	Event    string    `json:"event"`
@@ -68,6 +64,7 @@ type Delivery struct {
 	At       time.Time `json:"at"`
 }
 
+// OK reports whether the receiver accepted the delivery (a 2xx status).
 func (d Delivery) OK() bool { return d.Status >= 200 && d.Status < 300 }
 
 // event is something that happened, for the channels that want it.
@@ -85,28 +82,8 @@ type event struct {
 	projectID   string
 }
 
-// webhookClient refuses private destinations (unless allowed) at connect time, so DNS
-// tricks and redirects can't get around it, and doesn't follow redirects.
-var webhookClient = &http.Client{
-	Timeout: 10 * time.Second,
-	Transport: &http.Transport{
-		Proxy: nil,
-		DialContext: (&net.Dialer{Timeout: 5 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
-			if env("WEBHOOK_ALLOW_PRIVATE", "") == "true" {
-				return nil
-			}
-			host, _, _ := net.SplitHostPort(address)
-			ip := net.ParseIP(host)
-			if ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-				ip.IsUnspecified() || ip.IsMulticast() || ip.Equal(net.IPv4bcast) {
-				return fmt.Errorf("webhooks can't reach %s (a private address)", host)
-			}
-			return nil
-		}}).DialContext,
-	},
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-}
-
+// checkWebhookURL fails with a 400 error unless raw is an http(s) URL with a host and
+// no credentials.
 func checkWebhookURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
@@ -127,15 +104,18 @@ func maskURL(raw string) string {
 	return u.Scheme + "://" + u.Host + "/…"
 }
 
-// --- store
-
+// channelCols are the columns scanChannel reads, from notification_channels c joined
+// to its project p.
 const channelCols = `c.id, c.name, c.kind, c.url, c.events, COALESCE(p.slug, ''), c.created_at`
 
+// scanChannel reads a row of channelCols; the URL is left sealed.
 func scanChannel(row pgx.CollectableRow) (Channel, error) {
 	var c Channel
 	return c, row.Scan(&c.ID, &c.Name, &c.Kind, &c.URL, &c.Events, &c.Project, &c.CreatedAt)
 }
 
+// channels lists a workspace's channels, oldest first, with masked URLs and their five
+// latest deliveries.
 func (s *server) channels(ctx context.Context, wsID string) ([]Channel, error) {
 	rows, err := s.db.Query(ctx, `SELECT `+channelCols+` FROM notification_channels c LEFT JOIN projects p ON p.id = c.project_id
 		WHERE c.workspace_id = $1 ORDER BY c.created_at`, wsID)
@@ -159,6 +139,7 @@ func (s *server) channels(ctx context.Context, wsID string) ([]Channel, error) {
 	return chans, nil
 }
 
+// deliveries lists a channel's latest deliveries, newest first, up to limit.
 func (s *server) deliveries(ctx context.Context, channelID string, limit int) ([]Delivery, error) {
 	rows, err := s.db.Query(ctx, `SELECT id, event, summary, status, error, attempts, at FROM notification_deliveries
 		WHERE channel_id = $1 ORDER BY id DESC LIMIT $2`, channelID, limit)
@@ -171,6 +152,7 @@ func (s *server) deliveries(ctx context.Context, channelID string, limit int) ([
 	})
 }
 
+// channelRequest is the body of POST /v1/workspace/notifications.
 type channelRequest struct {
 	Name    string   `json:"name"`
 	URL     string   `json:"url"`
@@ -179,35 +161,19 @@ type channelRequest struct {
 	Project string   `json:"project"` // empty: all
 }
 
+// addChannel adds a channel to the current workspace; it needs an admin. A webhook gets
+// a signing secret, returned once in the Channel. A name that's taken is a 409 error.
 func (s *server) addChannel(ctx context.Context, req channelRequest) (Channel, error) {
 	if err := need(ctx, roleAdmin); err != nil {
 		return Channel{}, err
 	}
-	req.URL = strings.TrimSpace(req.URL)
-	if err := checkWebhookURL(req.URL); err != nil {
+	req, err := checkChannelRequest(req)
+	if err != nil {
 		return Channel{}, err
 	}
-	if req.Kind == "" {
-		req.Kind = "webhook"
-		if u, _ := url.Parse(req.URL); u.Host == "hooks.slack.com" {
-			req.Kind = "slack"
-		}
-	}
-	if req.Kind != "webhook" && req.Kind != "slack" {
-		return Channel{}, badRequestf("channel kinds: webhook, slack")
-	}
-	if req.Name = strings.TrimSpace(req.Name); req.Name == "" {
-		req.Name = req.Kind
-	}
-	events := []string{}
-	for _, e := range req.Events {
-		if e = strings.TrimSpace(e); e == "" {
-			continue
-		}
-		if !slices.Contains(notificationEvents, e) {
-			return Channel{}, badRequestf("unknown event %q; events: %s", e, strings.Join(notificationEvents, ", "))
-		}
-		events = append(events, e)
+	events, err := channelEvents(req.Events)
+	if err != nil {
+		return Channel{}, err
 	}
 	var projectID *string
 	if req.Project != "" {
@@ -240,6 +206,46 @@ func (s *server) addChannel(ctx context.Context, req channelRequest) (Channel, e
 	return c, err
 }
 
+// checkChannelRequest validates a channel's URL and kind, and fills in what's left out:
+// the kind from the URL (Slack's, or a webhook), and the name from the kind.
+func checkChannelRequest(req channelRequest) (channelRequest, error) {
+	req.URL = strings.TrimSpace(req.URL)
+	if err := checkWebhookURL(req.URL); err != nil {
+		return req, err
+	}
+	if req.Kind == "" {
+		req.Kind = "webhook"
+		if u, _ := url.Parse(req.URL); u.Host == "hooks.slack.com" {
+			req.Kind = "slack"
+		}
+	}
+	if _, ok := channelKinds[req.Kind]; !ok {
+		return req, badRequestf("channel kinds: webhook, slack")
+	}
+	if req.Name = strings.TrimSpace(req.Name); req.Name == "" {
+		req.Name = req.Kind
+	}
+	return req, nil
+}
+
+// channelEvents validates the events a channel asks for, dropping blanks; none means
+// all of them.
+func channelEvents(names []string) ([]string, error) {
+	events := []string{}
+	for _, e := range names {
+		if e = strings.TrimSpace(e); e == "" {
+			continue
+		}
+		if !slices.Contains(notificationEvents, e) {
+			return nil, badRequestf("unknown event %q; events: %s", e, strings.Join(notificationEvents, ", "))
+		}
+		events = append(events, e)
+	}
+	return events, nil
+}
+
+// removeChannel removes a channel of the current workspace by ID or name; it needs an
+// admin.
 func (s *server) removeChannel(ctx context.Context, id string) error {
 	if err := need(ctx, roleAdmin); err != nil {
 		return err
@@ -251,140 +257,7 @@ func (s *server) removeChannel(ctx context.Context, id string) error {
 	return err
 }
 
-// --- sending
-
-// emit sends an event to every channel that wants it, in the background.
-func (s *server) emit(ev event) {
-	if ev.At.IsZero() {
-		ev.At = time.Now().UTC()
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		if ev.Workspace == "" {
-			s.db.QueryRow(ctx, `SELECT slug FROM workspaces WHERE id = $1`, ev.workspaceID).Scan(&ev.Workspace)
-		}
-		rows, err := s.db.Query(ctx, `SELECT c.id, c.kind, c.url, c.secret FROM notification_channels c
-			WHERE c.workspace_id = $1 AND (c.project_id IS NULL OR c.project_id = $2) AND (c.events = '{}' OR $3 = ANY (c.events))`,
-			ev.workspaceID, ev.projectID, ev.Name)
-		if err != nil {
-			slog.Warn("loading notification channels", "err", err)
-			return
-		}
-		type target struct{ id, kind, url, secret string }
-		targets, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (target, error) {
-			var t target
-			if err := row.Scan(&t.id, &t.kind, &t.url, &t.secret); err != nil {
-				return t, err
-			}
-			return t, s.openChannel(ctx, ev.workspaceID, &t.url, &t.secret)
-		})
-		if err != nil {
-			slog.Warn("loading notification channels", "err", err)
-			return
-		}
-		var wg sync.WaitGroup
-		for _, t := range targets {
-			wg.Go(func() { s.deliver(ctx, t.id, t.kind, t.url, t.secret, ev, deliveryBackoff) })
-		}
-		wg.Wait() // ctx ends when this returns
-	}()
-}
-
-// deliver sends one event to one channel, retrying, and records how it went.
-func (s *server) deliver(ctx context.Context, channelID, kind, target, secret string, ev event, backoff []time.Duration) Delivery {
-	d := Delivery{Event: ev.Name, Summary: ev.Text, At: time.Now().UTC()}
-	if err := s.db.QueryRow(ctx, `INSERT INTO notification_deliveries (channel_id, event, summary) VALUES ($1, $2, $3) RETURNING id`,
-		channelID, ev.Name, ev.Text).Scan(&d.ID); err != nil {
-		slog.Warn("recording notification", "channel", channelID, "err", err)
-	}
-	body := webhookBody(kind, ev)
-	for _, wait := range backoff {
-		select {
-		case <-time.After(wait):
-		case <-ctx.Done():
-			d.Error = ctx.Err().Error()
-			return s.recordDelivery(d)
-		}
-		d.Attempts++
-		d.Status, d.Error = s.post(ctx, kind, target, secret, ev.Name, d.ID, body)
-		if d.OK() || (d.Status >= 400 && d.Status < 500 && d.Status != http.StatusTooManyRequests) {
-			break // delivered, or the receiver refused it; retrying won't help
-		}
-	}
-	if !d.OK() {
-		slog.Warn("notification not delivered", "channel", channelID, "event", ev.Name, "status", d.Status, "err", d.Error)
-	}
-	return s.recordDelivery(d)
-}
-
-func (s *server) recordDelivery(d Delivery) Delivery {
-	if d.ID != 0 {
-		s.db.Exec(context.Background(), `UPDATE notification_deliveries SET status = $2, error = $3, attempts = $4 WHERE id = $1`,
-			d.ID, d.Status, d.Error, d.Attempts)
-	}
-	return d
-}
-
-func (s *server) post(ctx context.Context, kind, target, secret, name string, deliveryID int64, body []byte) (int, string) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
-	if err != nil {
-		return 0, err.Error()
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "tarmac-webhooks/1")
-	if kind == "webhook" {
-		mac := hmac.New(sha256.New, []byte(secret))
-		mac.Write(body)
-		req.Header.Set("X-Tarmac-Event", name)
-		req.Header.Set("X-Tarmac-Delivery", strconv.FormatInt(deliveryID, 10))
-		req.Header.Set("X-Tarmac-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
-	}
-	resp, err := webhookClient.Do(req)
-	if err != nil {
-		var uerr *url.Error
-		if errors.As(err, &uerr) {
-			err = uerr.Err // drop the URL: for Slack it's the credential
-		}
-		return 0, err.Error()
-	}
-	defer resp.Body.Close()
-	msg := ""
-	if resp.StatusCode >= 300 {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 200))
-		msg = strings.TrimSpace(string(b))
-	}
-	return resp.StatusCode, msg
-}
-
-func webhookBody(kind string, ev event) []byte {
-	if kind == "slack" {
-		text := ev.Text
-		if ev.URL != "" {
-			text += " <" + ev.URL + "|View>"
-		}
-		b, _ := json.Marshal(map[string]string{"text": slackIcon(ev.Name) + " " + text})
-		return b
-	}
-	b, _ := json.Marshal(ev)
-	return b
-}
-
-func slackIcon(name string) string {
-	switch {
-	case strings.HasSuffix(name, ".failed"), name == "alert.firing", name == "deploy.rejected":
-		return ":red_circle:"
-	case name == "deploy.awaiting_approval":
-		return ":hourglass:"
-	case name == "test":
-		return ":wave:"
-	default:
-		return ":large_green_circle:"
-	}
-}
-
-// --- events from around the platform
-
+// serviceEvent is an event about svc, linking to the dashboard path link.
 func (s *server) serviceEvent(svc Service, name, text, link string, data map[string]any) event {
 	return event{Name: name, Text: fmt.Sprintf("%s/%s/%s: %s", svc.env.project.Name, svc.env.Name, svc.Name, text),
 		Project: svc.env.project.Name, Environment: svc.env.Name, Service: svc.Name, URL: s.dashboardURL + link, Data: data,
@@ -414,8 +287,7 @@ func actor(ctx context.Context) string {
 	return "the platform"
 }
 
-// --- handlers
-
+// handleListChannels lists the workspace's channels and the events they can get.
 func (s *server) handleListChannels(w http.ResponseWriter, r *http.Request) {
 	chans, err := s.channels(r.Context(), wsFrom(r.Context()))
 	if err != nil {
@@ -425,6 +297,7 @@ func (s *server) handleListChannels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"channels": chans, "events": notificationEvents})
 }
 
+// handleAddChannel adds a channel from a channelRequest.
 func (s *server) handleAddChannel(w http.ResponseWriter, r *http.Request) {
 	var req channelRequest
 	if err := decodeJSON(r, &req); err != nil {
@@ -441,6 +314,7 @@ func (s *server) handleAddChannel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, c)
 }
 
+// handleRemoveChannel removes a channel by ID or name.
 func (s *server) handleRemoveChannel(w http.ResponseWriter, r *http.Request) {
 	if err := s.removeChannel(r.Context(), r.PathValue("id")); err != nil {
 		writeErr(w, err)
@@ -471,6 +345,7 @@ func (s *server) testChannel(ctx context.Context, id string) (Delivery, error) {
 	return s.deliver(ctx, id, kind, target, secret, ev, deliveryBackoff[:1]), nil
 }
 
+// handleTestChannel sends a channel a test event and returns how it went.
 func (s *server) handleTestChannel(w http.ResponseWriter, r *http.Request) {
 	d, err := s.testChannel(r.Context(), r.PathValue("id"))
 	if err != nil {

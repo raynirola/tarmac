@@ -1,3 +1,6 @@
+// Database migrations: the SQL files in migrations/, embedded in the binary and applied
+// in order at start-up.
+
 package main
 
 import (
@@ -12,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// migrationFiles are the migrations, named NNN_name.sql.
+//
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 

@@ -1,3 +1,7 @@
+// The resource model: projects, environments, services, deployments and their parts
+// (links, replicas, volumes, job runs), and the statuses they go through. Their
+// storage is in store*.go.
+
 package main
 
 import (
@@ -15,6 +19,8 @@ const (
 	typeCron   = "cron"   // runs to completion on a schedule; each execution is a job run
 )
 
+// runsCode reports whether a service type runs the user's code: an app, worker or
+// scheduled job.
 func runsCode(typ string) bool { return typ == typeApp || typ == typeWorker || typ == typeCron }
 
 // Deployment statuses.
@@ -30,6 +36,8 @@ const (
 	statusRejected   = "rejected"
 )
 
+// inProgress reports whether a deployment status is one a deploy passes through on its
+// way to live or failed.
 func inProgress(status string) bool {
 	return status == statusQueued || status == statusBuilding || status == statusDeploying
 }
@@ -45,6 +53,7 @@ const (
 // defaultEnvName is the first environment's name when a project is created without one.
 const defaultEnvName = "production"
 
+// Project is a workspace's project: its environments, with their services.
 type Project struct {
 	ID           string        `json:"id"`
 	WorkspaceID  string        `json:"-"`
@@ -67,6 +76,9 @@ type Environment struct {
 	project   Project
 }
 
+// Service is an app, worker or scheduled job, or an engine-backed service (a database,
+// cache, queue or bucket), in an environment. The fields from Project on are filled
+// in by describe, not stored.
 type Service struct {
 	ID               string              `json:"id"`
 	Name             string              `json:"name"`
@@ -127,6 +139,8 @@ type Service struct {
 	env Environment
 }
 
+// engineBacked reports whether the service is run by an engine (a database, cache,
+// queue or bucket) rather than from the user's code.
 func (s Service) engineBacked() bool { return s.Engine != "" }
 
 // listenPort is the port an app's containers listen on.
@@ -147,6 +161,8 @@ type DeployConfig struct {
 	PreDeploy    string            `json:"pre_deploy,omitempty"`
 }
 
+// Deployment is one deploy of an app, worker or job: what it runs, with what config,
+// and how far it got. Its service's names come with it.
 type Deployment struct {
 	ID           string       `json:"id"`
 	ServiceID    string       `json:"service_id"`
@@ -227,6 +243,7 @@ func (v Volume) Size() string {
 	return fmt.Sprintf("%d MB", v.SizeMB)
 }
 
+// volumeName is a volume's Docker name, from its ID, which never changes.
 func volumeName(v Volume) string { return "tarmac-" + v.ID }
 
 // Job run statuses.

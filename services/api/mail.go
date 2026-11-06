@@ -1,8 +1,8 @@
-package main
-
 // Email: invitations and password resets. Mail goes to an SMTP server (SMTP_ADDR); in
 // development that's Mailpit from compose.yaml, which catches everything and shows it at
 // http://localhost:8025. SMTP_ADDR=off logs messages instead of sending them.
+
+package main
 
 import (
 	"bytes"
@@ -16,6 +16,7 @@ import (
 	"time"
 )
 
+// mailer sends email through an SMTP server, or only logs it when addr is "off".
 type mailer struct {
 	addr     string // host:port, or "off"
 	from     mail.Address
@@ -23,6 +24,8 @@ type mailer struct {
 	password string
 }
 
+// newMailer configures mail from SMTP_ADDR, SMTP_USERNAME, SMTP_PASSWORD and MAIL_FROM;
+// a MAIL_FROM that isn't an address is fatal.
 func newMailer() mailer {
 	from, err := mail.ParseAddress(env("MAIL_FROM", "tarmac <no-reply@tarmac.localhost>"))
 	if err != nil {
@@ -32,6 +35,7 @@ func newMailer() mailer {
 		username: env("SMTP_USERNAME", ""), password: env("SMTP_PASSWORD", "")}
 }
 
+// enabled reports whether mail is sent (SMTP_ADDR isn't "off").
 func (m mailer) enabled() bool { return m.addr != "off" }
 
 // send delivers a plain-text message to one address. Callers validate to; the subject
@@ -69,6 +73,8 @@ func (m mailer) sendAsync(to, subject, body string) {
 	}()
 }
 
+// inviteEmail is the subject and body of an invitation to workspace, as role, from
+// inviter.
 func inviteEmail(inviter, workspace, role, link string) (subject, body string) {
 	return fmt.Sprintf("%s invited you to %s on tarmac", inviter, workspace),
 		fmt.Sprintf(`%s invited you to join %s on tarmac, as %s.
@@ -84,6 +90,7 @@ If you weren't expecting this, you can ignore it.
 `, inviter, workspace, role, link, link)
 }
 
+// resetEmail is the subject and body of a password reset email with its link.
 func resetEmail(link string) (subject, body string) {
 	return "Reset your tarmac password",
 		fmt.Sprintf(`Someone (hopefully you) asked to reset the password for this tarmac account.
