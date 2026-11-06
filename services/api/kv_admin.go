@@ -118,6 +118,11 @@ func kvCommand(ctx context.Context, svc Service, args ...string) (string, error)
 
 func (s *server) keyValueStats(ctx context.Context, svc Service) (KVStats, error) {
 	var st KVStats
+	slowlog := make(chan string, 1) // asked alongside INFO: each is a round trip
+	go func() {
+		n, _ := kvCommand(ctx, svc, "SLOWLOG", "LEN")
+		slowlog <- n
+	}()
 	out, err := kvCommand(ctx, svc, "INFO", "all")
 	if err != nil {
 		return st, err
@@ -162,9 +167,7 @@ func (s *server) keyValueStats(ctx context.Context, svc Service) (KVStats, error
 	}
 	st.ChangesSinceSave = num("rdb_changes_since_last_save")
 	st.LastSaveOK, st.LastAOFWrite = info["rdb_last_bgsave_status"] == "ok", info["aof_last_write_status"] == "ok"
-	if n, err := kvCommand(ctx, svc, "SLOWLOG", "LEN"); err == nil {
-		st.SlowLog, _ = strconv.ParseInt(strings.TrimSpace(n), 10, 64)
-	}
+	st.SlowLog, _ = strconv.ParseInt(strings.TrimSpace(<-slowlog), 10, 64)
 	return st, nil
 }
 

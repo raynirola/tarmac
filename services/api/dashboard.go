@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"tarmac/api/engines"
@@ -216,6 +217,9 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 		}
 		data["AlsoIn"] = in
 	}
+	// What the page shows from the database's container, the nodes, ClickHouse and GitHub
+	// is fetched at once: each lookup is a round trip, often to another machine.
+	var look lookups
 	logsFrom := svc.Container
 	if svc.engineBacked() {
 		data["Refresh"] = svc.Status == svcProvisioning
@@ -236,13 +240,15 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 		if _, ok := pointInTime(svc); ok {
 			data["CanPITR"] = true
 			if svc.PITR {
-				ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
-				if st, err := s.pitrStatus(ctx, svc); err == nil {
-					data["PITR"] = st
-				} else {
-					data["PITRErr"] = err.Error()
-				}
-				cancel()
+				look.Go(func(d map[string]any) {
+					ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+					defer cancel()
+					if st, err := s.pitrStatus(ctx, svc); err == nil {
+						d["PITR"] = st
+					} else {
+						d["PITRErr"] = err.Error()
+					}
+				})
 				data["RestoreDefault"] = time.Now().UTC().Add(-10 * time.Minute).Format("2006-01-02T15:04")
 			}
 		}
@@ -256,56 +262,69 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		data["Majors"], data["OldData"] = newerMajors(svc), oldDataVolumes(r.Context(), svc)
+		data["Majors"] = newerMajors(svc)
+		look.Go(func(d map[string]any) { d["OldData"] = oldDataVolumes(r.Context(), svc) })
 		if e, ok := engines.Get(svc.Engine); ok {
 			data["EngineName"] = e.Name()
 		}
 		if e, ok := engines.Get(svc.Engine); ok && e.Category() == "cache" && svc.Status == svcReady {
 			if _, ok := e.(engines.CommandLine); ok {
 				ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-				if st, err := s.keyValueStats(ctx, svc); err == nil {
-					data["KV"] = st
-				} else {
-					data["KVErr"] = err.Error()
-				}
+				defer cancel()
+				look.Go(func(d map[string]any) {
+					if st, err := s.keyValueStats(ctx, svc); err == nil {
+						d["KV"] = st
+					} else {
+						d["KVErr"] = err.Error()
+					}
+				})
 				data["KVEngine"] = true
 				if need(r.Context(), roleDeveloper) == nil { // keys and values are data
 					q := r.URL.Query()
 					data["KVMatch"], data["KVCursor"] = q.Get("match"), q.Get("cursor")
-					if page, err := s.scanKeys(ctx, svc, q.Get("match"), q.Get("cursor"), 100); err == nil {
-						data["KVKeys"] = page
-					}
-					if key := q.Get("key"); key != "" {
-						if v, err := s.readKey(ctx, svc, key); err == nil {
-							data["KVValue"] = v
-						} else {
-							data["FormErr"] = err.Error()
+					look.Go(func(d map[string]any) {
+						if page, err := s.scanKeys(ctx, svc, q.Get("match"), q.Get("cursor"), 100); err == nil {
+							d["KVKeys"] = page
 						}
+					})
+					if key := q.Get("key"); key != "" {
+						look.Go(func(d map[string]any) {
+							if v, err := s.readKey(ctx, svc, key); err == nil {
+								d["KVValue"] = v
+							} else {
+								d["FormErr"] = err.Error()
+							}
+						})
 					}
 				}
-				cancel()
 			}
 		}
 		if svc.Engine == "mysql" && svc.Status == svcReady {
-			ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
-			if st, err := s.mysqlStats(ctx, svc); err == nil {
-				data["MY"] = st
-			} else {
-				data["MYErr"] = err.Error()
-			}
-			cancel()
+			look.Go(func(d map[string]any) {
+				ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+				defer cancel()
+				if st, err := s.mysqlStats(ctx, svc); err == nil {
+					d["MY"] = st
+				} else {
+					d["MYErr"] = err.Error()
+				}
+			})
 		}
 		if svc.Engine == "postgres" && svc.Status == svcReady {
 			ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
-			if st, err := s.postgresStats(ctx, svc); err == nil {
-				data["PG"] = st
-			} else {
-				data["PGErr"] = err.Error()
-			}
-			if exts, err := s.postgresExtensions(ctx, svc); err == nil {
-				data["Extensions"] = exts
-			}
-			cancel()
+			defer cancel()
+			look.Go(func(d map[string]any) {
+				if st, err := s.postgresStats(ctx, svc); err == nil {
+					d["PG"] = st
+				} else {
+					d["PGErr"] = err.Error()
+				}
+			})
+			look.Go(func(d map[string]any) {
+				if exts, err := s.postgresExtensions(ctx, svc); err == nil {
+					d["Extensions"] = exts
+				}
+			})
 		}
 	} else {
 		deps, err := s.listDeployments(r.Context(), svc.ID, 20)
@@ -354,10 +373,12 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if logsFrom != "" {
-		var out bytes.Buffer
-		if runner.Logs(r.Context(), logsFrom, 100, false, &out) == nil { // not "no such container"
-			data["Logs"] = terminalText(strings.TrimSpace(out.String()))
-		}
+		look.Go(func(d map[string]any) {
+			var out bytes.Buffer
+			if runner.Logs(r.Context(), logsFrom, 100, false, &out) == nil { // not "no such container"
+				d["Logs"] = terminalText(strings.TrimSpace(out.String()))
+			}
+		})
 	}
 	// Metrics and network logs come from ClickHouse; the page works without them.
 	rng := metricRanges[0]
@@ -367,37 +388,47 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	data["Range"], data["Ranges"] = rng, metricRanges
-	if points, err := s.metricSeries(r.Context(), svc.ID, rng.Span, rng.Step); err == nil {
-		data["Tiles"] = metricTiles(svc.Type == typeApp, points, rng)
-	}
+	look.Go(func(d map[string]any) {
+		if points, err := s.metricSeries(r.Context(), svc.ID, rng.Span, rng.Step); err == nil {
+			d["Tiles"] = metricTiles(svc.Type == typeApp, points, rng)
+		}
+	})
 	if svc.engineBacked() && svc.Container != "" { // how much of the disk its data takes
 		if e, ok := engines.Get(svc.Engine); ok {
-			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-			if out, err := runner.ExecOutput(ctx, svc.Container, []string{"du", "-sk", e.Container(svc.Version, svc.Credentials).DataDir}); err == nil {
-				if kb, err := strconv.ParseInt(strings.Fields(out)[0], 10, 64); err == nil {
-					data["Disk"] = humanBytes(kb * 1024)
+			look.Go(func(d map[string]any) {
+				ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+				defer cancel()
+				if out, err := runner.ExecOutput(ctx, svc.Container, []string{"du", "-sk", e.Container(svc.Version, svc.Credentials).DataDir}); err == nil {
+					if kb, err := strconv.ParseInt(strings.Fields(out)[0], 10, 64); err == nil {
+						d["Disk"] = humanBytes(kb * 1024)
+					}
 				}
-			}
-			cancel()
+			})
 		}
 	}
 	if svc.Type == typeApp {
-		if reqs, err := s.requestLogs(r.Context(), svc.ID, "", 25); err == nil {
-			data["Requests"] = reqs
+		look.Go(func(d map[string]any) {
+			if reqs, err := s.requestLogs(r.Context(), svc.ID, "", 25); err == nil {
+				d["Requests"] = reqs
+			}
+		})
+	}
+	look.Go(func(d map[string]any) {
+		if rules, err := s.alertRules(r.Context(), svc.ID); err == nil {
+			d["Alerts"] = rules
 		}
-	}
-	if rules, err := s.alertRules(r.Context(), svc.ID); err == nil {
-		data["Alerts"] = rules
-	}
+	})
 	data["DeploySrc"] = r.URL.Query().Get("src") // the deploy modal's source, e.g. after an error
 	if s.github != nil && runsCode(svc.Type) {
 		data["GitHub"] = true
 		if ins, err := s.installations(r.Context(), svc.env.project.WorkspaceID); err == nil && len(ins) > 0 {
 			data["CanLink"] = true
 			if svc.Repo == nil { // suggestions only: don't hold the page up if GitHub is slow
-				ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
-				data["Repos"], _ = s.workspaceRepos(ctx, svc.env.project.WorkspaceID)
-				cancel()
+				look.Go(func(d map[string]any) {
+					ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+					defer cancel()
+					d["Repos"], _ = s.workspaceRepos(ctx, svc.env.project.WorkspaceID)
+				})
 			}
 		}
 	}
@@ -417,6 +448,7 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 			data["Console"] = out
 		}
 	}
+	look.Wait(data)
 	s.render(w, r, servicePage, data)
 }
 
@@ -2571,3 +2603,27 @@ const deploymentHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p
 {{else}}<pre class="log" data-log="deploy-logs:{{.D.ID}}" data-offset="{{len .Log}}" data-title="Deploy">{{or .DeployLog "Waiting to start..."}}</pre>{{end}}
 {{if .Runtime}}<h2>Runtime logs</h2><pre class="log" data-title="Runtime output">{{.Runtime}}</pre>{{end}}
 {{end}}`
+
+// lookups runs a page's independent lookups at once. Each fills its own map, merged
+// into the page's data once all are done, so none of them writes to it concurrently.
+type lookups struct {
+	wg      sync.WaitGroup
+	mu      sync.Mutex
+	results []map[string]any
+}
+
+func (l *lookups) Go(fn func(d map[string]any)) {
+	d := map[string]any{}
+	l.mu.Lock()
+	l.results = append(l.results, d)
+	l.mu.Unlock()
+	l.wg.Go(func() { fn(d) })
+}
+
+// Wait waits for every lookup and adds what they found to data.
+func (l *lookups) Wait(data map[string]any) {
+	l.wg.Wait()
+	for _, d := range l.results {
+		maps.Copy(data, d)
+	}
+}

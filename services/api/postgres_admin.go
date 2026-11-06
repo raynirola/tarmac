@@ -201,12 +201,18 @@ func (s *server) postgresStats(ctx context.Context, svc Service) (PGStats, error
 	if err := needPostgres(svc); err != nil {
 		return st, err
 	}
+	// The top queries are asked alongside the rest, and used if pg_stat_statements turns
+	// out to be on (without it, that query fails, and is ignored).
+	var top PGStats
+	queriesErr := make(chan error, 1)
+	go func() { queriesErr <- psqlJSON(ctx, svc, pgQueriesQuery, &top.Queries) }()
 	out, err := psql(ctx, svc, svc.Container, pgStatsQuery)
 	if err == nil {
 		err = json.Unmarshal([]byte(out), &st)
 	}
+	qerr := <-queriesErr
 	if err == nil && st.QueryStats {
-		err = psqlJSON(ctx, svc, pgQueriesQuery, &st.Queries)
+		st.Queries, err = top.Queries, qerr
 	}
 	return st, err
 }
