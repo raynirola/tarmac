@@ -13,6 +13,8 @@ import (
 	"testing"
 )
 
+// TestDoneKeepsQuery checks that a failed form action redirects back with its error
+// added to the page's own query.
 func TestDoneKeepsQuery(t *testing.T) {
 	w := httptest.NewRecorder()
 	done(w, httptest.NewRequest("POST", "/p/shop/production/services", nil), "/p/shop/production/services/new?kind=postgres", errors.New("name taken"), "")
@@ -21,6 +23,8 @@ func TestDoneKeepsQuery(t *testing.T) {
 	}
 }
 
+// TestEngineTileNames checks the short names and blurbs the new-service page derives
+// from engines' full names.
 func TestEngineTileNames(t *testing.T) {
 	for _, c := range []struct{ name, category, short, blurb string }{
 		{"S3-compatible object storage (SeaweedFS)", "storage", "SeaweedFS", "S3-compatible buckets"},
@@ -34,6 +38,8 @@ func TestEngineTileNames(t *testing.T) {
 	}
 }
 
+// TestVolumeSizes checks parsing Docker's size strings and how a volume's limit and
+// usage are shown.
 func TestVolumeSizes(t *testing.T) {
 	for in, want := range map[string]int64{"0B": 0, "29.83kB": 29830, "1.2GB": 1_200_000_000, "512MB": 512_000_000} {
 		if got, ok := parseDockerSize(in); !ok || got != want {
@@ -60,6 +66,8 @@ func TestVolumeSizes(t *testing.T) {
 	}
 }
 
+// TestMultilineEnv checks that values with newlines stay out of env files and reach the
+// docker client's environment instead.
 func TestMultilineEnv(t *testing.T) {
 	key := "-----BEGIN KEY-----\nabc\n-----END KEY-----"
 	path, cleanup, err := writeEnvFile(map[string]string{"A": "1", "PRIVATE_KEY": key})
@@ -80,6 +88,9 @@ func TestMultilineEnv(t *testing.T) {
 	}
 }
 
+// TestExecEnv checks that engines.ExecEnv elements become docker exec -e options with
+// values in the environment, and that no engine command carries a password in its
+// arguments.
 func TestExecEnv(t *testing.T) {
 	args, env := withExecEnv([]string{"exec", "-i", "c1", engines.ExecEnv("REDISCLI_AUTH", "pw"), "valkey-cli", "ping"})
 	if strings.Join(args, " ") != "exec -e REDISCLI_AUTH -i c1 valkey-cli ping" || len(env) != 1 || env[0] != "REDISCLI_AUTH=pw" {
@@ -110,6 +121,8 @@ func TestExecEnv(t *testing.T) {
 	}
 }
 
+// TestIsNodeConnError checks which errors count as the link to a node failing (worth
+// waiting out) rather than the command failing.
 func TestIsNodeConnError(t *testing.T) {
 	for _, msg := range []string{
 		"exit status 1: Cannot connect to the Docker daemon at unix:///x/var/nodes/node-3.sock. Is the docker daemon running?",

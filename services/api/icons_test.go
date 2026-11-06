@@ -8,6 +8,8 @@ import (
 	"testing"
 )
 
+// TestRuntimeFromInfo checks which runtime icon Railpack's build info selects for an
+// app.
 func TestRuntimeFromInfo(t *testing.T) {
 	for _, c := range []struct{ info, want string }{
 		{`{"detectedProviders":["node"],"metadata":{"nodeRuntime":"next","providers":"node"}}`, "next"},

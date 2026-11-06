@@ -17,6 +17,8 @@ import (
 	"tarmac/api/engines"
 )
 
+// TestParseDotenv checks the dashboard's .env parser: comments, export prefixes,
+// quotes, empty values, and line numbers in errors.
 func TestParseDotenv(t *testing.T) {
 	got, err := parseDotenv("# comment\n\nexport A=1\nB = \"two words\"\nC='x=y'\nD=\n")
 	if err != nil {
@@ -40,6 +42,8 @@ func TestTarDirRefusesEmptyFolders(t *testing.T) {
 	}
 }
 
+// TestCloneRepoNeedsHTTPS checks that cloning refuses anything but https URLs, and refs
+// that look like git options.
 func TestCloneRepoNeedsHTTPS(t *testing.T) {
 	for _, u := range []string{"file:///etc", "/etc", "ssh://git@github.com/a/b", "git@github.com:a/b"} {
 		if _, err := cloneRepo(t.Context(), u, "", t.TempDir()); err == nil {
@@ -51,6 +55,8 @@ func TestCloneRepoNeedsHTTPS(t *testing.T) {
 	}
 }
 
+// TestLinkChoices checks which services the link menus offer: databases an app hasn't
+// linked yet, and apps a database isn't linked to.
 func TestLinkChoices(t *testing.T) {
 	web := Service{Name: "web", Type: typeApp, Links: []Link{{Target: "db"}}}
 	all := []Service{web, {Name: "db", Engine: "postgres"}, {Name: "cache", Engine: "valkey"}, {Name: "worker", Type: typeWorker}}
@@ -115,12 +121,15 @@ func TestManagePagesRender(t *testing.T) {
 	}
 }
 
+// TestViewersDontSeeValues checks that variable values are blanked for viewers.
 func TestViewersDontSeeValues(t *testing.T) {
 	if got := visibleVars(map[string]string{"A": "secret"}, false); got[0].Value != "" {
 		t.Errorf("got %q", got[0].Value)
 	}
 }
 
+// TestViaAPI checks that a dashboard form action reaches the JSON API handler with the
+// path values and form fields it expects.
 func TestViaAPI(t *testing.T) {
 	s := &server{}
 	r := httptest.NewRequest("POST", "/p/shop/production/web/links", strings.NewReader("prefix=X"))
@@ -150,6 +159,8 @@ func TestViaAPI(t *testing.T) {
 	}
 }
 
+// TestFormVariables checks reading key/value pairs from a form: blank keys skipped, a
+// repeated key's last value wins.
 func TestFormVariables(t *testing.T) {
 	r := httptest.NewRequest("POST", "/", strings.NewReader("key=A&value=1&key=&value=ignored&key=B&value=two+words&key=A&value=3"))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")

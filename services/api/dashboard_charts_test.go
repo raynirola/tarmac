@@ -9,6 +9,8 @@ import (
 	"testing"
 )
 
+// TestNiceCeilAndFmtNum checks the charts' axis rounding (to 1, 2, 3, 4, 5 or 8 times a
+// power of ten) and their short number format (12.9k, 2.5M).
 func TestNiceCeilAndFmtNum(t *testing.T) {
 	for in, want := range map[float64]float64{0: 1, 0.04: 0.04, 0.23: 0.3, 7: 8, 94: 100, 120: 200, 1000: 1000} {
 		if got := niceCeil(in); math.Abs(got-want) > 1e-9 {
@@ -22,6 +24,8 @@ func TestNiceCeilAndFmtNum(t *testing.T) {
 	}
 }
 
+// TestChartGaps checks that a chart leaves gaps where samples are missing, summarizes
+// only the samples it has, and labels them.
 func TestChartGaps(t *testing.T) {
 	points := []MetricPoint{{T: 0}, {T: 60}, {T: 120}, {T: 180}}
 	values := []float64{10, 0, 30, 20}
