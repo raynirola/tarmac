@@ -1,3 +1,6 @@
+// Tests for the dashboard forms (dashboard_manage*.go) and for the pages rendering for
+// editors and viewers alike.
+
 package main
 
 import (
@@ -30,7 +33,7 @@ func TestParseDotenv(t *testing.T) {
 	}
 }
 
-// multipartFile makes a FileHeader the way ParseMultipartForm does.
+// A folder with no files in it is refused, not deployed empty.
 func TestTarDirRefusesEmptyFolders(t *testing.T) {
 	if _, err := tarDir(t.TempDir(), t.TempDir()); err == nil {
 		t.Fatal("an empty folder was packed")

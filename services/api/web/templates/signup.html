@@ -1,0 +1,14 @@
+{{define "content"}}<div class="auth">
+<h1>Create your account</h1>
+{{if .Invite}}<p class="muted">You'll join the workspace that invited you.</p>{{end}}
+{{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+<form method="post" action="/signup">
+  <input type="hidden" name="invite" value="{{.Invite}}">
+  <label>Email<input name="email" type="email" autocomplete="username" value="{{.Email}}" required autofocus></label>
+  <label>Name<input name="name" autocomplete="name" value="{{.Name}}"></label>
+  <label>Password (10+ characters)<input name="password" type="password" autocomplete="new-password" minlength="10" required></label>
+  <button class="primary">Create account</button>
+</form>
+{{if and .GitHub (not .Invite)}}<form method="get" action="/login/github"><button style="width:100%">Sign up with GitHub</button></form>{{end}}
+<p class="muted">Have an account? <a href="/login">Sign in</a>.</p>
+</div>{{end}}

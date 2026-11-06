@@ -1,0 +1,10 @@
+{{define "content"}}<div class="auth">
+<h1>Reset your password</h1>
+{{if .Sent}}<p class="flash">If {{.Sent}} has an account, a reset link is on its way. It works for an hour.</p>
+<p class="muted"><a href="/login">Back to sign in</a></p>
+{{else}}<form method="post" action="/forgot">
+  <label>Email<input name="email" type="email" autocomplete="username" value="{{.Email}}" required autofocus></label>
+  <button class="primary">Email me a reset link</button>
+</form>
+<p class="muted">Remembered it? <a href="/login">Sign in</a>.</p>{{end}}
+</div>{{end}}

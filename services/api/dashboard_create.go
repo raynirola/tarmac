@@ -1,52 +1,109 @@
+// The new-service page: tiles for what runs your code, a logo grid of managed engines
+// (one radio group, so either kind of choice replaces the other), the details that
+// kind takes, and a bar that sums up the choice and creates it. Without JavaScript
+// every field shows and the form still works. Its template is
+// web/templates/new_service.html; creating the service is actionCreateService.
+
 package main
 
-// newServiceHTML is the new-service page: tiles for what runs your code, a logo grid of
-// managed engines (one radio group, so either kind of choice replaces the other), the
-// details that kind takes, and a bar that sums up the choice and creates it. Without
-// JavaScript every field shows and the form still works.
-const newServiceHTML = `{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{.Project.Name}}">{{.Project.Name}}</a><span class="sep">/</span><a href="/p/{{.Project.Name}}/{{.Env.Name}}">{{.Env.Name}}</a><span class="sep">/</span><span>New service</span>{{end}}
-{{define "content"}}{{$base := printf "/p/%s/%s" .Project.Name .Env.Name}}
-<form class="create" id="create-service" method="post" action="{{$base}}/services">
-<div class="section-head"><h1>New service</h1></div>
-{{if not .CanEdit}}<p class="flash bad">You can look, but only developers and admins can add services to {{.Env.Name}}.</p>{{end}}
+import (
+	"html/template"
+	"net/http"
+	"slices"
+	"strings"
 
-<div class="choices kinds" role="radiogroup" aria-label="Your code">
-{{range .CodeKinds}}<label class="choice"><input type="radio" name="kind" value="{{.Value}}" data-label="{{.Name}}"{{if eq .Value $.Kind}} checked{{end}} required>
-  {{.Icon}}<span><strong>{{.Name}}</strong><span class="d">{{.Blurb}}</span></span></label>{{end}}
-</div>
+	"tarmac/api/engines"
+)
 
-<section class="panel">
-  <h2>Managed services</h2>
-  <p class="sub">Run by tarmac on {{.Env.Name}}'s private network, with backups and connection variables. Ready in seconds.</p>
-  <nav class="tabbar" aria-label="Categories" data-cats><a href="#" class="on" data-cat="">All</a>{{range .Categories}}<a href="#" data-cat="{{index . 0}}">{{index . 1}}</a>{{end}}</nav>
-  <div class="choices logos" role="radiogroup" aria-label="Managed services">
-  {{range .Engines}}<label class="choice" data-category="{{.Category}}"><input type="radio" name="kind" value="{{.Type}}" data-label="{{.Short}}" data-versions="{{join .Versions ","}}"{{if eq .Type $.Kind}} checked{{end}}>
-    <img src="{{.Icon}}" alt="" loading="lazy"><span><strong>{{.Short}}</strong><span class="d">{{.Blurb}}</span></span></label>{{end}}
-  </div>
-</section>
+// engineChoice is an engine on the new-service form.
+type engineChoice struct {
+	Type, Name, Category string
+	Versions             []string
+}
 
-<section class="panel">
-  <h2>Details</h2>
-  <p class="sub" data-for="code">Create it, then deploy from GitHub, a Git repository, an image or the CLI.</p>
-  <p class="sub" data-for="engine" hidden>Its connection variables can go straight to one of your services.</p>
-  <div class="fields">
-    <label class="field">Name<input name="name" autocomplete="off" spellcheck="false" placeholder="web" pattern="[a-z0-9]([a-z0-9\-]{0,38}[a-z0-9])?" title="lowercase letters, digits and dashes">
-      <small>Other services reach it by this name. Leave empty for a default.</small></label>
-    <label class="field" data-for="cron">Schedule (UTC)<input name="schedule" placeholder="0 3 * * *" spellcheck="false"><small>Five-field cron syntax. Runs never overlap.</small></label>
-    <label class="field" data-for="code">Start command<input name="start_command" placeholder="e.g. npm start" spellcheck="false"><small>Optional: detected from the code.</small></label>
-    <label class="field" data-for="app">Healthcheck path<input name="healthcheck_path" placeholder="/up" spellcheck="false"><small>Optional: must answer 2xx before traffic switches.</small></label>
-    <label class="field" data-for="code">Volume<input name="volume_path" placeholder="e.g. /data" spellcheck="false" autocomplete="off"><small>Optional: a directory that outlives deploys, for uploads or SQLite.</small></label>
-    <label class="field" data-for="code">Volume size<select name="volume_size_gb">{{range (list "1" "5" "10" "25" "50" "100")}}<option value="{{.}}"{{if eq . "5"}} selected{{end}}>{{.}} GB</option>{{end}}</select><small>A soft limit: tarmac warns from 90% full.</small></label>
-    <label class="field" data-for="engine" hidden>Version<select name="version"><option value="">latest</option></select><small>Upgrade later from its settings.</small></label>
-    <label class="field" data-for="engine" hidden>Give its variables to<select name="link"><option value="">no service yet</option>{{range .Apps}}<option{{if eq . $.Link}} selected{{end}}>{{.}}</option>{{end}}</select><small>Like DATABASE_URL; it redeploys with them.</small></label>
-    <label class="field" data-for="engine" hidden>Variable prefix<input name="prefix" placeholder="e.g. CACHE" spellcheck="false"><small>Optional: prefixes its variable names, for two of a kind.</small></label>
-  </div>
-</section>
+// engineChoices lists every engine, in the order engines.All gives them.
+func engineChoices() []engineChoice {
+	var out []engineChoice
+	for _, e := range engines.All() {
+		out = append(out, engineChoice{Type: e.Type(), Name: e.Name(), Category: e.Category(), Versions: e.Versions()})
+	}
+	return out
+}
 
-<div class="actionbar"><div>
-  <span class="summary"><span>{{.Project.Name}}</span><span class="sep">/</span><span>{{.Env.Name}}</span><span class="sep">/</span><strong data-summary>New service</strong></span>
-  <a class="button" href="{{$base}}">Cancel</a>
-  <button class="primary"{{if not .CanEdit}} disabled{{end}}>Create service <span aria-hidden="true">→</span></button>
-</div></div>
-</form>
-{{end}}`
+// Short is the name a tile has room for: "SeaweedFS" for "S3-compatible object storage (SeaweedFS)",
+// "Valkey" for "Valkey (Redis-compatible)".
+func (e engineChoice) Short() string {
+	name, paren, ok := strings.Cut(e.Name, " (")
+	if ok && strings.Contains(strings.ToLower(name), "storage") {
+		return strings.TrimSuffix(paren, ")")
+	}
+	return name
+}
+
+// Blurb says what the engine is for, under its name.
+func (e engineChoice) Blurb() string {
+	if _, paren, ok := strings.Cut(e.Name, " ("); ok && !strings.Contains(strings.ToLower(e.Name), "storage") {
+		return strings.TrimSuffix(paren, ")")
+	}
+	if b, ok := map[string]string{"mongodb": "Document database"}[e.Type]; ok {
+		return b
+	}
+	return map[string]string{"database": "SQL database", "cache": "In-memory key-value", "queue": "Message broker", "storage": "S3-compatible buckets"}[e.Category]
+}
+
+// Icon is a logo URL, or a lettered data: URL that html/template would otherwise refuse.
+func (e engineChoice) Icon() template.URL { return template.URL(iconURL(e.Type)) }
+
+// engineCategories are the managed tabs on the new-service page, in order, with the ones
+// no engine offers left out.
+func engineCategories(choices []engineChoice) [][2]string {
+	var out [][2]string
+	for _, c := range [][2]string{{"database", "Databases"}, {"cache", "Caches"}, {"queue", "Queues"}, {"storage", "Storage"}} {
+		if slices.ContainsFunc(choices, func(e engineChoice) bool { return e.Category == c[0] }) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// codeKind is a service that runs your code, as a tile on the new-service page.
+type codeKind struct {
+	Value, Name, Blurb string
+	Icon               template.HTML
+}
+
+// codeKinds are the tiles for services that run your code, in order.
+var codeKinds = []codeKind{
+	{"app", "App", "Serves HTTP and gets a URL", template.HTML(`<svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="7.25"/><path d="M2.75 10h14.5M10 2.75c2 2 3 4.4 3 7.25s-1 5.25-3 7.25c-2-2-3-4.4-3-7.25s1-5.25 3-7.25z"/></svg>`)},
+	{"worker", "Worker", "Runs in the background, no URL", template.HTML(`<svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="4.75" y="4.75" width="10.5" height="10.5" rx="1.5"/><rect x="8" y="8" width="4" height="4" rx=".5"/><path d="M8 2v2.75M12 2v2.75M8 15.25V18M12 15.25V18M2 8h2.75M2 12h2.75M15.25 8H18M15.25 12H18"/></svg>`)},
+	{"cron", "Scheduled job", "Runs to completion on a cron schedule", template.HTML(`<svg class="ico" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10.5" r="6.75"/><path d="M10 6.75v3.75l2.5 1.5M7.5 2.25h5"/></svg>`)},
+}
+
+// pageNewService is the full-page form for adding a service to an environment: what
+// kind (your code, or a managed engine), then its details. ?kind= preselects one.
+func (s *server) pageNewService(w http.ResponseWriter, r *http.Request) {
+	e, err := s.pathEnv(r)
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	p, err := s.getProject(r.Context(), e.project.Name)
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	svcs, err := s.describeAll(r.Context(), e)
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	choices := engineChoices()
+	kind := r.URL.Query().Get("kind")
+	if !runsCode(kind) && !slices.ContainsFunc(choices, func(c engineChoice) bool { return c.Type == kind }) {
+		kind = "app"
+	}
+	s.render(w, r, newServicePage, map[string]any{
+		"Title": "New service · " + p.Name + " · " + e.Name, "Project": p, "Env": e, "Kind": kind,
+		"CodeKinds": codeKinds, "Engines": choices, "Categories": engineCategories(choices), "Apps": codeServiceNames(svcs), "Link": r.URL.Query().Get("link"),
+	})
+}

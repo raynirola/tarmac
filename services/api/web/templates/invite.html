@@ -1,0 +1,6 @@
+{{define "content"}}<div class="auth">
+<h1>Join {{.Workspace}}</h1>
+<p>{{.Email}} is invited as <strong>{{.Role}}</strong>.</p>
+{{if .SignedIn}}<form method="post" action="/invite/{{.Token}}"><button class="primary">Accept invitation</button></form>
+{{else}}<p><a href="/signup?{{.Query}}">Create an account</a> or <a href="/login?next=/invite/{{.Token}}">sign in</a> to accept.</p>{{end}}
+</div>{{end}}

@@ -1,0 +1,35 @@
+{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{.D.Project}}">{{.D.Project}}</a><span class="sep">/</span><a href="/p/{{.D.Project}}/{{.D.Environment}}">{{.D.Environment}}</a><span class="sep">/</span><a href="/p/{{.D.Project}}/{{.D.Environment}}/{{.D.Service}}">{{.D.Service}}</a><span class="sep">/</span><span>{{.D.ID}}</span>{{end}}
+{{define "content"}}
+<h1>Deployment <code>{{.D.ID}}</code> <span class="badge {{.D.Status}}" data-deployment="{{.D.ID}}" data-reload="1">{{.D.Status}}</span></h1>
+<div class="actions">
+  {{if and (eq .D.Status "awaiting_approval") .CanApprove}}<form method="post" action="/deployments/{{.D.ID}}/approve"><button class="primary">Approve and deploy</button></form>
+  <form method="post" action="/deployments/{{.D.ID}}/reject"><button>Reject</button></form>{{end}}
+  {{if inProgress .D.Status}}<form method="post" action="/deployments/{{.D.ID}}/cancel"><button>Cancel</button></form>{{end}}
+  {{if and .D.HasSource .PromoteTo (eq .D.Status "live")}}<form method="post" action="/deployments/{{.D.ID}}/promote" class="actions" style="margin:0">
+    <button>Promote to</button><select name="environment" aria-label="Environment">{{range .PromoteTo}}<option>{{.}}</option>{{end}}</select></form>{{end}}
+  {{if eq .D.Status "live"}}<form method="post" action="/p/{{.D.Project}}/{{.D.Environment}}/{{.D.Service}}/redeploy"><button>Redeploy</button></form>{{end}}
+  {{if and .D.Image .D.ConfigVars (not .D.ImagePruned) (ne .D.Status "live") (not (inProgress .D.Status))}}<form method="post" action="/deployments/{{.D.ID}}/rollback"><button class="primary">Roll back to this</button></form>{{end}}
+</div>
+{{if and .D.Error (ne .D.Error .D.Status)}}<p class="err">{{.D.Error}}</p>{{end}}
+<div class="card"><dl>
+  <dt>Service</dt><dd>{{.D.Service}} <span class="type">{{.D.ServiceType}}</span></dd>
+  {{if and .D.URL (eq .D.Status "live")}}<dt>URL</dt><dd><a href="{{.D.URL}}" target="_blank">{{.D.URL}}</a></dd>{{end}}
+  {{with .D.Git}}<dt>Commit</dt><dd><a href="{{.URL}}" target="_blank"><code>{{.Short}}</code></a> {{.Message}} <span class="muted">· {{.Repo}}{{if .PR}} #{{.PR}}{{else}} {{.Branch}}{{end}}{{with .Author}} · {{.}}{{end}}</span></dd>{{end}}
+  <dt>Trigger</dt><dd>{{.D.Trigger}}{{if .D.RollbackOf}} of <a href="/p/{{.D.Project}}/{{.D.Environment}}/{{.D.Service}}/{{.D.RollbackOf}}">{{.D.RollbackOf}}</a>{{end}}{{if .D.PromotedFrom}} from <a href="/deployments/{{.D.PromotedFrom}}">{{.D.PromotedFrom}}</a>{{end}}{{with .D.ApprovedAt}} · approved {{ago .}}{{end}}{{if .D.Reason}} <span class="muted">· {{.D.Reason}}</span>{{end}}</dd>
+  <dt>Started</dt><dd>{{ago .D.CreatedAt}}</dd>
+  {{if .D.Image}}<dt>Image</dt><dd><code>{{.D.Image}}</code></dd>{{end}}
+</dl></div>
+<div class="section-head"><h2>Configuration</h2><span class="muted">what this deployment ran with</span></div>
+<div class="card cfg">
+  <div class="cfg-row"><span class="cfg-k">Start command</span><span class="cfg-v">{{with .D.StartCmd}}<code>{{.}}</code>{{else}}<span class="muted">the image's own</span>{{end}}</span></div>
+  {{with .D.PreDeploy}}<div class="cfg-row"><span class="cfg-k">Pre-deploy</span><span class="cfg-v"><code>{{.}}</code></span></div>{{end}}
+  <div class="cfg-row"><span class="cfg-k">Variables{{with .D.ConfigVars}} <span class="count">{{len .}}</span>{{end}}</span>
+    <span class="cfg-v">{{with .D.ConfigVars}}<ul class="varnames">{{range .}}<li>{{.}}</li>{{end}}</ul>{{else}}<span class="muted">not resolved yet</span>{{end}}</span></div>
+  <p class="cfg-foot">Values are kept sealed with the deployment. Rolling back restores this image with exactly this configuration.</p>
+</div>
+<h2 id="logs">Logs</h2>
+{{if .HasBuild}}<pre class="log" data-log="deploy-logs:{{.D.ID}}" data-offset="{{len .Log}}" data-title="Build" data-split-to="deploy-log"{{if .DeployLog}} data-split-done="1"{{end}}>{{or .BuildLog "Waiting to start..."}}</pre>
+<pre class="log" id="deploy-log" data-title="Deploy" data-empty="Starts once the build is done."{{if inProgress .D.Status}} data-live-part="1"{{end}}>{{.DeployLog}}</pre>
+{{else}}<pre class="log" data-log="deploy-logs:{{.D.ID}}" data-offset="{{len .Log}}" data-title="Deploy">{{or .DeployLog "Waiting to start..."}}</pre>{{end}}
+{{if .Runtime}}<h2>Runtime logs</h2><pre class="log" data-title="Runtime output">{{.Runtime}}</pre>{{end}}
+{{end}}

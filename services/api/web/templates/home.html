@@ -1,0 +1,51 @@
+{{define "content"}}
+<div class="section-head"><h1>Projects{{if not .Healthy}} <span class="badge failed">platform degraded</span>{{end}}</h1>
+  <div class="head-actions">{{if .Rows}}<div class="seg" role="group" aria-label="View">
+    <button type="button" data-view="grid" aria-pressed="true" title="Grid"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg></button>
+    <button type="button" data-view="list" aria-pressed="false" title="List"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="2" rx="1"/><rect x="2" y="7" width="12" height="2" rx="1"/><rect x="2" y="11" width="12" height="2" rx="1"/></svg></button></div>{{end}}
+  {{if .CanEdit}}<button type="button" class="primary" data-modal="new-project">New project</button>{{end}}</div></div>
+{{if .Rows}}
+<div class="pgrid">
+<div class="pgrid-head" aria-hidden="true"><span>Project</span><span>Requests · 24h</span><span></span></div>
+{{range .Rows}}<div class="pcard">
+  <div class="pcard-head">{{with .Icon}}{{.}}{{else}}<span class="svc-icon blank"></span>{{end}}
+    <div class="pcard-title"><a class="pcard-name" href="/p/{{.Project.Name}}">{{.Project.Name}}</a>
+      <span class="pcard-sub"><span class="dot {{.State}}" aria-hidden="true"></span>{{.StateMsg}}{{with .URLLabel}} · {{.}}{{end}}</span></div>
+    {{if .URL}}<a class="pcard-open" href="{{.URL}}" target="_blank" rel="noopener" title="Open {{.URLLabel}}" aria-label="Open {{.URLLabel}}"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6 3H3.5A.5.5 0 0 0 3 3.5v9a.5.5 0 0 0 .5.5h9a.5.5 0 0 0 .5-.5V10M9 3h4v4M13 3 7.5 8.5"/></svg></a>{{end}}</div>
+  <div class="pcard-trend">{{.Trend}}</div>
+  <div class="pcard-stats"><span><strong>{{.RequestsText}}</strong> requests</span><span{{if .ErrorsBad}} class="bad"{{end}}><strong>{{.ErrorText}}</strong> errors</span>
+    <span class="pcard-when">{{with .Last}}{{if eq .Status "failed"}}<span class="dot bad" aria-hidden="true"></span>deploy failed {{else}}deployed {{end}}{{ago .CreatedAt}}{{else}}not deployed{{end}}</span></div>
+</div>{{end}}</div>
+<script>{ // grid or list, remembered in this browser
+  const grid = document.querySelector(".pgrid"), buttons = document.querySelectorAll("[data-view]");
+  const set = (view) => {
+    grid.classList.toggle("list", view === "list");
+    for (const b of buttons) b.setAttribute("aria-pressed", b.dataset.view === view);
+    try { localStorage.setItem("tarmac:projects-view", view); } catch {}
+  };
+  let saved = "grid";
+  try { saved = localStorage.getItem("tarmac:projects-view") || "grid"; } catch {}
+  set(saved);
+  for (const b of buttons) b.addEventListener("click", () => set(b.dataset.view));
+}</script>
+{{with .Recent}}<h2>Recent deployments</h2>
+<div class="card"><table class="recent">{{range .}}<tr>
+  <td><span class="badge {{.Status}}" data-deployment="{{.ID}}">{{.Status}}</span></td>
+  <td><a class="svc-name" href="/p/{{.Project}}/{{.Environment}}/{{.Service}}/{{.ID}}">{{index $.Icons .ServiceID}}<span>{{.Project}} <span class="muted">/</span> {{.Environment}} <span class="muted">/</span> <strong>{{.Service}}</strong></span></a></td>
+  <td class="what muted">{{with .Git}}<code>{{.Short}}</code> {{.Message}}{{else}}{{.Trigger}}{{end}}</td>
+  <td class="muted num">{{ago .CreatedAt}}</td></tr>{{end}}
+</table></div>{{end}}
+{{else}}
+<div class="card empty">
+  <p><strong>No projects yet.</strong> Create one with New project, then add an app and deploy it from GitHub, a Git repository, an image or the CLI.</p>
+  <p class="muted">Or, from any app folder: <code>tarmac deploy</code></p>
+</div>
+{{end}}
+{{if .CanEdit}}<dialog class="modal" id="new-project" aria-labelledby="new-project-title"><form class="form" method="post" action="/projects">
+  <h2 id="new-project-title">New project</h2>
+  <label>Name<input name="name" required autocomplete="off" placeholder="shop" pattern="[a-z0-9]([a-z0-9\-]{0,38}[a-z0-9])?" title="lowercase letters, digits and dashes"></label>
+  <label>First environment<input name="environment" placeholder="production" pattern="[a-z0-9]([a-z0-9\-]{0,38}[a-z0-9])?" title="lowercase letters, digits and dashes"></label>
+  <p class="hint">Each environment has its own services, variables and private network.</p>
+  {{template "modal-actions" "Create project"}}</form></dialog>{{end}}
+{{if not .Healthy}}<h2>Platform checks</h2><div class="card"><table>{{range $k, $v := .Checks}}<tr><td>{{$k}}</td><td class="wrap">{{$v}}</td></tr>{{end}}</table></div>{{end}}
+{{end}}

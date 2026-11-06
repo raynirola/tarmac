@@ -1,0 +1,215 @@
+// Dashboard forms for services: create and delete them, and change their settings,
+// variables, links, volumes, replicas, domains and alerts, or restore a backup into
+// one. They run the JSON API's handlers through viaAPI (dashboard_manage.go).
+
+package main
+
+import (
+	"fmt"
+	"math"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+)
+
+// actionCreateService creates an app, worker or scheduled job, or (kind = an engine) a
+// database, cache, queue or bucket.
+func (s *server) actionCreateService(w http.ResponseWriter, r *http.Request) {
+	kind, name := r.FormValue("kind"), strings.TrimSpace(r.FormValue("name"))
+	var body map[string]string
+	if runsCode(kind) {
+		body = map[string]string{"name": name, "type": kind, "start_command": strings.TrimSpace(r.FormValue("start_command")),
+			"schedule": strings.TrimSpace(r.FormValue("schedule")), "healthcheck_path": strings.TrimSpace(r.FormValue("healthcheck_path"))}
+	} else {
+		body = map[string]string{"engine": kind, "name": name, "version": r.FormValue("version"), "link": r.FormValue("link"),
+			"prefix": strings.TrimSpace(r.FormValue("prefix"))}
+	}
+	var svc Service
+	if err := s.viaAPI(r, s.handleCreateService, body, &svc); err != nil {
+		done(w, r, pathURL(r)+"/services/new?kind="+url.QueryEscape(kind), err, "")
+		return
+	}
+	if p := strings.TrimSpace(r.FormValue("volume_path")); p != "" && runsCode(kind) {
+		mb, err := formSizeMB(r.FormValue("volume_size_gb"))
+		if err == nil {
+			err = s.addVolume(r.Context(), svc, p, "", mb)
+		}
+		if err != nil {
+			done(w, r, pathURL(r)+"/"+svc.Name+"#volumes", err, "")
+			return
+		}
+	}
+	msg := "Created " + svc.Name + ". Deploy its code below."
+	if svc.Engine != "" {
+		msg = "Creating " + svc.Name + "; it's ready in a few seconds."
+		if l := r.FormValue("link"); l != "" {
+			msg += " " + l + " gets its variables once it is."
+		}
+	}
+	done(w, r, pathURL(r)+"/"+svc.Name, nil, msg)
+}
+
+// actionDeleteService deletes a service and returns to its environment.
+func (s *server) actionDeleteService(w http.ResponseWriter, r *http.Request) {
+	if err := s.viaAPI(r, s.handleDeleteService, nil, nil); err != nil {
+		done(w, r, pathURL(r), err, "")
+		return
+	}
+	done(w, r, envURL(r.PathValue("project"), r.PathValue("env")), nil, "Deleted "+r.PathValue("service")+".")
+}
+
+// actionVariables sets variables pasted as KEY=value lines (a .env file works) and
+// unsets those named in "unset", then redeploys what's live and affected.
+func (s *server) actionVariables(scope string) http.HandlerFunc {
+	h := s.handleUpdateVariables(scope)
+	return func(w http.ResponseWriter, r *http.Request) {
+		back := backTo(r, pathURL(r)) + "#variables"
+		set, err := formVariables(r)
+		var res struct {
+			Deployments []Deployment `json:"deployments"`
+		}
+		if err == nil {
+			err = s.viaAPI(r, h, map[string]any{"set": set, "unset": r.Form["unset"]}, &res)
+		}
+		msg := "Saved; it applies from the next deploy."
+		if n := len(res.Deployments); n == 1 {
+			msg = "Saved. Redeploying " + res.Deployments[0].Service + " with the new values."
+		} else if n > 1 {
+			msg = fmt.Sprintf("Saved. Redeploying %d services with the new values.", n)
+		}
+		done(w, r, back, err, msg)
+	}
+}
+
+// formVariables reads the variables a form sets: rows of key and value fields (the add
+// modal sends several, the update modal one), and a .env text in "set", for scripts.
+// Rows with no name are skipped; a later row wins over an earlier one.
+func formVariables(r *http.Request) (map[string]string, error) {
+	set, err := parseDotenv(r.FormValue("set"))
+	if err != nil {
+		return nil, err
+	}
+	keys, values := r.Form["key"], r.Form["value"]
+	for i, key := range keys {
+		if key = strings.TrimSpace(key); key == "" {
+			continue
+		}
+		value := ""
+		if i < len(values) {
+			value = values[i] // as typed
+		}
+		set[key] = value
+	}
+	return set, nil
+}
+
+// parseDotenv reads KEY=value lines, skipping blanks, comments and "export ".
+func parseDotenv(text string) (map[string]string, error) {
+	vars := map[string]string{}
+	for i, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(strings.TrimPrefix(line, "export "), "=")
+		if !ok {
+			return nil, badRequestf("line %d: use KEY=value", i+1)
+		}
+		value = strings.TrimSpace(value)
+		if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0] {
+			value = value[1 : len(value)-1]
+		}
+		vars[strings.TrimSpace(key)] = value
+	}
+	return vars, nil
+}
+
+// actionLink links a database to a service. From an app's page, "target" names the
+// database; from a database's page, "service" names the app.
+func (s *server) actionLink(w http.ResponseWriter, r *http.Request) {
+	prefix := strings.TrimSpace(r.FormValue("prefix"))
+	var err error
+	var msg string
+	if app := r.FormValue("service"); app != "" {
+		err = s.viaAPI(r, s.handleLink, map[string]string{"target": r.PathValue("service"), "prefix": prefix}, nil, "service", app)
+		msg = "Linked to " + app + "; it redeploys with the variables if it's live."
+	} else {
+		err = s.viaAPI(r, s.handleLink, map[string]string{"target": r.FormValue("target"), "prefix": prefix}, nil)
+		msg = "Linked " + r.FormValue("target") + "; this service redeploys with its variables if it's live."
+	}
+	done(w, r, pathURL(r)+"#links", err, msg)
+}
+
+// actionAddVolume adds a volume to a service, mounted from its next deploy.
+func (s *server) actionAddVolume(w http.ResponseWriter, r *http.Request) {
+	mb, err := formSizeMB(r.FormValue("size_gb"))
+	if err == nil {
+		err = s.viaAPI(r, s.handleAddVolume, map[string]any{"path": strings.TrimSpace(r.FormValue("path")),
+			"name": strings.TrimSpace(r.FormValue("name")), "size_mb": mb}, nil)
+	}
+	done(w, r, pathURL(r)+"#volumes", err, "Volume added; it's mounted from the next deploy.")
+}
+
+// actionScale sets how many replicas a service runs.
+func (s *server) actionScale(w http.ResponseWriter, r *http.Request) {
+	n, err := strconv.Atoi(strings.TrimSpace(r.FormValue("replicas")))
+	if err != nil {
+		err = badRequestf("replicas: a whole number, please")
+	}
+	if err == nil {
+		err = s.viaAPI(r, s.handleScale, map[string]int{"replicas": n}, nil)
+	}
+	done(w, r, pathURL(r)+"#scaling", err, fmt.Sprintf("Scaling to %d replicas.", n))
+}
+
+// actionUpdateVolume changes a volume's size limit.
+func (s *server) actionUpdateVolume(w http.ResponseWriter, r *http.Request) {
+	mb, err := formSizeMB(r.FormValue("size_gb"))
+	if err == nil {
+		err = s.viaAPI(r, s.handleUpdateVolume, map[string]any{"name": strings.TrimSpace(r.FormValue("name")), "size_mb": mb}, nil)
+	}
+	done(w, r, pathURL(r)+"#volumes", err, "Volume saved.")
+}
+
+// formSizeMB reads a size in GB from a form, like 5 or 0.5, as MB; empty is 0 (the default).
+func formSizeMB(gb string) (int, error) {
+	if gb = strings.TrimSpace(gb); gb == "" {
+		return 0, nil
+	}
+	f, err := strconv.ParseFloat(gb, 64)
+	if err != nil || f <= 0 {
+		return 0, badRequestf("a size is a number of GB, like 5 or 0.5")
+	}
+	return int(math.Round(f * 1000)), nil
+}
+
+// actionAddDomain adds a custom hostname to an app.
+func (s *server) actionAddDomain(w http.ResponseWriter, r *http.Request) {
+	err := s.viaAPI(r, s.handleAddDomain, map[string]string{"hostname": strings.TrimSpace(r.FormValue("hostname"))}, nil)
+	done(w, r, pathURL(r)+"#domains", err, "Domain added.")
+}
+
+// actionAddAlert adds an alert rule: a metric over a threshold for a window of minutes,
+// optionally posted to a webhook.
+func (s *server) actionAddAlert(w http.ResponseWriter, r *http.Request) {
+	threshold, err := strconv.ParseFloat(strings.TrimSpace(r.FormValue("threshold")), 64)
+	if err != nil {
+		err = badRequestf("the threshold is a number, e.g. 5")
+	}
+	window, _ := strconv.Atoi(r.FormValue("window_minutes"))
+	if err == nil {
+		err = s.viaAPI(r, s.handleAddAlert, map[string]any{"metric": r.FormValue("metric"), "threshold": threshold,
+			"window_minutes": window, "webhook_url": strings.TrimSpace(r.FormValue("webhook_url"))}, nil)
+	}
+	done(w, r, pathURL(r)+"#alerts", err, "Alert added.")
+}
+
+// actionRestoreBackup restores a backup into the form's service and environment, and
+// returns to the form's page.
+func (s *server) actionRestoreBackup(w http.ResponseWriter, r *http.Request) {
+	var res struct{ Into string }
+	err := s.viaAPI(r, s.handleRestore, map[string]string{"environment": r.FormValue("environment"),
+		"service": strings.TrimSpace(r.FormValue("service"))}, &res)
+	done(w, r, backTo(r, "/")+"#backups", err, "Restored backup "+r.PathValue("id")+" into "+res.Into+".")
+}

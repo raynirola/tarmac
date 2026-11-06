@@ -1,0 +1,12 @@
+{{define "content"}}<div class="auth">
+<h1>Sign in</h1>
+{{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+<form method="post" action="/login">
+  <input type="hidden" name="next" value="{{.Next}}">
+  <label>Email<input name="email" type="email" autocomplete="username" value="{{.Email}}" required autofocus></label>
+  <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+  <button class="primary">Sign in</button>
+</form>
+{{if .GitHub}}<form method="get" action="/login/github"><input type="hidden" name="next" value="{{.Next}}"><button style="width:100%">Sign in with GitHub</button></form>{{end}}
+<p class="muted"><a href="/forgot{{with .Email}}?email={{.}}{{end}}">Forgot your password?</a> New here? <a href="/signup">Create an account</a>.</p>
+</div>{{end}}

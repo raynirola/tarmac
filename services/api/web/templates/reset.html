@@ -1,0 +1,9 @@
+{{define "content"}}<div class="auth">
+<h1>Choose a new password</h1>
+{{with .Email}}<p class="muted">For {{.}}. You'll be signed out of the dashboard everywhere else.</p>{{end}}
+{{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+<form method="post" action="/reset/{{.Token}}">
+  <label>New password (10+ characters)<input name="password" type="password" autocomplete="new-password" minlength="10" required autofocus></label>
+  <button class="primary">Set password and sign in</button>
+</form>
+</div>{{end}}

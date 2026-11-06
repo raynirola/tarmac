@@ -1,0 +1,70 @@
+{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{.Project.Name}}">{{.Project.Name}}</a><span class="sep">/</span><select aria-label="Environment" onchange="const to = this.value; this.selectedIndex = [...this.options].findIndex((o) => o.defaultSelected); location.href = to">
+  {{range .Project.Environments}}<option value="/p/{{$.Project.Name}}/{{.Name}}"{{if eq .Name $.Env.Name}} selected{{end}}>{{.Name}}</option>{{end}}
+  {{if .CanEdit}}<option value="/p/{{.Project.Name}}#new-environment">+ New environment</option>{{end}}</select>{{end}}
+{{define "content"}}{{$base := printf "/p/%s/%s" .Project.Name .Env.Name}}
+<h1>{{.Env.Name}}{{if .Env.IsDefault}} <span class="badge">default</span>{{end}}{{if .Env.Protected}} <span class="badge awaiting_approval">protected</span>{{end}}{{if .Env.ExpiresAt}} <span class="badge">preview</span>{{end}}</h1>
+{{if .Env.Protected}}<p class="flash">🔒 Protected: deployments here wait for an admin's approval, and nothing can be deleted.</p>{{end}}
+{{with .Env.ExpiresAt}}<p class="flash">⏳ Preview environment: deleted with everything in it {{utc .}}. Change that under Settings.</p>{{end}}
+<nav class="tabbar" aria-label="Sections"><a href="#services">Services</a><a href="#volumes">Volumes</a><a href="#vars">Variables</a>{{if .CanEdit}}<a href="#config">Settings</a>{{end}}</nav>
+<section class="tab" data-tab="services">
+{{if .Approvals}}<h2>Awaiting approval</h2><div class="card"><table>
+<tr><th>Deployment</th><th>Service</th><th>Trigger</th><th>Requested</th></tr>
+{{range .Approvals}}<tr><td><a href="/p/{{$.Project.Name}}/{{.Environment}}/{{.Service}}/{{.ID}}"><code>{{.ID}}</code></a></td><td>{{.Service}}</td><td class="muted">{{.Trigger}}</td><td class="muted">{{ago .CreatedAt}}</td></tr>{{end}}
+</table></div>{{end}}
+<div class="section-head"><h2>Services</h2>{{if .CanEdit}}<a class="button primary" href="{{$base}}/services/new">New service</a>{{end}}</div>
+{{if .Services}}
+<div class="card"><table>
+<tr><th>Service</th><th>Type</th><th>Status</th><th>URL / private address</th><th class="num">Last deploy</th></tr>
+{{range .Services}}<tr>
+  <td><a class="svc-name" href="/p/{{$.Project.Name}}/{{$.Env.Name}}/{{.Name}}">{{icon .}}<strong>{{.Name}}</strong></a></td>
+  <td><span class="type">{{.Type}}{{if .Engine}} · {{.Engine}} {{.Version}}{{end}}</span></td>
+  <td><span class="badge {{.Status}}" data-service="{{.ID}}">{{.Status}}</span></td>
+  <td>{{if and .URL .Live}}<a href="{{.URL}}" target="_blank">{{.URL}} ↗</a>{{else if .Schedule}}<code class="muted">{{.Schedule}}</code> <span class="muted">UTC</span>{{else}}<code class="muted">{{.PrivateHost}}</code>{{end}}</td>
+  <td class="muted num">{{with .Latest}}{{ago .CreatedAt}}{{else}}–{{end}}</td>
+</tr>{{end}}
+</table></div>
+{{else}}<div class="card empty"><p class="muted">No services in {{.Env.Name}} yet.{{if .CanEdit}} Add an app or a database with New service.{{end}}</p></div>{{end}}
+</section>
+<section class="tab" data-tab="volumes">
+<h2 id="env-volumes">Volumes</h2>
+{{if .Volumes}}<div class="card"><table class="volumes"><tr><th>Volume</th><th>Service</th><th class="mount">Mounted at</th><th>Usage</th></tr>
+{{range .Volumes}}<tr><td><strong>{{.Name}}</strong>{{if not .SizeMB}} <span class="type">managed</span>{{end}}<code class="mount-sub">{{.Path}}</code></td>
+  <td><a class="svc-name" href="/p/{{$.Project.Name}}/{{$.Env.Name}}/{{.Service}}{{if .SizeMB}}#volumes{{end}}">{{.Service}}</a></td>
+  <td class="mount"><code>{{.Path}}</code></td><td class="usage-cell">{{template "meter" .}}</td></tr>{{end}}</table></div>
+<p class="muted">Apps, workers and jobs get volumes from their Settings, or when they're created; databases, caches and queues keep their data on volumes their engine manages. Usage is measured every few minutes, and on every pass once a volume is 75% full.</p>
+{{else}}<div class="card empty"><p class="muted">No volumes in {{.Env.Name}}. Add one to a service for files that should outlive a deploy, like uploads or SQLite databases.</p></div>{{end}}
+</section>
+<section class="tab" data-tab="vars">
+{{template "vars" (dict "Vars" .EnvVars "Edit" .CanEdit "Action" (print $base "/variables") "Back" $base "What" (print .Env.Name)
+  "ID" "env-vars" "Level" "h2" "Title" "Variables")}}
+<p class="muted">Every service in {{.Env.Name}} gets these, after the project's <a href="/p/{{.Project.Name}}#shared">shared variables</a>; a service's own win.</p>
+</section>
+{{if .CanEdit}}<section class="tab" data-tab="config">
+<h2 id="settings">Settings</h2>
+<div class="card rows">
+<form class="row" method="post" action="{{$base}}/settings">
+  <div class="what"><strong>Name</strong><span>Its apps' URLs follow it.</span></div>
+  <div class="how"><input name="name" value="{{.Env.Name}}" required aria-label="Environment name" pattern="[a-z0-9]([a-z0-9\-]{0,38}[a-z0-9])?" title="lowercase letters, digits and dashes"><button>Rename</button></div></form>
+{{if not .Env.IsDefault}}<form class="row" method="post" action="{{$base}}/settings">
+  <div class="what"><strong>Lifetime</strong><span>{{with .Env.ExpiresAt}}Deleted {{utc .}}.{{else}}Permanent.{{end}}</span></div>
+  <div class="how"><select name="ttl" aria-label="Lifetime"><option value="">permanent</option><option value="24h">delete in 1 day</option><option value="48h">delete in 2 days</option><option value="7d">delete in 7 days</option></select><button>Set</button></div></form>{{end}}
+{{if .CanAdmin}}<form class="row" method="post" action="{{$base}}/settings"><input type="hidden" name="protected" value="{{if .Env.Protected}}0{{else}}1{{end}}">
+  <div class="what"><strong>Protection</strong><span>{{if .Env.Protected}}On: deploys wait for an admin's approval, and deletes are refused.{{else}}Off. Turn it on to make deploys wait for an admin's approval.{{end}}</span></div>
+  <div class="how"><button>{{if .Env.Protected}}Turn off{{else}}Turn on{{end}}</button></div></form>{{end}}
+</div>
+{{if .CanAdmin}}<h2 id="danger">Danger zone</h2>
+<div class="card rows danger">{{if .Env.Protected}}<p class="row muted">Turn off protection to delete {{.Env.Name}}.</p>
+{{else if le (len .Project.Environments) 1}}<div class="row">
+  <div class="what"><strong>Delete {{.Env.Name}}</strong><span>With its services, databases and volumes. It's {{.Project.Name}}'s only environment.</span></div>
+  <div class="how"><button type="button" class="danger" data-modal="delete-env">Delete environment</button></div></div>
+<dialog class="modal" id="delete-env" aria-labelledby="delete-env-title"><form class="form" method="post" action="{{$base}}/delete">
+  <h2 id="delete-env-title">Delete {{.Env.Name}}?</h2>
+  <p class="hint">Every service in it stops, and its databases and volumes are deleted. {{.Project.Name}} is left with no environments until you create one.</p>
+  <label class="check full"><input type="checkbox" name="project" value="1"> Also delete the project {{.Project.Name}}</label>
+  <div class="modal-actions"><button type="button" data-close>Cancel</button><button class="danger">Delete</button></div>
+</form></dialog>
+{{else}}<form class="row" method="post" action="{{$base}}/delete" onsubmit="return confirm('Delete ' + {{.Env.Name}} + '? Every service in it stops, and its databases and volumes are deleted.')">
+  <div class="what"><strong>Delete {{.Env.Name}}</strong><span>With its services, databases and volumes.{{if .Env.IsDefault}} The oldest other environment becomes the default.{{end}}</span></div>
+  <div class="how"><button class="danger">Delete environment</button></div></form>{{end}}
+</div>{{end}}</section>{{end}}
+{{end}}
