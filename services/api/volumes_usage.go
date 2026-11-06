@@ -110,7 +110,9 @@ func (s *server) measureVolumes(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, n := range fleet.all() {
 		if !n.up.Load() {
+			mu.Lock()                              // earlier nodes' measurements are writing too
 			keepNodeReadings(readings, prev, n.ID) // what an unreachable node's volumes last read
+			mu.Unlock()
 			continue
 		}
 		wg.Go(func() {
@@ -180,12 +182,16 @@ func measureMountedVolumes(ctx context.Context, n *node, names []string, mounts 
 		}
 		r, seen := prev[name]
 		m, mounted := mounts[name]
-		switch {
+		switch { // under mu: the du goroutines below write readings and unmeasured too
 		case seen && (!mounted || !r.due(limits[name])):
+			mu.Lock()
 			readings[name] = r // unchanged: nothing writes it, or it isn't due
+			mu.Unlock()
 			continue
 		case !mounted:
+			mu.Lock()
 			unmeasured = append(unmeasured, name)
+			mu.Unlock()
 			continue
 		}
 		wg.Go(func() {
