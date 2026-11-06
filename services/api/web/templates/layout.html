@@ -1,0 +1,66 @@
+{{define "layout"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{{if .Refresh}}<noscript><meta http-equiv="refresh" content="2"></noscript>{{end}}
+<title>{{.Title}} · tarmac</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
+<style>
+{{template "layout.css"}}</style>
+</head>
+<body{{if .Topics}} data-topics="{{.Topics}}"{{end}}{{if .Refresh}} data-live="1"{{end}}>
+<svg class="chart-defs" width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs><linearGradient id="chart-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="s0"/><stop offset="1" class="s1"/></linearGradient></defs></svg>
+<header><div>
+<nav class="crumbs" aria-label="Breadcrumb"><a class="brand" href="/"><span class="logo"></span><span class="wide">tarmac</span></a>
+{{with .Me}}<span class="sep">/</span><form method="post" action="/workspace/switch"><select name="slug" onchange="this.form.submit()" aria-label="Workspace">
+    {{range .Workspaces}}<option value="{{.Slug}}"{{if eq .ID $.Me.Workspace.ID}} selected{{end}}>{{.Name}}</option>{{end}}
+    <option value="+new">+ New workspace</option></select></form>{{end}}{{template "crumbs" .}}</nav>
+{{with .Me}}<div class="me">
+  <details class="menu"><summary class="avatar" aria-label="Account menu" title="{{.User.Email}}">{{with .User.Name}}{{slice . 0 1}}{{else}}{{slice $.Me.User.Email 0 1}}{{end}}</summary>
+  <div class="menu-body"><p><strong>{{or .User.Name .User.Email}}</strong> <span class="pill {{.Role}}" title="Your role in {{.Workspace.Name}}">{{.Role}}</span>{{if .User.Name}}<br><span class="muted">{{.User.Email}}</span>{{end}}</p>
+    <a href="/account">Account settings</a><a href="/workspace">Workspace settings</a>
+    <form method="post" action="/logout"><button class="link">Sign out</button></form></div></details>
+</div>{{end}}</div></header>
+<main>{{with .FormErr}}<div class="flash bad" role="alert">{{.}}</div>{{end}}{{with .Flash}}<div class="flash" role="status">{{.}}</div>{{end}}
+{{template "content" .}}</main>
+<script>{{template "layout.js"}}</script>
+<script src="/assets/dashboard.js" defer></script>
+<script src="/assets/live.js" defer></script>
+</body>
+</html>{{end}}
+{{define "crumbs"}}{{end}}
+{{define "meter"}}{{if lt .UsedBytes 0}}<span class="muted">{{if .SizeMB}}not measured yet · {{.Size}}{{else}}not measured yet{{end}}</span>{{else}}<div class="usage{{if ge .UsedPct 90.0}} full{{else if ge .UsedPct 75.0}} warn{{end}}">
+  {{if .SizeMB}}<div class="meter" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{printf "%.0f" .UsedPct}}" aria-label="{{.Name}} usage"><span style="width:{{printf "%.1f" .UsedPct}}%"></span></div>{{end}}
+  <span class="amount">{{dbytes .UsedBytes}}{{if .SizeMB}} <span class="muted">of {{.Size}}</span>{{end}}</span></div>{{end}}{{end}}
+{{define "modal-actions"}}<div class="modal-actions"><button type="button" data-close>Cancel</button><button class="primary">{{.}}</button></div>{{end}}
+{{define "vars"}}<div class="vars-block">
+<div class="section-head">{{if eq .Level "h2"}}<h2 id="variables">{{.Title}}</h2>{{else}}<h3>{{.Title}}</h3>{{end}}
+  <div class="head-actions">{{with .Inherited}}<label class="switch" title="Also list what it gets from shared, environment and linked services, and from tarmac">
+    <input type="checkbox" role="switch" data-remember="vars-inherited"><span class="track" aria-hidden="true"></span>Inherited <span class="count">{{len .}}</span></label>{{end}}
+  {{if .Edit}}<button type="button" data-modal="{{.ID}}">Add variable</button>{{end}}</div></div>
+<div class="card">{{if or .Vars .Inherited}}<table class="kv vars">
+{{range .Vars}}<tr><td><code>{{.Key}}</code></td><td class="muted">••••••</td>{{if $.Inherited}}<td class="src"><span class="type">{{$.What}}</span></td>{{end}}
+  {{if $.Edit}}<td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions for {{.Key}}">⋯</summary><div class="menu-body">
+    <button type="button" class="link" data-modal="{{$.ID}}-update" data-key="{{.Key}}">Update value</button>
+    <form method="post" action="{{$.Action}}" onsubmit="return confirm('Remove ' + {{.Key}} + '? Live services that use it redeploy.')">
+    <input type="hidden" name="unset" value="{{.Key}}"><input type="hidden" name="back" value="{{$.Back}}"><button class="link bad">Remove</button></form></div></details></td>{{end}}</tr>{{end}}
+{{if not .Vars}}<tr class="own-empty"><td colspan="4" class="muted">No {{.What}} variables yet.{{if .Inherited}} Turn on Inherited to see the {{len .Inherited}} it gets from elsewhere.{{end}}</td></tr>{{end}}
+{{range .Inherited}}<tr class="inherited"><td><code>{{.Key}}</code></td><td class="muted">{{if .Problem}}<span class="err">{{.Problem}}</span>{{else}}••••••{{end}}</td>
+  <td class="src"><span class="type">{{varSource .Source $.EnvName}}</span></td>{{if $.Edit}}<td class="end"></td>{{end}}</tr>{{end}}
+</table>{{else}}<p class="pad muted">No {{.What}} variables yet.</p>{{end}}</div></div>
+{{if .Edit}}<dialog class="modal wide" id="{{.ID}}" aria-labelledby="{{.ID}}-title"><form class="form" method="post" action="{{.Action}}"><input type="hidden" name="back" value="{{.Back}}">
+  <h2 id="{{.ID}}-title">Add {{.What}} variables</h2>
+  <div class="full kv-rows" data-kv-rows>
+    <div class="kv-head" aria-hidden="true"><span>Name</span><span>Value</span><span></span></div>
+    <div class="kv-row"><input name="key" placeholder="e.g. API_KEY" aria-label="Name" autocomplete="off" spellcheck="false"><textarea name="value" rows="1" placeholder="value" aria-label="Value" autocomplete="off" spellcheck="false"></textarea><button type="button" class="kv-remove" aria-label="Remove this variable" title="Remove" data-kv-remove>×</button></div>
+  </div>
+  <div class="full kv-more"><button type="button" class="link" data-kv-add>+ Add another</button><span class="hint">Paste a <code>.env</code> file into any field to fill them all in.</span></div>
+  <p class="hint">Values are write-only: once saved they can be replaced, not read back. Live services that use them redeploy.</p>
+  {{template "modal-actions" "Save"}}</form></dialog>
+<dialog class="modal wide" id="{{.ID}}-update" aria-labelledby="{{.ID}}-update-title"><form class="form" method="post" action="{{.Action}}"><input type="hidden" name="back" value="{{.Back}}"><input type="hidden" name="key">
+  <h2 id="{{.ID}}-update-title">Update <code data-key-label></code></h2>
+  <label>New value<input name="value" required spellcheck="false" autocomplete="off"></label>
+  <p class="hint">The current value can't be shown. Live services that use it redeploy.</p>
+  {{template "modal-actions" "Update"}}</form></dialog>{{end}}{{end}}

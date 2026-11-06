@@ -1,0 +1,65 @@
+{{define "crumbs"}}<span class="sep">/</span><span>{{.Project.Name}}</span>{{end}}
+{{define "content"}}{{$p := .Project.Name}}
+<h1>{{$p}}</h1>
+<div class="tiles stats">
+  <div class="tile"><div class="label">Requests · 24h</div><div class="value">{{.Requests}}</div>{{.Trend}}</div>
+  <div class="tile"><div class="label">Error rate · 24h</div><div class="value{{if .Errors}} bad{{end}}">{{.ErrorRate}}</div><div class="sub">{{.Errors}} server errors (5xx)</div></div>
+  <div class="tile"><div class="label">Deploys · 24h</div><div class="value">{{.Deploys}}</div><div class="sub{{if .FailedDeploys}} bad{{end}}">{{if .FailedDeploys}}{{.FailedDeploys}} failed{{else}}none failed{{end}}</div></div>
+  <div class="tile"><div class="label">Needs attention</div><div class="value{{if .Attention}} bad{{end}}">{{.Attention}}</div>
+    <div class="sub">{{if .Attention}}{{.Failing}} failing · {{.Awaiting}} awaiting approval{{else}}All clear{{end}}</div></div>
+</div>
+<nav class="tabbar" aria-label="Sections"><a href="#environments">Environments</a><a href="#shared">Shared variables</a>{{if .CanEdit}}<a href="#config">Settings</a>{{end}}</nav>
+<section class="tab" data-tab="environments">
+{{if .Approvals}}<h2>Awaiting approval</h2><div class="card"><table>
+<tr><th>Deployment</th><th>Environment</th><th>Service</th><th>Trigger</th><th>Requested</th></tr>
+{{range .Approvals}}<tr><td><a href="/p/{{$p}}/{{.Environment}}/{{.Service}}/{{.ID}}"><code>{{.ID}}</code></a></td><td>{{.Environment}}</td><td>{{.Service}}</td><td class="muted">{{.Trigger}}</td><td class="muted">{{ago .CreatedAt}}</td></tr>{{end}}
+</table></div>{{end}}
+<div class="section-head"><h2>Environments</h2>{{if .CanEdit}}<button type="button" class="primary" data-modal="new-environment">New environment</button>{{end}}</div>
+{{if .Envs}}<div class="card"><table>
+<tr><th>Environment</th><th class="num">Services</th><th class="num">Running</th><th>Created</th>{{if .CanEdit}}<th></th>{{end}}</tr>
+{{range .Envs}}<tr><td><a href="/p/{{$p}}/{{.Env.Name}}"><strong>{{.Env.Name}}</strong></a>{{if .Env.IsDefault}} <span class="badge">default</span>{{end}}{{if .Env.Protected}} <span class="badge awaiting_approval">protected</span>{{end}}{{with .Env.ExpiresAt}} <span class="badge" title="Deleted {{utc .}}">preview</span>{{end}}</td>
+  <td class="num">{{.Services}}</td><td class="num">{{.Live}}</td><td class="muted">{{ago .Env.CreatedAt}}</td>
+  {{if $.CanEdit}}<td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions for {{.Env.Name}}">⋯</summary><div class="menu-body">
+    <a href="/p/{{$p}}/{{.Env.Name}}#config">Settings</a>
+    {{if and (not .Env.IsDefault) (not .Env.ExpiresAt)}}<form method="post" action="/p/{{$p}}/{{.Env.Name}}/settings"><input type="hidden" name="default" value="1"><input type="hidden" name="back" value="/p/{{$p}}"><button class="link">Make default</button></form>{{end}}
+    {{if and $.CanAdmin (not .Env.Protected)}}<form method="post" action="/p/{{$p}}/{{.Env.Name}}/delete" onsubmit="return confirm('Delete ' + {{.Env.Name}} + '? Every service in it stops, and its databases and volumes are deleted.')"><button class="link bad">Delete</button></form>{{end}}
+  </div></details></td>{{end}}</tr>{{end}}
+</table></div>
+{{else}}<div class="card empty"><p class="muted">No environments yet.{{if .CanEdit}} Create one with New environment; the first becomes the default.{{end}}</p></div>{{end}}
+<p class="muted">Each environment has its own services, variables and private network; the default one's apps get the short URLs.</p>
+{{if .CanEdit}}<dialog class="modal" id="new-environment" aria-labelledby="new-environment-title">
+<form class="form" method="post" action="/p/{{$p}}/environments"><input type="hidden" name="back" value="/p/{{$p}}">
+  <h2 id="new-environment-title">New environment</h2>
+  <label class="full">Name<input name="name" required autocomplete="off" placeholder="staging" pattern="[a-z0-9]([a-z0-9\-]{0,38}[a-z0-9])?" title="lowercase letters, digits and dashes"></label>
+  <label class="grow">Start from<select name="from"><option value="">nothing (empty)</option>{{range .Project.Environments}}<option value="{{.Name}}">a copy of {{.Name}}</option>{{end}}</select></label>
+  <label class="grow">Delete it after<select name="ttl"><option value="">never</option><option value="24h">1 day</option><option value="48h">2 days</option><option value="7d">7 days</option></select></label>
+  <label class="check full"><input type="checkbox" name="default" value="1"> make it the default</label>
+  <p class="hint">A copy gets the services, variables and links, with empty databases. One with a lifetime is deleted with everything in it.</p>
+  {{template "modal-actions" "Create environment"}}
+</form></dialog>{{end}}
+</section>
+<section class="tab" data-tab="shared">
+{{template "vars" (dict "Vars" .Shared "Edit" .CanEdit "Action" (printf "/p/%s/variables" $p) "Back" (printf "/p/%s#shared" $p) "What" "shared"
+  "ID" "shared-vars" "Level" "h2" "Title" "Shared variables")}}
+<p class="muted">Every service in every environment of {{$p}} gets these; an environment's or a service's own variables win.</p>
+</section>
+{{if .CanEdit}}<section class="tab" data-tab="config">
+<h2>Settings</h2>
+<div class="card rows">
+<form class="row" method="post" action="/p/{{$p}}/settings">
+  <div class="what"><strong>Name</strong><span>Its apps' URLs follow it; <code>TARMAC_PROJECT</code> changes on each service's next deploy.</span></div>
+  <div class="how"><input name="name" value="{{$p}}" required aria-label="Project name" pattern="[a-z0-9]([a-z0-9\-]{0,38}[a-z0-9])?" title="lowercase letters, digits and dashes"><button>Rename</button></div></form>
+{{if gt (len .Envs) 1}}<form class="row" method="post" onsubmit="this.action = '/p/' + {{$p}} + '/' + this.elements.env.value + '/settings'">
+  <input type="hidden" name="default" value="1"><input type="hidden" name="back" value="/p/{{$p}}#config">
+  <div class="what"><strong>Default environment</strong><span>Its apps get the short URLs, and the CLI uses it when <code>-e</code> is left out.</span></div>
+  <div class="how"><select name="env" aria-label="Default environment">{{range .Project.Environments}}{{if not .ExpiresAt}}<option{{if .IsDefault}} selected{{end}}>{{.Name}}</option>{{end}}{{end}}</select><button>Save</button></div></form>{{end}}
+</div>
+{{if .CanAdmin}}<h2>Danger zone</h2>
+<div class="card rows danger">{{if .AnyProtected}}<p class="row muted">Turn off protection on every environment to delete {{$p}}.</p>{{else}}
+<form class="row" method="post" action="/p/{{$p}}/delete" onsubmit="const v = prompt('Type ' + {{$p}} + ' to delete the project and every environment in it.'); if (v === null) return false; this.elements.confirm.value = v; return true">
+  <input type="hidden" name="back" value="/p/{{$p}}#config"><input type="hidden" name="confirm">
+  <div class="what"><strong>Delete {{$p}}</strong><span>Every environment, and everything in them.</span></div>
+  <div class="how"><button class="danger">Delete project</button></div></form>{{end}}
+</div>{{end}}
+</section>{{end}}
+{{end}}

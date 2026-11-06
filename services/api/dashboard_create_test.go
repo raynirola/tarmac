@@ -1,11 +1,13 @@
+// Tests for the new-service page and its forms (dashboard_create.go,
+// dashboard_manage.go), and for helpers they share with deploys: volume sizes,
+// multi-line variables and exec environments, and node connection errors.
+
 package main
 
 import (
 	"errors"
-	"math"
 	"net/http/httptest"
 	"os"
-	"strconv"
 	"strings"
 	"tarmac/api/engines"
 	"testing"
@@ -29,62 +31,6 @@ func TestEngineTileNames(t *testing.T) {
 		if e.Short() != c.short || e.Blurb() != c.blurb {
 			t.Errorf("%q: got %q / %q, want %q / %q", c.name, e.Short(), e.Blurb(), c.short, c.blurb)
 		}
-	}
-}
-
-func TestNiceCeilAndFmtNum(t *testing.T) {
-	for in, want := range map[float64]float64{0: 1, 0.04: 0.04, 0.23: 0.3, 7: 8, 94: 100, 120: 200, 1000: 1000} {
-		if got := niceCeil(in); math.Abs(got-want) > 1e-9 {
-			t.Errorf("niceCeil(%v) = %v, want %v", in, got, want)
-		}
-	}
-	for in, want := range map[float64]string{0: "0", 0.00563: "0.00563", 1.5: "1.5", 120: "120", 12900: "12.9k", 2_500_000: "2.5M"} {
-		if got := fmtNum(in); got != want {
-			t.Errorf("fmtNum(%v) = %q, want %q", in, got, want)
-		}
-	}
-}
-
-func TestChartGaps(t *testing.T) {
-	points := []MetricPoint{{T: 0}, {T: 60}, {T: 120}, {T: 180}}
-	values := []float64{10, 0, 30, 20}
-	missing := []bool{false, true, false, false}
-	st, ok := summarize(values, missing)
-	if !ok || st.latest != 20 || st.peak != 30 || st.avg != 20 {
-		t.Fatalf("summarize = %+v, %v", st, ok)
-	}
-	html := string(chart(chartSpec{Label: "Memory", Over: "the last hour", Full: true, Missing: missing}, points, values, fmtNum))
-	for _, want := range []string{`data-ys="`, `,-,`, `No data`, `M0.00,`, `M66.67,`, `average 20, peak 30`} {
-		if !strings.Contains(html, want) {
-			t.Errorf("chart is missing %q:\n%s", want, html)
-		}
-	}
-	if _, ok := summarize([]float64{0, 0}, []bool{true, true}); ok {
-		t.Error("summarize of only gaps should report no data")
-	}
-}
-
-// A smooth curve through a flat zero, a spike and back must not dip below zero (y=100)
-// or rise above the spike (y=0): every control point stays within the data's range.
-func TestMonotoneNeverOvershoots(t *testing.T) {
-	path := monotone([][2]float64{{0, 100}, {25, 100}, {50, 0}, {75, 100}, {100, 100}})
-	for _, f := range strings.FieldsFunc(path, func(r rune) bool { return r == ' ' || r == ',' || r == 'M' || r == 'C' }) {
-		v, err := strconv.ParseFloat(f, 64)
-		if err != nil {
-			t.Fatalf("bad number %q in %s", f, path)
-		}
-		if v < 0 || v > 100 {
-			t.Fatalf("control point %v outside 0..100 in %s", v, path)
-		}
-	}
-	if got := fmtSmall(0.00563, 0.01, ""); got != "<0.01" {
-		t.Errorf("fmtSmall = %q", got)
-	}
-	if got := fmtSmall(0.04, 0.1, "%.1f%%"); got != "<0.1%" {
-		t.Errorf("fmtSmall CPU = %q", got)
-	}
-	if got := fmtSmall(2.25, 0.1, "%.1f%%"); got != "2.2%" && got != "2.3%" {
-		t.Errorf("fmtSmall CPU = %q", got)
 	}
 }
 
@@ -114,22 +60,6 @@ func TestVolumeSizes(t *testing.T) {
 	}
 }
 
-func TestSplitDeployLog(t *testing.T) {
-	log := "==> cloned repo\n==> building image\n#1 DONE\n==> deploying tarmac/x:1\n==> starting app web (replica 1 of 1) with 3 variables\n"
-	build, deploy := splitDeployLog(log)
-	if !strings.HasSuffix(build, "#1 DONE\n") || !strings.HasPrefix(deploy, "==> deploying ") {
-		t.Fatalf("build %q, deploy %q", build, deploy)
-	}
-	// Logs from before the marker split at the first deploy-only step.
-	build, deploy = splitDeployLog("==> building image\nok\n==> copied the image to node-2 in 3s\n==> starting worker w\n")
-	if build != "==> building image\nok\n" || !strings.HasPrefix(deploy, "==> copied") {
-		t.Fatalf("old log: build %q, deploy %q", build, deploy)
-	}
-	if build, deploy = splitDeployLog("==> building image\n#3 running\n"); deploy != "" || !buildStarted.MatchString(build) {
-		t.Fatalf("still building: %q / %q", build, deploy)
-	}
-}
-
 func TestMultilineEnv(t *testing.T) {
 	key := "-----BEGIN KEY-----\nabc\n-----END KEY-----"
 	path, cleanup, err := writeEnvFile(map[string]string{"A": "1", "PRIVATE_KEY": key})
@@ -147,12 +77,6 @@ func TestMultilineEnv(t *testing.T) {
 	cleanup()
 	if args, env := withMultilineEnv([]string{"run", "--env-file", path, "nginx"}); len(args) != 4 || env != nil {
 		t.Fatalf("after cleanup: %q %q", args, env)
-	}
-}
-
-func TestTerminalText(t *testing.T) {
-	if got := terminalText("a\r\nbuilding 10%\rbuilding 100%\r\nc"); got != "a\nbuilding 100%\nc" {
-		t.Fatalf("terminalText = %q", got)
 	}
 }
 

@@ -1,9 +1,9 @@
-package main
-
 // Service icons: a database's engine logo; an app's runtime (Node, Next.js, Python,
 // Laravel...), as its build detected it; and, for an app with a public URL, its own
 // favicon, fetched from the running app and cached, falling back to the runtime icon.
 // Logos are devicon's, from a CDN; anything without one gets a lettered tile.
+
+package main
 
 import (
 	"bytes"
@@ -22,6 +22,7 @@ import (
 	"time"
 )
 
+// deviconBase is where the logos are, a pinned release of devicon on a CDN.
 const deviconBase = "https://cdn.jsdelivr.net/gh/devicons/devicon@v2.16.0/icons/"
 
 // icons maps runtimes and engines to devicon paths.
@@ -144,6 +145,7 @@ func (svc Service) IconKey() string {
 	return svc.Runtime
 }
 
+// iconURL is the logo for a runtime or engine, or a lettered tile for one without.
 func iconURL(key string) string {
 	if p, ok := icons[key]; ok {
 		return deviconBase + p + ".svg"
@@ -178,19 +180,25 @@ func serviceIcon(svc Service) template.HTML {
 
 // --- favicons
 
+// favicon is an app's icon as fetched, and when; data is nil when it has none.
 type favicon struct {
 	data  []byte
 	ctype string
 	at    time.Time
 }
 
+// favicons keeps what handleFavicon found for each app, for an hour.
 var favicons sync.Map // live deployment ID → favicon (data nil: none)
 
-var iconLink = regexp.MustCompile(`(?is)<link\b[^>]*>`)
-var linkAttr = regexp.MustCompile(`(?is)\b(rel|href)\s*=\s*["']?([^"'\s>]+)`)
+// iconLink matches a <link> tag; linkAttr, its rel and href attributes.
+var (
+	iconLink = regexp.MustCompile(`(?is)<link\b[^>]*>`)
+	linkAttr = regexp.MustCompile(`(?is)\b(rel|href)\s*=\s*["']?([^"'\s>]+)`)
+)
 
 // handleFavicon serves a public app's favicon, from its live deployment: the icon its
 // home page links to, or /favicon.ico. 404 if it has none (the page falls back).
+// What it finds, or that there's nothing, is kept for an hour per deployment.
 func (s *server) handleFavicon(w http.ResponseWriter, r *http.Request) {
 	svc, err := s.pathService(r)
 	if err == nil {
@@ -206,63 +214,88 @@ func (s *server) handleFavicon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in := svc.Live.Instances[0]
-	base := "http://" + hostPortAddr(fleet.node(in.Node), in.HostPort)
-	host := strings.TrimPrefix(strings.TrimPrefix(svc.URL, "https://"), "http://")
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	get := func(path string, limit int64) ([]byte, string) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
-		if err != nil {
-			return nil, ""
-		}
-		req.Host = host
-		resp, err := nodeHTTP.Do(req)
-		if err != nil {
-			return nil, ""
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return nil, ""
-		}
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, limit))
-		return b, resp.Header.Get("Content-Type")
-	}
-	var icon favicon
-	paths := []string{}
-	if page, _ := get("/", 256<<10); page != nil {
-		for _, tag := range iconLink.FindAll(page, -1) {
-			var rel, href string
-			for _, m := range linkAttr.FindAllSubmatch(tag, -1) {
-				if strings.EqualFold(string(m[1]), "rel") {
-					rel = strings.ToLower(string(m[2]))
-				} else {
-					href = string(m[2])
-				}
-			}
-			if strings.Contains(rel, "icon") && !strings.Contains(rel, "mask") && href != "" {
-				if u, err := url.Parse(href); err == nil && u.Host == "" && u.Scheme == "" { // this app's own, not elsewhere
-					paths = append(paths, "/"+strings.TrimPrefix(u.Path, "/"))
-				}
-			}
-		}
-	}
-	for _, p := range append(paths, "/favicon.ico") {
-		if b, ctype := get(p, 512<<10); len(b) > 0 {
-			ctype = cmpOr(strings.Split(ctype, ";")[0], http.DetectContentType(b))
-			if bytes.HasPrefix(bytes.TrimSpace(b), []byte("<svg")) || strings.Contains(ctype, "svg") {
-				ctype = "image/svg+xml"
-			}
-			if strings.HasPrefix(ctype, "image/") || ctype == "application/octet-stream" {
-				icon = favicon{data: b, ctype: ctype}
-				break
-			}
-		}
-	}
+	f := faviconFetcher{ctx: ctx, base: "http://" + hostPortAddr(fleet.node(in.Node), in.HostPort),
+		host: strings.TrimPrefix(strings.TrimPrefix(svc.URL, "https://"), "http://")}
+	icon := f.fetch()
 	icon.at = time.Now()
 	favicons.Store(key, icon)
 	serveFavicon(w, r, icon)
 }
 
+// faviconFetcher asks one of an app's containers for pages, directly at base, as
+// requests to host would.
+type faviconFetcher struct {
+	ctx        context.Context
+	base, host string
+}
+
+// get returns up to limit bytes of path and its content type, or nil when the request
+// fails or isn't answered with 200.
+func (f faviconFetcher) get(path string, limit int64) ([]byte, string) {
+	req, err := http.NewRequestWithContext(f.ctx, http.MethodGet, f.base+path, nil)
+	if err != nil {
+		return nil, ""
+	}
+	req.Host = f.host
+	resp, err := nodeHTTP.Do(req)
+	if err != nil {
+		return nil, ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, ""
+	}
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, limit))
+	return b, resp.Header.Get("Content-Type")
+}
+
+// fetch finds the app's icon: the first of those its home page links to, then
+// /favicon.ico, that answers with an image. The result's data is nil when none does.
+func (f faviconFetcher) fetch() favicon {
+	var paths []string
+	if page, _ := f.get("/", 256<<10); page != nil {
+		paths = faviconLinks(page)
+	}
+	for _, p := range append(paths, "/favicon.ico") {
+		if b, ctype := f.get(p, 512<<10); len(b) > 0 {
+			ctype = cmpOr(strings.Split(ctype, ";")[0], http.DetectContentType(b))
+			if bytes.HasPrefix(bytes.TrimSpace(b), []byte("<svg")) || strings.Contains(ctype, "svg") {
+				ctype = "image/svg+xml"
+			}
+			if strings.HasPrefix(ctype, "image/") || ctype == "application/octet-stream" {
+				return favicon{data: b, ctype: ctype}
+			}
+		}
+	}
+	return favicon{}
+}
+
+// faviconLinks lists the paths of the icons an HTML page links to on its own site, in
+// the order it links them; mask icons and icons elsewhere are left out.
+func faviconLinks(page []byte) []string {
+	var paths []string
+	for _, tag := range iconLink.FindAll(page, -1) {
+		var rel, href string
+		for _, m := range linkAttr.FindAllSubmatch(tag, -1) {
+			if strings.EqualFold(string(m[1]), "rel") {
+				rel = strings.ToLower(string(m[2]))
+			} else {
+				href = string(m[2])
+			}
+		}
+		if strings.Contains(rel, "icon") && !strings.Contains(rel, "mask") && href != "" {
+			if u, err := url.Parse(href); err == nil && u.Host == "" && u.Scheme == "" { // this app's own, not elsewhere
+				paths = append(paths, "/"+strings.TrimPrefix(u.Path, "/"))
+			}
+		}
+	}
+	return paths
+}
+
+// serveFavicon writes f, cached privately for an hour, or a 404 cached for ten minutes
+// when the app has no icon. An SVG can't run script.
 func serveFavicon(w http.ResponseWriter, r *http.Request, f favicon) {
 	if f.data == nil {
 		w.Header().Set("Cache-Control", "max-age=600")

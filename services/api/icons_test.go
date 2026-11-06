@@ -1,3 +1,5 @@
+// Tests for recognising an app's runtime for its icon (icons.go).
+
 package main
 
 import (

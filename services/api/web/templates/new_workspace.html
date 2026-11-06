@@ -1,0 +1,7 @@
+{{define "content"}}<div class="auth">
+<h1>New workspace</h1>
+{{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+<form method="post" action="/workspaces/new">
+  <label>Name<input name="name" required autofocus></label>
+  <button class="primary">Create workspace</button>
+</form></div>{{end}}
