@@ -1,3 +1,8 @@
+// The registry nodes fetch images through (TransferImage, runtime_transfer.go) keeps
+// every image pushed to it until pruneRegistry deletes the ones no deployment needs any
+// more, the same ones pruneImages removes from Docker, and has the registry free their
+// layers.
+
 package main
 
 import (
@@ -6,21 +11,20 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 )
 
-// The registry nodes fetch images through (TransferImage) keeps every image pushed to
-// it until pruneRegistry deletes the ones no deployment needs any more, the same ones
-// pruneImages removes from Docker, and has the registry free their layers.
-
 // registryMu keeps transfers and the registry's garbage collection apart: collection
 // while a push is under way can delete layers the push just uploaded.
 var registryMu sync.RWMutex
 
+// registryClient talks to the registry's HTTP API.
 var registryClient = &http.Client{}
 
+// registryURL is the registry's HTTP API, as the platform reaches it (REGISTRY_URL).
 func registryURL() string { return "http://" + env("REGISTRY_URL", "localhost:5050") }
 
 // manifestTypes are the manifests a tag can point at; asking for all of them makes the
@@ -30,6 +34,8 @@ var manifestTypes = strings.Join([]string{
 	"application/vnd.docker.distribution.manifest.list.v2+json", "application/vnd.docker.distribution.manifest.v2+json",
 }, ", ")
 
+// registryGet GETs path from the registry's API and decodes its JSON into v; a 404 (a
+// repository with no tags left) leaves v as it is.
 func registryGet(ctx context.Context, path string, v any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, registryURL()+path, nil)
 	if err != nil {
@@ -49,6 +55,7 @@ func registryGet(ctx context.Context, path string, v any) error {
 	return json.NewDecoder(resp.Body).Decode(v)
 }
 
+// manifestDigest is the digest the registry stored for repo:tag, the one to delete.
 func manifestDigest(ctx context.Context, repo, tag string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, registryURL()+"/v2/"+repo+"/manifests/"+url.PathEscape(tag), nil)
 	if err != nil {
@@ -73,20 +80,49 @@ func (s *server) pruneRegistry(ctx context.Context) (int, int64, error) {
 	if err != nil {
 		return 0, 0, err
 	}
+	repos, err := registryRepos(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	drop, err := registryDrops(ctx, repos, kept)
+	if err != nil {
+		return 0, 0, err
+	}
+	deleted, err := deleteRegistryManifests(ctx, drop)
+	if err != nil {
+		return deleted, 0, err
+	}
+	if deleted == 0 {
+		return 0, 0, nil
+	}
+	freed, err := collectRegistryGarbage(ctx)
+	return deleted, freed, err
+}
+
+// registryTag is a tag in the registry and the manifest it points at.
+type registryTag struct{ repo, tag, digest string }
+
+// registryRepos names every repository in the registry, a page at a time.
+func registryRepos(ctx context.Context) ([]string, error) {
 	var repos []string
 	for last := ""; ; { // a page at a time; the registry caps a page's size
 		var page struct{ Repositories []string }
 		if err := registryGet(ctx, "/v2/_catalog?n=100&last="+url.QueryEscape(last), &page); err != nil {
-			return 0, 0, err
+			return nil, err
 		}
 		repos = append(repos, page.Repositories...)
 		if len(page.Repositories) < 100 {
-			break
+			return repos, nil
 		}
 		last = page.Repositories[len(page.Repositories)-1]
 	}
-	type tagged struct{ repo, tag, digest string }
-	var drop []tagged
+}
+
+// registryDrops are the tags of tarmac's repositories that kept (repo:tag → true) doesn't
+// keep, less any whose image a kept tag also points at. A tag whose digest can't be had
+// is skipped.
+func registryDrops(ctx context.Context, repos []string, kept map[string]bool) ([]registryTag, error) {
+	var drop []registryTag
 	keepDigest := map[string]bool{} // a kept tag's image stays even if another tag of it goes
 	for _, repo := range repos {
 		if !strings.HasPrefix(repo, "tarmac/") {
@@ -94,7 +130,7 @@ func (s *server) pruneRegistry(ctx context.Context) (int, int64, error) {
 		}
 		var list struct{ Tags []string }
 		if err := registryGet(ctx, "/v2/"+repo+"/tags/list", &list); err != nil {
-			return 0, 0, err
+			return nil, err
 		}
 		for _, tag := range list.Tags {
 			digest, err := manifestDigest(ctx, repo, tag)
@@ -104,38 +140,38 @@ func (s *server) pruneRegistry(ctx context.Context) (int, int64, error) {
 			if kept[repo+":"+tag] {
 				keepDigest[digest] = true
 			} else {
-				drop = append(drop, tagged{repo, tag, digest})
+				drop = append(drop, registryTag{repo, tag, digest})
 			}
 		}
 	}
+	return slices.DeleteFunc(drop, func(t registryTag) bool { return keepDigest[t.digest] }), nil
+}
+
+// deleteRegistryManifests deletes each tag's manifest, returning how many went (one
+// already gone counts). It stops at the first failure; if the registry doesn't allow
+// deleting at all, it returns 0 and says how to allow it.
+func deleteRegistryManifests(ctx context.Context, drop []registryTag) (int, error) {
 	deleted := 0
 	for _, t := range drop {
-		if keepDigest[t.digest] {
-			continue
-		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, registryURL()+"/v2/"+t.repo+"/manifests/"+t.digest, nil)
 		if err != nil {
-			return deleted, 0, err
+			return deleted, err
 		}
 		resp, err := registryClient.Do(req)
 		if err != nil {
-			return deleted, 0, err
+			return deleted, err
 		}
 		resp.Body.Close()
 		switch resp.StatusCode {
 		case http.StatusAccepted, http.StatusNotFound: // deleted, or by an earlier tag of the same image
 			deleted++
 		case http.StatusMethodNotAllowed:
-			return 0, 0, fmt.Errorf("the registry doesn't allow deleting images: set REGISTRY_STORAGE_DELETE_ENABLED=true (compose.yaml)")
+			return 0, fmt.Errorf("the registry doesn't allow deleting images: set REGISTRY_STORAGE_DELETE_ENABLED=true (compose.yaml)")
 		default:
-			return deleted, 0, fmt.Errorf("deleting %s:%s: %s", t.repo, t.tag, resp.Status)
+			return deleted, fmt.Errorf("deleting %s:%s: %s", t.repo, t.tag, resp.Status)
 		}
 	}
-	if deleted == 0 {
-		return 0, 0, nil
-	}
-	freed, err := collectRegistryGarbage(ctx)
-	return deleted, freed, err
+	return deleted, nil
 }
 
 // collectRegistryGarbage runs the registry's garbage collection, which deletes the

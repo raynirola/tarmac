@@ -1,15 +1,18 @@
+// Tests for an InstanceSpec as Docker takes it (runtime_spec.go) and docker exec's
+// arguments (runtime_exec.go).
+
 package main
 
 import (
-	"bytes"
-	"encoding/binary"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
+// TestSpecCreate checks a spec's container create request, in full and bare.
 func TestSpecCreate(t *testing.T) {
 	spec := InstanceSpec{Name: "c1", Image: "img", Entrypoint: "/bin/sh", Command: []string{"-c", "run"}, Network: "net",
 		Aliases: []string{"web"}, Labels: []string{"tarmac.service=s1", "tarmac.service.name=web"},
@@ -35,6 +38,7 @@ func TestSpecCreate(t *testing.T) {
 	}
 }
 
+// TestEnvFile reads env files as docker run --env-file does, multi-line values included.
 func TestEnvFile(t *testing.T) {
 	env := map[string]string{"A": "1", "B": "x=y", "KEY": "-----BEGIN-----\nabc\n-----END-----"}
 	path, cleanup, err := writeEnvFile(env)
@@ -61,45 +65,23 @@ func TestEnvFile(t *testing.T) {
 	}
 }
 
-func frame(stream byte, s string) []byte {
-	h := make([]byte, 8)
-	h[0] = stream
-	binary.BigEndian.PutUint32(h[4:], uint32(len(s)))
-	return append(h, s...)
-}
-
-func TestDemux(t *testing.T) {
-	in := append(append(frame(1, "out 1\n"), frame(2, "err\n")...), frame(1, "out 2\n")...)
-	var out, errs bytes.Buffer
-	if err := demux(bytes.NewReader(in), &out, &errs); err != nil {
-		t.Fatal(err)
+// TestInstanceSpecArgs checks the Docker runtime starts containers with the same flags as
+// before it existed.
+func TestInstanceSpecArgs(t *testing.T) {
+	spec := InstanceSpec{Name: "c1", Image: "nginx:1", Entrypoint: "/bin/sh", Command: []string{"-c", "run it"},
+		EnvFile: "/tmp/env", Network: "net-e1", Aliases: []string{"web"}, Labels: []string{"tarmac.service=s1", "tarmac.deployment=d1"},
+		Mounts: []Mount{{Volume: "tarmac-vol_1", Path: "/data"}}, Publish: &Publish{HostIP: "127.0.0.1", HostPort: 20001, Port: 8080},
+		CPU: 0.5, MemoryMB: 256, ExtraHosts: []string{"gw:host-gateway"}}
+	want := "--network net-e1 --network-alias web --env-file /tmp/env --label tarmac.service=s1 --label tarmac.deployment=d1 " +
+		"-v tarmac-vol_1:/data -p 127.0.0.1:20001:8080 --cpus 0.5 --memory 256m --memory-swap 256m --add-host gw:host-gateway " +
+		"--entrypoint /bin/sh nginx:1 -c run it"
+	if got := strings.Join(spec.args(), " "); got != want {
+		t.Errorf("args:\n got %s\nwant %s", got, want)
 	}
-	if out.String() != "out 1\nout 2\n" || errs.String() != "err\n" {
-		t.Errorf("stdout %q, stderr %q", out.String(), errs.String())
+	if got := strings.Join(execArgs("c1", []string{"psql"}, ExecOpts{Stdin: true, User: "postgres"}), " "); got != "exec -i -u postgres c1 psql" {
+		t.Errorf("exec args: %s", got)
 	}
-	if err := demux(bytes.NewReader(in[:len(in)-3]), &out, &errs); err == nil {
-		t.Error("a cut-off frame should be an error")
-	}
-}
-
-func TestStatsSample(t *testing.T) {
-	var s containerStats
-	s.CPU.CPUUsage.TotalUsage, s.CPU.SystemUsage, s.CPU.OnlineCPUs = 3e9, 20e9, 4
-	s.PreCPU.CPUUsage.TotalUsage, s.PreCPU.SystemUsage = 2e9, 10e9
-	s.MemoryStats.Usage, s.MemoryStats.Limit = 100<<20, 512<<20
-	s.MemoryStats.Stats = map[string]uint64{"inactive_file": 30 << 20}
-	s.Networks = map[string]struct {
-		RxBytes uint64 `json:"rx_bytes"`
-		TxBytes uint64 `json:"tx_bytes"`
-	}{"eth0": {RxBytes: 10, TxBytes: 20}, "eth1": {RxBytes: 1, TxBytes: 2}}
-	st := s.sample("c1")
-	// 1s of CPU over 10s of all 4 cores' time: 10% of the machine, 40% of a core.
-	if st.CPUPerc != 40 || st.MemBytes != 70<<20 || st.MemLimit != 512<<20 || st.NetRx != 11 || st.NetTx != 22 {
-		t.Errorf("sample = %+v", st)
-	}
-	// No previous reading (a container that just started): no CPU figure rather than a wild one.
-	s.PreCPU = cpuStats{}
-	if st := s.sample("c1"); st.CPUPerc != 0 {
-		t.Errorf("CPU without a previous reading = %v", st.CPUPerc)
+	if got := strings.Join(execArgs("c1", []string{"sh"}, ExecOpts{TTY: true}), " "); got != "exec -i -t -e TERM=xterm-256color c1 sh" {
+		t.Errorf("tty exec args: %s", got)
 	}
 }

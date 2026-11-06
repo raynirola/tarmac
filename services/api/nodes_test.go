@@ -1,3 +1,6 @@
+// Tests for placing replicas on nodes (nodes_placement.go), and for splitting docker
+// ps output (fields, deploy.go).
+
 package main
 
 import (
@@ -5,6 +8,7 @@ import (
 	"testing"
 )
 
+// TestFields splits docker ps lines, padding ones that lost their trailing tabs.
 func TestFields(t *testing.T) {
 	// The last line of docker ps output loses its trailing tabs when output is trimmed.
 	for in, want := range map[string][]string{"a\tb\tc\td": {"a", "b", "c", "d"}, "a\tb": {"a", "b", "", ""}, "a": {"a", "", "", ""}} {
@@ -18,6 +22,7 @@ func TestFields(t *testing.T) {
 	}
 }
 
+// TestPlaceOn spreads replicas across a cluster's reachable nodes, least loaded first.
 func TestPlaceOn(t *testing.T) {
 	f := &nodeFleet{nodes: map[string]*node{}, clusters: map[string]*cluster{"c": {ID: "c"}}, where: map[string]string{}}
 	for _, id := range []string{"n1", "n2", "n3"} {

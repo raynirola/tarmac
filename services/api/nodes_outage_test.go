@@ -1,3 +1,5 @@
+// Tests for waiting out a node's outage (nodes_wait.go).
+
 package main
 
 import (
@@ -8,6 +10,8 @@ import (
 	"time"
 )
 
+// TestNodeOutageShortensWaits waits out a node once, then fails fast while its outage
+// lasts, saying how long it has been unreachable.
 func TestNodeOutageShortensWaits(t *testing.T) {
 	defer func(d time.Duration) { outageTry = d }(outageTry)
 	outageTry = 100 * time.Millisecond

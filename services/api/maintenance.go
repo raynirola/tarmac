@@ -1,11 +1,11 @@
-package main
-
 // Maintenance: bring containers made by an older version of the platform in line with
 // how it makes them now. Today that's published ports: they used to be bound on every
 // interface of the host, where other containers could reach them through the Docker
 // gateway; now they're bound to loopback. On start, any app or database container still
 // on every interface is replaced: a database is recreated on its data (a few seconds'
 // outage), an app is redeployed with its live image and config.
+
+package main
 
 import (
 	"context"
@@ -16,6 +16,9 @@ import (
 // triggerMaintenance redeploys what's live without a change, e.g. to rebind its ports.
 const triggerMaintenance = "maintenance"
 
+// rebindPorts replaces the local host's app and database containers whose ports are
+// still published on every interface: databases are restarted on their data, apps
+// redeployed. It runs once, at start-up.
 func (s *server) rebindPorts() {
 	ctx := context.Background()
 	// This only ever applied to the local host, the one that had them.
