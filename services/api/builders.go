@@ -1,5 +1,3 @@
-package main
-
 // A BuildKit builder per workspace. Docker's own builder shares one cache across every
 // build on the host: layers, and cache mounts by name (including those a user's own
 // Dockerfile declares). A workspace's builds run in its own BuildKit container instead,
@@ -9,6 +7,8 @@ package main
 // Builders pull public images through the pull-through mirrors in compose.yaml, so a new
 // workspace's first build doesn't download Railpack's base images again: they're
 // content-addressed, so sharing them is safe, unlike build caches.
+
+package main
 
 import (
 	"context"
@@ -22,16 +22,20 @@ import (
 	"time"
 )
 
+// The BuildKit image builders run, and the version of their config.
 const (
 	buildkitImage  = "moby/buildkit:v0.34.0"
 	builderVersion = "2" // bump when the builder's config changes; older builders are recreated
 )
 
+// builderSetup serialises creating builders; builderUsed is when each was last used,
+// for stopping idle ones.
 var (
 	builderSetup sync.Mutex
 	builderUsed  sync.Map // builder name → time.Time of its last build
 )
 
+// builderName is the name of the workspace's builder.
 func builderName(wsID string) string {
 	return "tarmac-" + strings.ToLower(strings.ReplaceAll(wsID, "_", "-"))
 }

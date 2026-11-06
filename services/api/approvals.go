@@ -1,15 +1,14 @@
-package main
-
 // Protected environments and preview environments.
 //
 // In a protected environment, every deployment (uploads, redeploys, rollbacks,
-// promotions, and the redeploys that variable changes trigger) waits as
-// awaiting_approval until someone approves it, and nothing in it can be deleted until
-// it's unprotected. Without auth (roadmap phase 4) anyone can approve; it's a guard
-// against accidents, and roles will decide who may approve later.
+// promotions, and the redeploys that variable changes trigger) except maintenance
+// restarts waits as awaiting_approval until a workspace admin approves it, and nothing
+// in it can be deleted until it's unprotected.
 //
 // Preview environments expire: a reaper deletes them, with everything in them, once
-// their expiry passes.
+// their expiry passes. The same reaper clears out other expired records.
+
+package main
 
 import (
 	"context"
@@ -38,6 +37,7 @@ func (s *server) awaitApproval(ctx context.Context, d Deployment, svc Service, p
 	return s.appendLog(d.ID, fmt.Sprintf("==> %s is protected: waiting for approval (tarmac approve %s, or the dashboard)\n", svc.env.Name, d.ID))
 }
 
+// appendLog appends line to deployment id's log, streaming it to the log's subscribers.
 func (s *server) appendLog(id, line string) error {
 	f, err := os.OpenFile(s.logPath(id), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -78,6 +78,8 @@ func (s *server) approve(ctx context.Context, id string) (Deployment, error) {
 	return d, nil
 }
 
+// reject turns down an awaiting deployment, for admins, and removes the source it would
+// have built. Like approve, it can't act on a deployment twice.
 func (s *server) reject(ctx context.Context, id string) error {
 	if err := s.checkApprover(ctx, id); err != nil {
 		return err
@@ -119,6 +121,7 @@ func (s *server) awaitingApprovals(ctx context.Context, projectID string) ([]Dep
 		`SELECT `+deploymentCols+deploymentFrom+` WHERE p.id = $1 AND d.status = $2 ORDER BY d.created_at`, projectID, statusAwaiting))
 }
 
+// handleApprove approves the deployment in the path and returns it.
 func (s *server) handleApprove(w http.ResponseWriter, r *http.Request) {
 	d, err := s.approve(context.WithoutCancel(r.Context()), r.PathValue("id"))
 	if err != nil {
@@ -128,6 +131,7 @@ func (s *server) handleApprove(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, d)
 }
 
+// handleReject rejects the deployment in the path.
 func (s *server) handleReject(w http.ResponseWriter, r *http.Request) {
 	if err := s.reject(r.Context(), r.PathValue("id")); err != nil {
 		writeErr(w, err)
@@ -136,6 +140,7 @@ func (s *server) handleReject(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// handleListApprovals lists the project's deployments waiting for approval.
 func (s *server) handleListApprovals(w http.ResponseWriter, r *http.Request) {
 	p, err := s.pathProject(r)
 	var ds []Deployment
@@ -176,6 +181,7 @@ func parseTTL(ttl string) (*time.Time, error) {
 	return &t, nil
 }
 
+// cutSuffixInt reads s as a positive number followed by suffix, e.g. "3d" with "d".
 func cutSuffixInt(s, suffix string) (int, bool) {
 	if len(s) <= len(suffix) || s[len(s)-len(suffix):] != suffix {
 		return 0, false
@@ -186,9 +192,8 @@ func cutSuffixInt(s, suffix string) (int, bool) {
 }
 
 // runReaper deletes expired preview environments, old source archives, used or expired
-// password reset links, month-old notification deliveries and week-old GitHub delivery
-// IDs every minute. Protected
-// environments are kept.
+// password reset links, month-old notification deliveries, week-old GitHub delivery IDs
+// and unfinished GitHub sign-ins every minute. Protected environments are kept.
 func (s *server) runReaper() {
 	for range time.Tick(time.Minute) {
 		ctx := context.Background()

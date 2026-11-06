@@ -1,10 +1,10 @@
-package main
-
 // Deploying a prebuilt image: `tarmac deploy --image ghcr.io/acme/web:1.4` runs a public
 // image as is, with no build. Each node pulls it itself (images built here are copied
 // instead, nodes.go), and redeploys, config changes and rollbacks pull it again where it's
 // missing. Images that listen on their own port, not $PORT, set it with
 // `tarmac config set port 80`.
+
+package main
 
 import (
 	"context"
@@ -16,6 +16,7 @@ import (
 	"time"
 )
 
+// triggerImage is the trigger of deployments of a prebuilt image.
 const triggerImage = "image"
 
 // imageRef is a Docker image reference: [registry/]name[:tag][@digest].
@@ -25,7 +26,9 @@ var imageRef = regexp.MustCompile(`^[a-z0-9]+([._-][a-z0-9]+)*(:[0-9]+)?(/[a-z0-
 // until copied), rather than pulled from a registry.
 func builtHere(image string) bool { return strings.HasPrefix(image, "tarmac/") }
 
-// POST .../services/{service}/deploy-image {"image": "nginx:1.27"}
+// handleDeployImage deploys {"image": "nginx:1.27"} to the service. Like uploads,
+// with ?create=1 it creates the project, environment and service (as ?type=, default
+// app) if they don't exist.
 func (s *server) handleDeployImage(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Image string `json:"image"`
@@ -39,20 +42,7 @@ func (s *server) handleDeployImage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, badRequestf("%q isn't an image to pull, e.g. nginx:1.27 or ghcr.io/acme/web:1.4", req.Image))
 		return
 	}
-	var svc Service
-	var err error
-	if typ := r.URL.Query().Get("type"); r.URL.Query().Get("create") == "1" { // like uploads
-		if typ == "" {
-			typ = typeApp
-		}
-		if typ != typeApp && typ != typeWorker {
-			writeErr(w, badRequestf("deploys can create apps and workers; create scheduled jobs first"))
-			return
-		}
-		svc, err = s.ensureService(context.WithoutCancel(r.Context()), r.PathValue("project"), r.PathValue("env"), r.PathValue("service"), typ)
-	} else {
-		svc, err = s.pathService(r)
-	}
+	svc, err := s.pathOrNewService(r, "deploys can create apps and workers; create scheduled jobs first")
 	switch {
 	case err != nil:
 	case !runsCode(svc.Type):
@@ -102,6 +92,8 @@ func pullImage(ctx context.Context, n *node, image string, log io.Writer) error 
 	return nil
 }
 
+// pullNotFound reports whether a pull failed because the image or tag doesn't exist
+// (or isn't public), which retrying won't fix.
 func pullNotFound(err error) bool {
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "not found") || strings.Contains(msg, "manifest unknown") ||

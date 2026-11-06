@@ -1,10 +1,10 @@
-package main
-
 // Promotion and rebuilds: a deployment's uploaded source is kept in object storage, so
 // it can be built again, in its own environment (rebuild) or another (promote). Images
 // aren't copied between environments, because builds can bake in their environment's
 // config (Laravel caches it at build time); rebuilding the same source with the target
 // environment's variables is what makes a promotion safe.
+
+package main
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 )
 
+// extractArchive unpacks the source tarball at path into dst (extractTarGz).
 func extractArchive(path, dst string) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -83,6 +84,7 @@ func (s *server) promote(ctx context.Context, id, envName string) (*Deployment, 
 		fmt.Sprintf("promoting deployment %s from %s: same source, rebuilt with %s's configuration", d.ID, from.env.Name, envName))
 }
 
+// handlePromote promotes the deployment in the path to {"environment"}.
 func (s *server) handlePromote(w http.ResponseWriter, r *http.Request) {
 	var req struct{ Environment string }
 	if err := decodeJSON(r, &req); err != nil {

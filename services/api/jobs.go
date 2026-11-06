@@ -1,8 +1,8 @@
-package main
-
 // Scheduled jobs. A cron service's live deployment is an image and a config snapshot;
 // the scheduler runs it to completion on the service's schedule (UTC), and anyone can
 // run it now. Each execution is a job run with its own log. Runs never overlap.
+
+package main
 
 import (
 	"context"
@@ -19,10 +19,14 @@ import (
 	"github.com/robfig/cron/v3"
 )
 
+// runTimeout is how long a job run may take before it's stopped and failed.
 const runTimeout = time.Hour
 
+// cronParser reads schedules: five fields (minute hour day month weekday) or a
+// descriptor such as @daily.
 var cronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
 
+// checkSchedule fails with a bad request if expr isn't a schedule cronParser reads.
 func checkSchedule(expr string) error {
 	if _, err := cronParser.Parse(expr); err != nil {
 		return badRequestf("invalid schedule %q: %v (five fields, minute hour day month weekday, in UTC; or @hourly, @daily, ...)", expr, err)
@@ -30,6 +34,7 @@ func checkSchedule(expr string) error {
 	return nil
 }
 
+// nextRun is when schedule expr next fires after a given time, or nil if expr is invalid.
 func nextRun(expr string, after time.Time) *time.Time {
 	sched, err := cronParser.Parse(expr)
 	if err != nil {
@@ -41,12 +46,15 @@ func nextRun(expr string, after time.Time) *time.Time {
 
 // --- store
 
+// runCols are the columns scanRun reads, from runFrom's tables.
 const runCols = `r.id, r.service_id, r.deployment_id, r.trigger, r.status, r.exit_code, r.error, r.started_at, r.finished_at,
 	s.slug, e.slug, p.slug, p.workspace_id`
 
+// runFrom joins a run to its service, environment and project.
 const runFrom = ` FROM job_runs r JOIN services s ON s.id = r.service_id
 	JOIN environments e ON e.id = s.environment_id JOIN projects p ON p.id = e.project_id`
 
+// scanRun reads a run selected with runCols; no row is errNotFound.
 func scanRun(row pgx.Row) (Run, error) {
 	var r Run
 	err := row.Scan(&r.ID, &r.ServiceID, &r.DeploymentID, &r.Trigger, &r.Status, &r.ExitCode, &r.Error, &r.StartedAt,
@@ -63,6 +71,7 @@ func (s *server) getRun(ctx context.Context, id string) (Run, error) {
 	return r, err
 }
 
+// listRuns lists the service's latest runs, newest first.
 func (s *server) listRuns(ctx context.Context, serviceID string, limit int) ([]Run, error) {
 	rows, err := s.db.Query(ctx, `SELECT `+runCols+runFrom+` WHERE r.service_id = $1 ORDER BY r.started_at DESC LIMIT $2`, serviceID, limit)
 	if err != nil {
@@ -84,12 +93,15 @@ func (s *server) insertRun(ctx context.Context, id, serviceID, deploymentID, tri
 	return err
 }
 
+// finishRun records how run id ended.
 func (s *server) finishRun(ctx context.Context, id, status string, exitCode *int, errMsg string) error {
 	_, err := s.db.Exec(ctx,
 		`UPDATE job_runs SET status = $2, exit_code = $3, error = $4, finished_at = now() WHERE id = $1`, id, status, exitCode, errMsg)
 	return err
 }
 
+// failInterruptedRuns fails the runs still marked running, which an API restart cut
+// off; it's called at start-up.
 func (s *server) failInterruptedRuns(ctx context.Context) error {
 	_, err := s.db.Exec(ctx,
 		`UPDATE job_runs SET status = 'failed', error = 'interrupted: the API restarted mid-run', finished_at = now()
@@ -120,6 +132,8 @@ func (s *server) runScheduler() {
 	}
 }
 
+// startDueJobs starts the scheduled jobs due at at. A job whose previous run is still
+// going is skipped, with a warning.
 func (s *server) startDueJobs(ctx context.Context, at time.Time) {
 	ids, err := s.scheduledJobIDs(ctx)
 	if err != nil {
@@ -170,10 +184,13 @@ func (s *server) startRun(ctx context.Context, svc Service, trigger string) (Run
 	return run, nil
 }
 
+// runLogPath is where run id's log is kept.
 func (s *server) runLogPath(id string) string {
 	return filepath.Join(s.dataDir, "logs", "run-"+id+".log")
 }
 
+// executeRun runs a job run to the end (or runTimeout), logging it, and records its
+// status and exit code. A failed run emits a job.failed event.
 func (s *server) executeRun(run Run, svc Service, d Deployment) {
 	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
 	defer cancel()
@@ -212,6 +229,8 @@ func (s *server) executeRun(run Run, svc Service, d Deployment) {
 	}
 }
 
+// orNone is a run's error message for its log's last line, or "exit code 0" if it has
+// none.
 func orNone(s string) string {
 	if s == "" {
 		return "exit code 0"
@@ -251,6 +270,7 @@ func (s *server) runJob(ctx context.Context, run Run, svc Service, d Deployment,
 
 // --- handlers
 
+// handleStartRun runs the scheduled job in the path now.
 func (s *server) handleStartRun(w http.ResponseWriter, r *http.Request) {
 	svc, err := s.pathService(r)
 	var run Run
@@ -264,6 +284,7 @@ func (s *server) handleStartRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, run)
 }
 
+// handleListRuns lists the service's latest 50 runs.
 func (s *server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 	svc, err := s.pathService(r)
 	var runs []Run
@@ -277,6 +298,7 @@ func (s *server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, runs)
 }
 
+// handleGetRun describes the run in the path.
 func (s *server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 	run, err := s.getRun(r.Context(), r.PathValue("id"))
 	if errors.Is(err, errNotFound) {
