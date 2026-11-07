@@ -324,7 +324,8 @@ func (s *server) deleteEnvironment(ctx context.Context, e Environment) error {
 }
 
 // teardownEnvironment tears down every service of e, apps and workers before the
-// databases they use, then removes its network. A network that won't go is only logged.
+// databases they use, then removes its network, and its builder with its build cache.
+// A network that won't go is only logged.
 func (s *server) teardownEnvironment(ctx context.Context, e Environment) error {
 	svcs, err := s.listServices(ctx, e)
 	if err != nil {
@@ -352,5 +353,6 @@ func (s *server) teardownEnvironment(ctx context.Context, e Environment) error {
 	if err := runner.RemoveNetwork(netCtx, envNetwork(e)); err != nil {
 		slog.Debug("removing network", "env", e.ID, "err", err)
 	}
+	removeBuilder(ctx, e.project.WorkspaceID, e.ID) // and its build cache
 	return nil
 }

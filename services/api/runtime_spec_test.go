@@ -78,10 +78,10 @@ func TestInstanceSpecArgs(t *testing.T) {
 	if got := strings.Join(spec.args(), " "); got != want {
 		t.Errorf("args:\n got %s\nwant %s", got, want)
 	}
-	if args, _ := execArgs("c1", []string{"psql"}, ExecOpts{Stdin: true, User: "postgres"}); strings.Join(args, " ") != "exec -i -u postgres c1 psql" {
+	if args, _, _ := execArgs("c1", []string{"psql"}, ExecOpts{Stdin: true, User: "postgres"}); strings.Join(args, " ") != "exec -i -u postgres c1 psql" {
 		t.Errorf("exec args: %s", strings.Join(args, " "))
 	}
-	if args, _ := execArgs("c1", []string{"sh"}, ExecOpts{TTY: true}); strings.Join(args, " ") != "exec -i -t -e TERM=xterm-256color c1 sh" {
+	if args, _, _ := execArgs("c1", []string{"sh"}, ExecOpts{TTY: true}); strings.Join(args, " ") != "exec -i -t -e TERM=xterm-256color c1 sh" {
 		t.Errorf("tty exec args: %s", strings.Join(args, " "))
 	}
 }

@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"tarmac/api/engines"
 )
 
 // nodeKey is the context key for the node commands go to.
@@ -94,8 +96,13 @@ func dockerCmd(ctx context.Context, args ...string) *exec.Cmd {
 // dockerCmdEnv is dockerCmd with values the command passes on by name (-e KEY, see
 // passEnv), as KEY=value pairs for the docker client's environment. The client starts
 // with the platform's minimal environment (toolEnv), never the API's own, and nothing
-// in args can add to it.
+// in args can add to it. Arguments holding a NUL byte (an ExecEnv element out of
+// place) give a command that fails to start, so a secret never reaches docker's
+// arguments.
 func dockerCmdEnv(ctx context.Context, passed []string, args ...string) *exec.Cmd {
+	if slices.ContainsFunc(args, func(a string) bool { return strings.ContainsRune(a, 0) }) {
+		return failedCmd(ctx, engines.ErrMisplacedExecEnv) // an ExecEnv element out of place
+	}
 	n := nodeFrom(ctx)
 	if n == nil {
 		n = fleet.locate(args)

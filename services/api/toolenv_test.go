@@ -131,27 +131,59 @@ done
 	}
 }
 
-// TestWriteBuildSecrets checks each variable lands in its own private file named by a
-// --secret option, and the files go on cleanup.
-func TestWriteBuildSecrets(t *testing.T) {
-	args, cleanup, err := writeBuildSecrets([]string{"A=1", "B=two=2\nlines"})
+// TestBuildSecrets checks build variables reach buildx as secrets in its environment,
+// under the platform's own names (so a variable named like a buildx setting can't
+// reconfigure it) and never in its arguments, and that a value too large for an
+// environment goes in a 0600 file in a private directory, removed on cleanup and at
+// start-up.
+func TestBuildSecrets(t *testing.T) {
+	old := dataDir
+	dataDir = t.TempDir()
+	defer func() { dataDir = old }()
+	big := strings.Repeat("x", maxEnvSecret)
+	set, err := buildSecrets([]string{"A=1", "DOCKER_HOST=tcp://evil:2375", "B=two=2\nlines", "BIG=" + big})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(args) != 4 || args[0] != "--secret" || !strings.HasPrefix(args[1], "id=A,src=") || !strings.HasPrefix(args[3], "id=B,src=") {
-		t.Fatalf("args = %q", args)
+	if len(set.args) != 8 || set.args[1] != "id=A,env=TARMAC_BUILD_SECRET_0" || set.args[3] != "id=DOCKER_HOST,env=TARMAC_BUILD_SECRET_1" ||
+		set.args[5] != "id=B,env=TARMAC_BUILD_SECRET_2" || !strings.HasPrefix(set.args[7], "id=BIG,src=") {
+		t.Fatalf("args = %q", set.args)
 	}
-	path := strings.TrimPrefix(args[3], "id=B,src=")
+	if strings.Contains(strings.Join(set.args, " "), "evil") || strings.Contains(strings.Join(set.args, " "), "two=2") {
+		t.Errorf("a value in buildx's arguments: %q", set.args)
+	}
+	env := envMap(toolEnv("", set.env...))
+	if env["TARMAC_BUILD_SECRET_1"] != "tcp://evil:2375" || env["TARMAC_BUILD_SECRET_2"] != "two=2\nlines" || env["DOCKER_HOST"] == "tcp://evil:2375" {
+		t.Errorf("buildx env = %v", env)
+	}
+	if _, ok := env["TARMAC_BUILD_SECRET_3"]; ok {
+		t.Error("an oversized value in buildx's environment")
+	}
+	path := strings.TrimPrefix(set.args[7], "id=BIG,src=")
+	if !strings.HasPrefix(path, buildSecretsDir()+string(os.PathSeparator)) {
+		t.Errorf("secret file outside the private directory: %s", path)
+	}
 	b, err := os.ReadFile(path)
 	info, _ := os.Stat(path)
-	if err != nil || string(b) != "two=2\nlines" || info.Mode().Perm() != 0o600 {
-		t.Errorf("secret file %s: %q %v %v", path, b, err, info.Mode())
+	dir, _ := os.Stat(filepath.Dir(path))
+	root, _ := os.Stat(buildSecretsDir())
+	if err != nil || string(b) != big || info.Mode().Perm() != 0o600 || dir.Mode().Perm() != 0o700 || root.Mode().Perm() != 0o700 {
+		t.Errorf("secret file %s: %v %v %v %v", path, err, info.Mode(), dir.Mode(), root.Mode())
 	}
-	cleanup()
+	set.cleanup()
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Errorf("secret file left behind: %v", err)
 	}
-	if got := secretSpec("K", "/tmp/a,b"); got != `id=K,"src=/tmp/a,b"` {
+
+	// Files a build left when the API stopped go at start-up.
+	set, _ = buildSecrets([]string{"BIG=" + big})
+	if err := clearBuildSecrets(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(buildSecretsDir()); !os.IsNotExist(err) {
+		t.Errorf("leftover build secrets kept: %v", err)
+	}
+	if got := secretSpec("K", "src", "/tmp/a,b"); got != `id=K,"src=/tmp/a,b"` {
 		t.Errorf("secretSpec quoting = %s", got)
 	}
 }
@@ -184,6 +216,73 @@ func TestBuilderPerEnvironment(t *testing.T) {
 	defer builderUsed.Delete(preview)
 	if builderExpired(preview, now) {
 		t.Error("a builder in use is removed")
+	}
+	// A day without builds is enough to go.
+	os.Chtimes(builderMarker(prod), now.Add(-25*time.Hour), now.Add(-25*time.Hour))
+	if !builderExpired(prod, now) {
+		t.Error("a builder idle for over a day is kept")
+	}
+	// A builder a build is running on is neither stopped nor removed, however old.
+	builderActive[prod] = 1
+	defer delete(builderActive, prod)
+	if pruneIdleBuilder(context.Background(), prod, now.Add(30*24*time.Hour)) {
+		t.Error("a builder with a running build was removed")
+	}
+}
+
+// TestBuildQueue checks a workspace runs at most its limit of builds at once, the rest
+// waiting their turn, without holding up other workspaces; and that a build that
+// gives up waiting leaves nothing behind.
+func TestBuildQueue(t *testing.T) {
+	q := &buildQueue{limit: func() int { return 2 }, slots: map[string]*buildSlots{}}
+	ctx := context.Background()
+	waited := 0
+	onWait := func() { waited++ }
+	r1, _ := q.acquire(ctx, "ws_a", onWait)
+	r2, _ := q.acquire(ctx, "ws_a", onWait)
+	if waited != 0 {
+		t.Fatal("waited with a place free")
+	}
+	other, err := q.acquire(ctx, "ws_b", onWait)
+	if err != nil || waited != 0 {
+		t.Fatal("another workspace's build waited")
+	}
+	other()
+
+	got := make(chan func())
+	go func() {
+		r, _ := q.acquire(ctx, "ws_a", nil)
+		got <- r
+	}()
+	select {
+	case <-got:
+		t.Fatal("a third build ran with two running")
+	case <-time.After(50 * time.Millisecond):
+	}
+	r1()
+	r1() // releasing twice frees one place only
+	var r3 func()
+	select {
+	case r3 = <-got:
+	case <-time.After(time.Second):
+		t.Fatal("a waiting build didn't start when one finished")
+	}
+
+	cctx, cancel := context.WithCancel(ctx)
+	go func() { time.Sleep(20 * time.Millisecond); cancel() }()
+	if _, err := q.acquire(cctx, "ws_a", onWait); err == nil || waited != 1 {
+		t.Fatalf("a cancelled wait: err %v, waited %d", err, waited)
+	}
+	r2()
+	r3()
+	if len(q.slots) != 0 {
+		t.Errorf("slots left behind: %v", q.slots)
+	}
+	for v, want := range map[string]int{"": 2, "0": 2, "x": 2, "3": 3} {
+		t.Setenv("BUILD_CONCURRENCY_PER_WORKSPACE", v)
+		if got := buildConcurrency(); got != want {
+			t.Errorf("concurrency for %q = %d", v, got)
+		}
 	}
 }
 

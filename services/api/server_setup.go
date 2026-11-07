@@ -157,6 +157,9 @@ func (s *server) setupStorage(ctx context.Context) {
 			fatal("data dir", err)
 		}
 	}
+	if err := clearBuildSecrets(); err != nil { // left by a build the API stopped in
+		fatal("build secrets", err)
+	}
 	if s.store.creds != nil {
 		if err := ensurePlatformAccount(ctx, s.store.creds); err != nil {
 			fatal("object storage account", err)
