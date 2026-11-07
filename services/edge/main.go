@@ -61,18 +61,18 @@ type routeTable struct {
 	suffix string                // "." + APPS_DOMAIN
 }
 
-// get finds a host's route: a custom domain by its full name, else a generated domain by
-// its label (web-shop for web-shop.localhost).
+// get finds a host's route: a generated domain by its label (web-shop for
+// web-shop.localhost), else a custom domain by its full name. The label comes first so
+// a custom domain can never take over an app's generated domain.
 func (t *routeTable) get(host string) *liveRoute {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	if r, ok := t.routes[host]; ok {
-		return r
-	}
 	if label, ok := strings.CutSuffix(host, t.suffix); ok && !strings.Contains(label, ".") {
-		return t.routes[label]
+		if r, ok := t.routes[label]; ok {
+			return r
+		}
 	}
-	return nil
+	return t.routes[host]
 }
 
 // follow applies the routes bucket's updates to the table as they arrive; it

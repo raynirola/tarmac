@@ -73,7 +73,26 @@ func shell(args []string) error {
 	return err
 }
 
-// domainCmd lists the service's generated and custom domains, adds one, or removes one.
+// customDomain is a custom domain as the API returns it; a pending one comes with the
+// TXT record that verifies it.
+type customDomain struct {
+	Hostname string `json:"hostname"`
+	Verified bool   `json:"verified"`
+	URL      string `json:"url"`
+	HTTPSURL string `json:"https_url"`
+	TXTName  string `json:"txt_name"`
+	TXTValue string `json:"txt_value"`
+}
+
+// printTXT tells how to verify a pending domain.
+func printTXT(d customDomain) {
+	fmt.Printf("To verify it, add this DNS record, then run: tarmac domain verify %s\n", d.Hostname)
+	fmt.Printf("  TXT  %s  %s\n", d.TXTName, d.TXTValue)
+	fmt.Println("It's also checked every few minutes, and served once verified.")
+}
+
+// domainCmd lists the service's generated and custom domains, adds, verifies or
+// removes one.
 func domainCmd(args []string) error {
 	flags := flag.NewFlagSet("domain", flag.ExitOnError)
 	tf := addTargetFlags(flags)
@@ -91,19 +110,28 @@ func domainCmd(args []string) error {
 		for _, d := range svc.Domains {
 			fmt.Println(d)
 		}
+		for _, d := range svc.Pending {
+			fmt.Printf("%s\t(not verified: TXT %s %s)\n", d.Hostname, d.TXTName, d.TXTValue)
+		}
 		return nil
 	case pos[0] == "add" && len(pos) == 2:
-		var d struct {
-			URL      string `json:"url"`
-			HTTPSURL string `json:"https_url"`
-		}
+		var d customDomain
 		if err := sendJSON(http.MethodPost, t.servicePath()+"/domains", map[string]string{"hostname": pos[1]}, &d); err != nil {
 			return err
 		}
-		fmt.Printf("Added %s to %s: %s and %s\n", pos[1], t, d.URL, d.HTTPSURL)
-		if !strings.HasSuffix(pos[1], ".localhost") {
-			fmt.Println("Point its DNS at the same address as the service's generated domain before it serves traffic.")
+		if d.Verified {
+			fmt.Printf("Added %s to %s: %s and %s\n", d.Hostname, t, d.URL, d.HTTPSURL)
+			return nil
 		}
+		fmt.Printf("Added %s to %s. Point its DNS at the same address as the service's generated domain.\n", d.Hostname, t)
+		printTXT(d)
+		return nil
+	case pos[0] == "verify" && len(pos) == 2:
+		var d customDomain
+		if err := sendJSON(http.MethodPost, t.servicePath()+"/domains/"+url.PathEscape(pos[1])+"/verify", nil, &d); err != nil {
+			return err
+		}
+		fmt.Printf("Verified %s: %s and %s\n", d.Hostname, d.URL, d.HTTPSURL)
 		return nil
 	case pos[0] == "rm" && len(pos) == 2:
 		if err := sendJSON(http.MethodDelete, t.servicePath()+"/domains/"+url.PathEscape(pos[1]), nil, nil); err != nil {
@@ -112,7 +140,7 @@ func domainCmd(args []string) error {
 		fmt.Printf("Removed %s from %s\n", pos[1], t)
 		return nil
 	}
-	return errors.New("usage: tarmac domain [list | add <hostname> | rm <hostname>]")
+	return errors.New("usage: tarmac domain [list | add <hostname> | verify <hostname> | rm <hostname>]")
 }
 
 // scale sets the replica count and redeploys if the service is live.

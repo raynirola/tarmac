@@ -82,6 +82,11 @@ func (s *server) createService(ctx context.Context, env Environment, svc Service
 			if attempt > 0 {
 				d = d + "-" + newID()[:4]
 			}
+			if claimed, err := s.labelClaimed(ctx, d); err != nil {
+				return svc, err
+			} else if claimed && attempt < 3 {
+				continue
+			}
 			domain = &d
 		}
 		tag, err := s.db.Exec(ctx,
@@ -120,13 +125,27 @@ func domainLabel(env Environment, service string) string {
 	return label
 }
 
-// setServiceDomain changes an app's domain label; errExists if another app has it.
+// setServiceDomain changes an app's domain label; errExists if another app has it, or
+// a custom domain has its hostname.
 func (s *server) setServiceDomain(ctx context.Context, id, domain string) error {
+	if claimed, err := s.labelClaimed(ctx, domain); err != nil {
+		return err
+	} else if claimed {
+		return errExists
+	}
 	_, err := s.db.Exec(ctx, `UPDATE services SET domain = $2 WHERE id = $1`, id, domain)
 	if uniqueViolation(err, "services_domain_key") {
 		err = errExists
 	}
 	return err
+}
+
+// labelClaimed reports whether a custom domain (even a pending one) has the hostname
+// of generated label, so the label isn't handed out.
+func (s *server) labelClaimed(ctx context.Context, label string) (bool, error) {
+	var claimed bool
+	err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM domains WHERE hostname = $1)`, label+"."+s.appsDomain).Scan(&claimed)
+	return claimed, err
 }
 
 // getService finds env's service named name; errNotFound if there's none.

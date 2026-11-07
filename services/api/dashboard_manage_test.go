@@ -64,7 +64,7 @@ func TestManagePagesRender(t *testing.T) {
 	p := Project{Name: "shop", Environments: []Environment{env, staging}}
 	live := &Deployment{ID: "d1", Status: statusLive, HasSource: true, CreatedAt: now}
 	app := Service{Name: "web", Type: typeApp, Status: statusLive, Project: "shop", Environment: "production", URL: "http://shop.localhost",
-		Live: live, Latest: live, Domains: []string{"shop.localhost"},
+		Live: live, Latest: live, Domains: []string{"shop.localhost"}, Pending: []CustomDomain{domainView("www.example.com", "tarmac-abc", false)},
 		Volumes: []Volume{{Path: "/data", CreatedAt: now}}, Replicas: 2, HealthcheckPath: "/up"}
 	db := Service{Name: "db", Type: "database", Engine: "postgres", Status: svcReady, Project: "shop", Environment: "production",
 		UsedBy: []string{"web"}, ReadReplicas: 1, BackupSchedule: "0 3 * * *", BackupRetention: 7, ConnURL: "postgres://u:secret@127.0.0.1:5432/db",
@@ -116,7 +116,7 @@ func TestManagePagesRender(t *testing.T) {
 			if strings.Contains(html, "bad <input>") {
 				t.Errorf("%s: the error message isn't escaped", name)
 			}
-			if !edit && (strings.Contains(html, "/variables\"") || strings.Contains(html, "/settings\"")) {
+			if !edit && (strings.Contains(html, "/variables\"") || strings.Contains(html, "/settings\"") || strings.Contains(html, "/verify\"")) {
 				t.Errorf("%s: a viewer sees forms that change things", name)
 			}
 		}

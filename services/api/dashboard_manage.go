@@ -44,6 +44,7 @@ func (s *server) manageRoutes(mux *router) {
 	mux.HandleFunc(svc+"/scale", s.actionScale)
 	mux.HandleFunc(svc+"/domains", s.actionAddDomain)
 	mux.HandleFunc(svc+"/domains/{hostname}/remove", s.simpleAction(s.handleRemoveDomain, "Domain removed."))
+	mux.HandleFunc(svc+"/domains/{hostname}/verify", s.simpleAction(s.handleVerifyDomain, "Domain verified."))
 	mux.HandleFunc(svc+"/alerts", s.actionAddAlert)
 	mux.HandleFunc(svc+"/alerts/{id}/remove", s.simpleAction(s.handleRemoveAlert, "Alert removed."))
 	mux.HandleFunc("POST /backups/{id}/restore", s.actionRestoreBackup)

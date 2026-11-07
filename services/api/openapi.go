@@ -56,6 +56,10 @@ var apiDocs = map[string]apiDoc{
 	"POST /v1/deployments/{id}/approve":       {Summary: "Approve a deployment waiting in a protected environment", Response: Deployment{}},
 	"GET /v1/me":                              {Summary: "The signed-in account", Response: User{}},
 	"GET /v1/workspaces":                      {Summary: "Workspaces you belong to", Response: []Workspace{}},
+
+	svcDoc("POST", "/{service}/domains"): {Summary: "Add a custom domain; it's served once its TXT record is verified",
+		Request: struct{ Hostname string }{}, Response: CustomDomain{}},
+	svcDoc("POST", "/{service}/domains/{hostname}/verify"): {Summary: "Check a pending domain's TXT record and start serving it", Response: CustomDomain{}},
 }
 
 // apiDoc describes one operation: its summary, bodies and query parameters.
@@ -225,7 +229,7 @@ func tagOf(path string) string {
 	segs := strings.Split(strings.Trim(path, "/"), "/")
 	for i := len(segs) - 1; i >= 0; i-- {
 		if s := segs[i]; s != "v1" && !strings.HasPrefix(s, "{") && !strings.Contains(s, ".") {
-			if i > 1 && slices.Contains([]string{"variables", "links", "backups", "volumes", "domains", "alerts", "logs", "search", "restore", "cancel", "approve", "rollback", "scale", "redeploy", "rebuild", "restart", "deploy-image", "pitr", "metrics", "requests", "runs", "operations"}, s) {
+			if i > 1 && slices.Contains([]string{"variables", "links", "backups", "volumes", "domains", "verify", "alerts", "logs", "search", "restore", "cancel", "approve", "rollback", "scale", "redeploy", "rebuild", "restart", "deploy-image", "pitr", "metrics", "requests", "runs", "operations"}, s) {
 				continue // an action or sub-resource: tag by what it's on
 			}
 			return s

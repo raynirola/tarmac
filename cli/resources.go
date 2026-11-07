@@ -63,6 +63,8 @@ type service struct {
 	} `json:"setting_defs"`
 	BackupRetention int    `json:"backup_retention"`
 	ConnURL         string `json:"connection_url"`
+
+	Pending []customDomain `json:"pending_domains"` // custom domains waiting for their TXT record
 }
 
 // environment is one of a project's environments, with its services.
