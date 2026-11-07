@@ -58,7 +58,7 @@ type ServiceOp struct {
 // Title says what the operation did, for its row and page: "Created", "Restarted".
 func (o ServiceOp) Title() string {
 	if t, ok := map[string]string{opCreate: "Created", opRestart: "Restarted", opSettings: "Applied settings",
-		opUpgrade: "Upgraded", opRestore: "Restored", opFailover: "Failed over", opResume: "Resumed starting"}[o.Kind]; ok {
+		opUpgrade: "Upgraded", opRestore: "Restored", opFailover: "Failed over", opResume: "Resumed"}[o.Kind]; ok {
 		return t
 	}
 	return o.Kind

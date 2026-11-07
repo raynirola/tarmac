@@ -703,7 +703,7 @@
   .phead .acts a.button, .phead .acts button { height: 2.25rem; }
   details.step > summary .sn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .steps .raw { margin-top: .3rem; } .steps .raw .logview { margin: 0; }
-  .steps-head [data-phase-icon] { display: inline-flex; }
+  .steps-head [data-phase-icon] { display: inline-flex; } .steps-head [data-phase-icon]:empty { display: none; }
   .dmeta .badge { font-size: 10px; }
   .notice a { color: var(--link); }
   .injected .recs { border: 0; border-top: 1px solid var(--line); border-radius: 0; max-height: 15rem; overflow-y: auto; }

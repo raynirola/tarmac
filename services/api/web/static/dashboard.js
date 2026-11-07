@@ -481,7 +481,7 @@
       d.addEventListener("click", () => { panel.dataset.touched = "1"; });
       list.append(d);
     });
-    panel.querySelector("[data-phase-icon]").innerHTML = ringIcon(phase === "skipped" ? "pending" : phase);
+    panel.querySelector("[data-phase-icon]").innerHTML = phase === "done" || phase === "failed" ? ringIcon(phase) : "";
   };
   for (const panel of panels) {
     drawSteps(panel);

@@ -12,14 +12,14 @@
     {{range .PromoteTo}}<form method="post" action="/deployments/{{$.D.ID}}/promote"><input type="hidden" name="environment" value="{{.}}"><button class="link">Promote to {{.}}</button></form>{{end}}</div></details>{{end}}
 </div></div>
 <div class="dmeta">
-  <span>{{template "ring" .D.Status}}<span class="badge {{.D.Status}}" data-deployment="{{.D.ID}}" data-reload="1">{{.D.Status}}</span></span>
+  <span><span class="badge {{.D.Status}}" data-deployment="{{.D.ID}}" data-reload="1">{{.D.Status}}</span></span>
   {{with .D.Git}}<a href="{{.URL}}" target="_blank" rel="noopener">{{template "i-commit"}}{{.Short}} <span class="muted">·</span> {{or .Message "no message"}}</a>{{if .Branch}}<span>{{template "i-branch"}}{{.Branch}}{{with .Author}} · {{.}}{{end}}</span>{{end}}{{else}}<span>{{template "i-commit"}}{{.D.Trigger}}{{if .D.RollbackOf}} of <a href="/p/{{.D.Project}}/{{.D.Environment}}/{{.D.Service}}/{{.D.RollbackOf}}">{{.D.RollbackOf}}</a>{{end}}{{if .D.PromotedFrom}} from <a href="/deployments/{{.D.PromotedFrom}}">{{.D.PromotedFrom}}</a>{{end}}</span>{{end}}
   <span>{{template "i-clock"}}{{ago .D.CreatedAt}}</span>
   <a href="/p/{{.D.Project}}/{{.D.Environment}}/{{.D.Service}}">{{.D.Service}} <span class="type">{{.D.ServiceType}}</span></a>
 </div>
 {{if and .D.Error (ne .D.Error .D.Status)}}<div class="notice bad"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="M8 4.5v4M8 11v.5" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg><span>{{.D.Error}}</span></div>
 {{else if eq .D.Status "awaiting_approval"}}<div class="notice busy">{{template "i-clock"}}<span><strong>{{.D.Environment}}</strong> is protected: this deployment starts once an admin approves it.</span></div>
-{{else if inProgress .D.Status}}<div class="notice"><span class="spin run"></span><span>Deploying <strong>{{.D.Service}}</strong>. Traffic switches once the new version answers{{if eq .D.ServiceType "app"}} HTTP{{end}}; the current one keeps serving until then.</span></div>
+{{else if inProgress .D.Status}}<div class="notice"><span>Deploying <strong>{{.D.Service}}</strong>. Traffic switches once the new version answers{{if eq .D.ServiceType "app"}} HTTP{{end}}; the current one keeps serving until then.</span></div>
 {{else if and .D.URL (eq .D.Status "live")}}<div class="notice">{{template "i-globe"}}<span class="grow">Live at <a href="{{.D.URL}}" target="_blank" rel="noopener">{{.D.URL}}</a></span>{{with .D.Reason}}<span class="muted">{{.}}</span>{{end}}</div>{{end}}
 {{if .HasBuild}}<section class="steps" data-steps="build" data-for="build-log"><div class="steps-head"><span data-phase-icon></span>Build logs<button type="button" class="tog" data-toggle-raw title="Full output" aria-label="Show full output"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m5 6 3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
   <div class="steps-list" data-list></div>
