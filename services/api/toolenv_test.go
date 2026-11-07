@@ -230,6 +230,91 @@ func TestBuilderPerEnvironment(t *testing.T) {
 	}
 }
 
+// TestBuilderEviction checks a workspace keeps at most its limit of builders, the least
+// recently used going first, never the one about to build, and only its own.
+func TestBuilderEviction(t *testing.T) {
+	old := dataDir
+	dataDir = t.TempDir()
+	defer func() { dataDir = old }()
+	os.MkdirAll(filepath.Join(dataDir, "builders"), 0o755)
+	now := time.Now()
+	for i, env := range []string{"env_a", "env_b", "env_c", "env_d"} {
+		m := builderMarker(builderName("ws_ab12", env))
+		os.WriteFile(m, []byte(builderVersion), 0o644)
+		at := now.Add(-time.Duration(i) * time.Hour) // env_a the latest, env_d the oldest
+		os.Chtimes(m, at, at)
+	}
+	os.WriteFile(builderMarker(builderName("ws_ab123", "env_z")), []byte(builderVersion), 0o644)
+	os.WriteFile(builderMarker(builderName("ws_other", "env_y")), []byte(builderVersion), 0o644)
+
+	uses := builderUses(builderPrefix("ws_ab12"))
+	if len(uses) != 4 {
+		t.Fatalf("workspace builders = %v", uses)
+	}
+	if got := buildersToEvict(uses, "", 4); got != nil {
+		t.Errorf("evicted %v within the limit", got)
+	}
+	if got := buildersToEvict(uses, "", 2); !slices.Equal(got, []string{"tarmac-ws-ab12-env-c", "tarmac-ws-ab12-env-d"}) {
+		t.Errorf("evicted %v, want the two least recently used", got)
+	}
+	// A new environment's builder takes a place: the oldest goes.
+	if got := buildersToEvict(uses, builderName("ws_ab12", "env_new"), 4); !slices.Equal(got, []string{"tarmac-ws-ab12-env-d"}) {
+		t.Errorf("evicted %v for a new builder", got)
+	}
+	// The builder about to build is kept however old.
+	if got := buildersToEvict(uses, "tarmac-ws-ab12-env-d", 2); !slices.Equal(got, []string{"tarmac-ws-ab12-env-b", "tarmac-ws-ab12-env-c"}) {
+		t.Errorf("evicted %v, keeping the one about to build", got)
+	}
+	if got := buildersToEvict(uses, "tarmac-ws-ab12-env-d", 1); len(got) != 3 {
+		t.Errorf("evicted %v with a limit of one", got)
+	}
+	t.Setenv("BUILDERS_PER_WORKSPACE", "0")
+	if buildersPerWorkspace() != 4 {
+		t.Error("a bad limit isn't the default")
+	}
+}
+
+// TestBuilderLocks checks builders lock one at a time: one held never holds up another,
+// and a held one can't be taken from under its holder.
+func TestBuilderLocks(t *testing.T) {
+	k := &keyedMutex{held: map[string]*keyedLock{}}
+	unlockA := k.lock("a")
+	done := make(chan struct{})
+	go func() {
+		k.lock("b")()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("locking one builder waited on another")
+	}
+	if _, ok := k.tryLock("a"); ok {
+		t.Error("a held builder was taken")
+	}
+	got := make(chan struct{})
+	go func() {
+		k.lock("a")()
+		close(got)
+	}()
+	select {
+	case <-got:
+		t.Fatal("a held builder was locked again")
+	case <-time.After(50 * time.Millisecond):
+	}
+	unlockA()
+	unlockA() // twice is harmless
+	<-got
+	if len(k.held) != 0 {
+		t.Errorf("locks left behind: %v", k.held)
+	}
+	unlock, ok := k.tryLock("a")
+	if !ok {
+		t.Fatal("a free builder couldn't be taken")
+	}
+	unlock()
+}
+
 // TestBuildQueue checks a workspace runs at most its limit of builds at once, the rest
 // waiting their turn, without holding up other workspaces; and that a build that
 // gives up waiting leaves nothing behind.
