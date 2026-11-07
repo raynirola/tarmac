@@ -56,3 +56,13 @@ func (s *server) needOperator(ctx context.Context) error {
 	}
 	return nil
 }
+
+// operatorRequest says r, on a public route, is signed in as one of the platform's
+// operators.
+func (s *server) operatorRequest(r *http.Request) bool {
+	u, _, _, err := s.userForRequest(r)
+	if err != nil {
+		return false
+	}
+	return s.needOperator(context.WithValue(r.Context(), principalKey, principal{User: u})) == nil
+}

@@ -4,10 +4,15 @@
 package main
 
 import (
+	"fmt"
+	"maps"
+	"net"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // testFleet is a fleet like deploy/nodes.example.json's: the local node and a remote
@@ -57,7 +62,9 @@ func TestEgressScript(t *testing.T) {
 	s := p.script()
 	for _, want := range []string{
 		`deny="169.254.0.0/16 192.168.64.1"`,
-		"-A TARMAC-FORWARD -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN",
+		"-A TARMAC-FORWARD-CTR -m conntrack --ctdir REPLY -j RETURN",
+		"-A TARMAC-INPUT-CTR -m conntrack --ctdir REPLY -j RETURN",
+		"-A TARMAC-FORWARD-CTR -o br-+ -j RETURN",
 		"-A TARMAC-FORWARD -i docker0 -j TARMAC-FORWARD-CTR",
 		"-A TARMAC-FORWARD -i br-+ -j TARMAC-FORWARD-CTR",
 		"-A TARMAC-FORWARD -i docker_gwbridge -j TARMAC-FORWARD-CTR",
@@ -69,10 +76,28 @@ func TestEgressScript(t *testing.T) {
 		"-A TARMAC-INPUT-CTR -j REJECT",
 		"iptables-restore -w --noflush",
 		`iptables -w -C INPUT -j TARMAC-INPUT 2>/dev/null || iptables -w -I INPUT 1 -j TARMAC-INPUT`,
+		`iptables -w -C DOCKER-USER -j TARMAC-FORWARD 2>/dev/null || iptables -w -I DOCKER-USER 1 -j TARMAC-FORWARD`,
+		// Saved, with a boot-time unit Docker needs, and stale connections dropped.
+		"> " + policyRules,
+		policyUnitFile,
+		"RequiredBy=docker.service",
+		"Before=network-pre.target docker.service containerd.service",
+		"systemctl enable --quiet " + policyUnit + ".service",
+		"rc-update add " + policyUnit + " boot",
+		`conntrack -D -s "$1" --mask-src "$2" -d "$3" --mask-dst "$4"`,
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("script lacks %q", want)
 		}
+	}
+	// Nothing lets an established connection a container started through unchecked.
+	if strings.Contains(s, "ESTABLISHED") {
+		t.Error("the script lets established connections through before checking them")
+	}
+	// Traffic to other containers is left to Docker after published ports are refused,
+	// and before the deny list is.
+	if i := strings.Index(s, "-o br-+ -j RETURN"); i < strings.Index(s, "--ctstate DNAT -j REJECT") || i > strings.Index(s, "for d in $deny") {
+		t.Error("traffic between containers is let through in the wrong place")
 	}
 	// The mirrors' exception comes before published ports are refused, and DNS before
 	// the node's own networks are.
@@ -86,9 +111,218 @@ func TestEgressScript(t *testing.T) {
 		t.Error("a policy without mirrors opened their port")
 	}
 	if sh, err := exec.LookPath("sh"); err == nil {
-		if out, err := exec.Command(sh, "-n", "-c", s).CombinedOutput(); err != nil {
-			t.Errorf("script isn't valid sh: %v: %s", err, out)
+		for name, script := range map[string]string{"apply": s, "verify": verifyScript, "boot": policyBootScript, "openrc": policyOpenRC} {
+			if out, err := exec.Command(sh, "-n", "-c", script).CombinedOutput(); err != nil {
+				t.Errorf("%s script isn't valid sh: %v: %s", name, err, out)
+			}
 		}
+	}
+}
+
+// packet is a packet as the policy's rules see it.
+type packet struct {
+	in, out, dst, proto string
+	dport               int
+	dir                 string   // conntrack direction: ORIGINAL or REPLY
+	states              []string // conntrack states: NEW, ESTABLISHED, DNAT...
+}
+
+// policyRulesFor runs p's rules commands in sh, with the node's networks, gateways and
+// resolvers as given, and returns the rules they print.
+func policyRulesFor(t *testing.T, p egressPolicy, nets, gws, dns string) []string {
+	t.Helper()
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "deny=%q; nets=%q; gws=%q; dns=%q\n", strings.Join(p.Deny, " "), nets, gws, dns)
+	p.rules(func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) })
+	out, err := exec.Command(sh, "-c", b.String()).CombinedOutput()
+	if err != nil {
+		t.Fatalf("rules: %v: %s", err, out)
+	}
+	return strings.Split(strings.TrimSpace(string(out)), "\n")
+}
+
+// verdict walks chain for pkt as iptables would, for the matches the policy uses:
+// "REJECT", or "" if it falls through (Docker's own rules then decide).
+func verdict(t *testing.T, rules []string, chain string, pkt packet) string {
+	t.Helper()
+	for _, r := range rules {
+		f := strings.Fields(r)
+		if len(f) < 2 || f[0] != "-A" || f[1] != chain {
+			continue
+		}
+		target, match := "", true
+		for i := 2; i+1 < len(f); i += 2 {
+			k, v := f[i], f[i+1]
+			switch k {
+			case "-m":
+			case "-j":
+				target = v
+			case "-i":
+				match = match && ifaceMatch(v, pkt.in)
+			case "-o":
+				match = match && ifaceMatch(v, pkt.out)
+			case "-d":
+				match = match && cidrContains(v, pkt.dst)
+			case "-p":
+				match = match && v == pkt.proto
+			case "--dport", "--ctorigdstport":
+				match = match && v == strconv.Itoa(pkt.dport)
+			case "--ctdir":
+				match = match && v == pkt.dir
+			case "--ctstate":
+				any := false
+				for _, s := range strings.Split(v, ",") {
+					any = any || slices.Contains(pkt.states, s)
+				}
+				match = match && any
+			default:
+				t.Fatalf("rule %q: unknown match %s", r, k)
+			}
+		}
+		if !match {
+			continue
+		}
+		switch target {
+		case "RETURN":
+			return ""
+		case "REJECT":
+			return "REJECT"
+		default:
+			if v := verdict(t, rules, target, pkt); v != "" {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
+// ifaceMatch matches an interface against iptables' name, where a trailing + is a prefix.
+func ifaceMatch(pattern, iface string) bool {
+	if p, ok := strings.CutSuffix(pattern, "+"); ok {
+		return strings.HasPrefix(iface, p)
+	}
+	return pattern == iface
+}
+
+// cidrContains says addr is in cidr (or is that address).
+func cidrContains(cidr, addr string) bool {
+	if !strings.Contains(cidr, "/") {
+		cidr += "/32"
+	}
+	_, n, err := net.ParseCIDR(cidr)
+	return err == nil && n.Contains(net.ParseIP(addr))
+}
+
+// TestEgressRules walks packets through the rules: what containers start to denied
+// places is refused even once established, while replies to connections made to them,
+// DNS, the internet and traffic inside their own networks pass.
+func TestEgressRules(t *testing.T) {
+	p := egressPolicy{Deny: []string{"169.254.0.0/16", "172.18.0.0/16", "192.168.64.1"}, MirrorPorts: []int{5051}, StoragePort: storageRelayPort}
+	rules := policyRulesFor(t, p, "192.168.5.0/24", "192.168.5.2", "192.168.5.3")
+	est, nw := []string{"ESTABLISHED"}, []string{"NEW"}
+	for _, c := range []struct {
+		name, chain string
+		pkt         packet
+		want        string
+	}{
+		{"an established connection to the relay host", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "192.168.64.1", proto: "tcp", dport: 15050, dir: "ORIGINAL", states: est}, "REJECT"},
+		{"a new one to metadata", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "169.254.169.254", proto: "tcp", dport: 80, dir: "ORIGINAL", states: nw}, "REJECT"},
+		{"the host gateway", "TARMAC-FORWARD", packet{in: "docker0", out: "eth0", dst: "192.168.5.2", proto: "tcp", dport: 5432, dir: "ORIGINAL", states: est}, "REJECT"},
+		{"another tenant's published port", "TARMAC-FORWARD", packet{in: "br-a1", out: "br-b2", dst: "172.19.0.4", proto: "tcp", dport: 3000, dir: "ORIGINAL", states: []string{"ESTABLISHED", "DNAT"}}, "REJECT"},
+		{"a reply to the edge through the SSH host", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "192.168.64.1", proto: "tcp", dport: 40000, dir: "REPLY", states: []string{"ESTABLISHED", "DNAT"}}, ""},
+		{"DNS on the node's network", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "192.168.5.3", proto: "udp", dport: 53, dir: "ORIGINAL", states: nw}, ""},
+		{"the internet", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "1.1.1.1", proto: "tcp", dport: 443, dir: "ORIGINAL", states: est}, ""},
+		{"inside a network overlapping a deny entry", "TARMAC-FORWARD", packet{in: "br-a1", out: "br-a1", dst: "172.18.0.5", proto: "tcp", dport: 5432, dir: "ORIGINAL", states: est}, ""},
+		{"a builder to the mirror", "TARMAC-FORWARD", packet{in: "docker0", out: "docker0", dst: "172.17.0.9", proto: "tcp", dport: 5051, dir: "ORIGINAL", states: []string{"NEW", "DNAT"}}, ""},
+		{"not from a container", "TARMAC-FORWARD", packet{in: "eth0", out: "br-a1", dst: "192.168.64.1", proto: "tcp", dport: 80, dir: "ORIGINAL", states: nw}, ""},
+		{"an established connection to the node's API", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "tcp", dport: 8080, dir: "ORIGINAL", states: est}, "REJECT"},
+		{"a reply to the node's health check", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "tcp", dport: 51000, dir: "REPLY", states: est}, ""},
+		{"the storage relay from the storage network", "TARMAC-INPUT", packet{in: storageBridge, dst: "172.30.0.1", proto: "tcp", dport: storageRelayPort, dir: "ORIGINAL", states: nw}, ""},
+		{"the storage relay from elsewhere", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "tcp", dport: storageRelayPort, dir: "ORIGINAL", states: nw}, "REJECT"},
+		{"the node's DNS", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "udp", dport: 53, dir: "ORIGINAL", states: nw}, ""},
+	} {
+		if got := verdict(t, rules, c.chain, c.pkt); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// TestPolicyCIDR turns addresses and CIDRs into conntrack's address and mask.
+func TestPolicyCIDR(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	for in, want := range map[string]string{"10.9.0.0/16": "10.9.0.0 255.255.0.0", "1.2.3.4": "1.2.3.4 255.255.255.255",
+		"192.168.64.0/20": "192.168.64.0 255.255.240.0", "0.0.0.0/0": "0.0.0.0 0.0.0.0"} {
+		out, err := exec.Command(sh, "-c", policyCIDR+`; cidr "$1"`, "sh", in).CombinedOutput()
+		if got := strings.TrimSpace(string(out)); err != nil || got != want {
+			t.Errorf("cidr %s = %q (%v), want %q", in, got, err, want)
+		}
+	}
+}
+
+// TestVerifyScript checks what the check looks for.
+func TestVerifyScript(t *testing.T) {
+	for _, want := range []string{"-C INPUT -j TARMAC-INPUT", "-C DOCKER-USER -j TARMAC-FORWARD", "-C FORWARD -j DOCKER-USER",
+		"grep -c '^-A TARMAC-' " + policyRules, "is-enabled --quiet " + policyUnit, "exit 5"} {
+		if !strings.Contains(verifyScript, want) {
+			t.Errorf("verify script lacks %q", want)
+		}
+	}
+	if !strings.Contains(policyBootScript, "iptables-restore -w --noflush < "+policyRules) || !strings.Contains(policyBootScript, policyJumps) {
+		t.Error("the boot script doesn't restore the saved rules and their jumps")
+	}
+}
+
+// TestHelperImage uses TARMAC_HELPER_IMAGE only when it's pinned by digest.
+func TestHelperImage(t *testing.T) {
+	pinned := "alpine/socat:1.8.0.1@sha256:" + strings.Repeat("ab", 32)
+	for in, want := range map[string]string{"": registryRelayImage, "alpine/socat:latest": registryRelayImage,
+		pinned: pinned, "alpine/socat@sha256:short": registryRelayImage, pinned + " ; rm -rf /": registryRelayImage} {
+		t.Setenv("TARMAC_HELPER_IMAGE", in)
+		if got := helperImage(); got != want {
+			t.Errorf("TARMAC_HELPER_IMAGE=%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestPolicyChecksFor shows each node's policy to operators only.
+func TestPolicyChecksFor(t *testing.T) {
+	checks := func() map[string]string {
+		return map[string]string{"postgres": "ok", "network policy local": "ok", "network policy node-1": "not in place: missing: the INPUT jump"}
+	}
+	op := checks()
+	policyChecksFor(op, true)
+	if len(op) != 3 {
+		t.Errorf("operator checks = %v", op)
+	}
+	anon := checks()
+	policyChecksFor(anon, false)
+	if want := map[string]string{"postgres": "ok", "network policy": "not ok"}; !maps.Equal(anon, want) {
+		t.Errorf("anonymous checks = %v, want %v", anon, want)
+	}
+	ok := map[string]string{"network policy local": "ok"}
+	if policyChecksFor(ok, false); ok["network policy"] != "ok" || len(ok) != 1 {
+		t.Errorf("all ok = %v", ok)
+	}
+}
+
+// TestNodeLocks gives each node its own lock.
+func TestNodeLocks(t *testing.T) {
+	var l nodeLocks
+	a := l.of("a")
+	a.Lock()
+	defer a.Unlock()
+	if !l.of("b").TryLock() {
+		t.Error("node b waited on node a")
+	}
+	if l.of("a").TryLock() {
+		t.Error("node a's lock was taken twice")
 	}
 }
 
@@ -105,6 +339,10 @@ func TestPolicyStatus(t *testing.T) {
 	p.record("n", nil)
 	if got := p.status("n"); got != "ok" {
 		t.Errorf("after it's applied: %q", got)
+	}
+	p.state["n"] = policyState{At: time.Now().Add(-networkPolicyStale - time.Minute)}
+	if got := p.status("n"); !strings.HasPrefix(got, "not checked for") {
+		t.Errorf("not seen in place for a while: %q", got)
 	}
 	t.Setenv("TARMAC_NETWORK_POLICY", "off")
 	if got := p.status("n"); !strings.HasPrefix(got, "off") {

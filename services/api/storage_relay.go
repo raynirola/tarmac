@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"slices"
 	"sync"
+	"sync/atomic"
 )
 
 // The storage network, its bridge (the policy names it), the name databases reach the
@@ -34,8 +35,28 @@ const (
 // storageEndpoint is object storage as databases and archivers reach it, on any node.
 var storageEndpoint = fmt.Sprintf("http://%s:%d", storageHost, storageRelayPort)
 
-// storageAccessMu keeps two starts from setting up a node's relay at once.
-var storageAccessMu sync.Mutex
+// storageAccessLocks keeps two starts from setting up the same node's relay at once,
+// without one slow node holding up the others.
+var storageAccessLocks nodeLocks
+
+// nodeLocks is a mutex per node.
+type nodeLocks struct {
+	mu sync.Mutex
+	m  map[string]*sync.Mutex
+}
+
+// of is node id's mutex.
+func (l *nodeLocks) of(id string) *sync.Mutex {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.m == nil {
+		l.m = map[string]*sync.Mutex{}
+	}
+	if l.m[id] == nil {
+		l.m[id] = &sync.Mutex{}
+	}
+	return l.m[id]
+}
 
 // storageUpstream is where node n itself reaches object storage: a remote cluster's
 // s3_endpoint (the tunnel's relay on the SSH host), else PITR_S3_UPSTREAM, by default
@@ -76,8 +97,9 @@ func storageNetworkCreate() map[string]any {
 // ensureStorageAccess readies node n for a container that reaches object storage: the
 // storage network and its relay. It returns the /etc/hosts entry that names the relay.
 func ensureStorageAccess(ctx context.Context, n *node) (string, error) {
-	storageAccessMu.Lock()
-	defer storageAccessMu.Unlock()
+	mu := storageAccessLocks.of(n.ID)
+	mu.Lock()
+	defer mu.Unlock()
 	ctx = withNode(ctx, n)
 	if err := ensureNetworkOn(ctx, storageNetwork, storageNetworkCreate()); err != nil {
 		return "", fmt.Errorf("storage network: %w", err)
@@ -123,23 +145,24 @@ func gatewayOf(configs []ipamConfig) (string, error) {
 	return "", fmt.Errorf("no IPv4 gateway")
 }
 
-// storageRelaySpec is what a relay on gw does: listen there, forward to upstream. It
-// labels the relay, so a changed one is replaced.
-func storageRelaySpec(gw, upstream string) string {
-	return fmt.Sprintf("%s:%d-%s", gw, storageRelayPort, upstream)
+// storageRelaySpec is what a relay on gw does: listen there and forward to upstream,
+// run from image. It labels the relay, so a changed one is replaced.
+func storageRelaySpec(gw, upstream, image string) string {
+	return fmt.Sprintf("%s:%d-%s %s", gw, storageRelayPort, upstream, image)
 }
 
 // ensureStorageRelay runs the node's storage relay (on the context's node) if one with
 // this spec isn't running: socat on the host's network, bound to the storage network's
 // gateway only.
 func ensureStorageRelay(ctx context.Context, gw, upstream string) error {
-	spec := storageRelaySpec(gw, upstream)
+	image := helperImage()
+	spec := storageRelaySpec(gw, upstream, image)
 	if list, err := runner.List(ctx, "tarmac.storage-relay="+spec, false); err == nil && len(list) > 0 {
 		return nil
 	}
 	docker(ctx, io.Discard, "rm", "-f", storageRelay)
 	return docker(ctx, io.Discard, "run", "-d", "--name", storageRelay, "--network", "host", "--restart", "unless-stopped",
-		"--label", "tarmac.storage-relay="+spec, registryRelayImage,
+		"--label", "tarmac.storage-relay="+spec, image,
 		fmt.Sprintf("TCP-LISTEN:%d,bind=%s,fork,reuseaddr", storageRelayPort, gw), "TCP:"+upstream)
 }
 
@@ -154,26 +177,48 @@ func withStorageAccess(spec *InstanceSpec, hosts string) {
 	spec.Labels = append(spec.Labels, storageLabel)
 }
 
-// recreateForStorageNetwork restarts, once, each archiving database started before
-// databases reached object storage through the storage network: the node's policy
-// keeps it from the address it archived to, so its archive would fall behind.
+// The nodes whose archiving databases are being moved onto their storage network, and
+// whether the API has started far enough (recovery done) to move them.
+var (
+	storageMoveLocks nodeLocks
+	storageMovesOn   atomic.Bool
+)
+
+// recreateForStorageNetwork moves, on every reachable node, the archiving databases
+// started before databases reached object storage through the storage network: the
+// node's policy keeps each from the address it archived to, so its archive would fall
+// behind. From then on, a node is seen to whenever it becomes reachable
+// (runNetworkPolicy).
 func (s *server) recreateForStorageNetwork() {
-	if networkPolicyOff() {
+	storageMovesOn.Store(true)
+	for _, n := range fleet.all() {
+		if n.up.Load() {
+			s.moveToStorageNetwork(n)
+		}
+	}
+}
+
+// moveToStorageNetwork restarts each of node n's archiving databases that isn't on its
+// storage network yet. It's idempotent: one that is is left alone, and a move already
+// underway on n isn't started twice.
+func (s *server) moveToStorageNetwork(n *node) {
+	if networkPolicyOff() || !storageMovesOn.Load() {
 		return
 	}
+	mu := storageMoveLocks.of(n.ID)
+	if !mu.TryLock() {
+		return
+	}
+	defer mu.Unlock()
 	ctx := context.Background()
-	for _, n := range fleet.all() {
-		if !n.up.Load() {
-			continue
-		}
-		list, err := runner.List(withNode(ctx, n), "tarmac.engine", false)
-		if err != nil {
-			continue
-		}
-		for _, in := range list {
-			if in.Labels["tarmac.storage"] == "" {
-				s.recreateArchiving(ctx, in)
-			}
+	list, err := runner.List(withNode(ctx, n), "tarmac.engine", false)
+	if err != nil {
+		slog.Warn("couldn't list a node's databases to move them onto its storage network", "node", n.ID, "err", lastLine(err.Error()))
+		return
+	}
+	for _, in := range list {
+		if in.Labels["tarmac.storage"] == "" {
+			s.recreateArchiving(ctx, in)
 		}
 	}
 }

@@ -6,46 +6,51 @@
 //
 // The policy is iptables rules on the node, put in place by a short-lived privileged
 // helper container (the host's own iptables, through chroot, so they match the
-// firewall backend Docker uses) and re-applied when a node comes back and every few
-// minutes, so a rebooted node gets them again. They are idempotent: their chains are
-// replaced in one iptables-restore transaction. A container may not start a
-// connection to:
+// firewall backend Docker uses; egress_script.go). They are idempotent: their chains
+// are replaced in one iptables-restore transaction. The node keeps them across a
+// reboot: they're saved with a boot-time unit that restores them before Docker starts
+// its containers again. The platform re-applies them when a node comes back and every
+// few minutes, and checks every minute that they're still there (re-applying them if
+// not). A container may not reach, even over a connection it opened before the rules
+// were there:
 //
 //   - the node's own addresses: its services, its loopback relays, any port it
 //     publishes for another tenant (TARMAC-INPUT, and DNAT'd traffic in DOCKER-USER);
 //   - the networks the node itself sits on, and its gateways (the host gateway, the
 //     SSH host's relays, the other nodes);
 //   - link-local addresses (169.254.0.0/16, cloud metadata), every node's address and
-//     the relays' hosts, and anything in TARMAC_EGRESS_DENY.
+//     the relays' hosts, and anything in TARMAC_EGRESS_DENY (outside Docker's own
+//     networks, which Docker's rules govern).
 //
-// What stays allowed: replies, DNS to the node's resolvers, the image mirrors for
-// builders (on the default bridge), and, from the storage network only, the storage
-// relay (storage_relay.go), which is how databases reach object storage for point-in-
-// time archives. Everything else (the internet, other hosts on the LAN) is unchanged.
-// If the policy can't be applied it's logged and shown in the health check and the
-// nodes list; nothing else stops.
+// What stays allowed: replies to connections made to containers (the edge, the node's
+// own checks), DNS to the node's resolvers, the image mirrors for builders (on the
+// default bridge), and, from the storage network only, the storage relay
+// (storage_relay.go), which is how databases reach object storage for point-in-time
+// archives. Everything else (the internet, other hosts on the LAN) is unchanged. If the
+// policy can't be applied or goes missing, it's logged and shown to operators in the
+// health check and the nodes list. TARMAC_NETWORK_POLICY=off stops the platform
+// applying it; a node's boot-time unit then stays until it's removed by hand.
 
 package main
 
 import (
-	"context"
-	"fmt"
 	"log/slog"
 	"net"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
-// How often the policy is re-applied, how long one application may take, and the
-// image of the helper that applies it (alpine: busybox's chroot and sh).
+// How often the policy is re-applied and checked, how long that may take, and how
+// long since it was last seen in place before a node's status says so.
 const (
-	networkPolicyEvery   = 5 * time.Minute
-	networkPolicyTimeout = 2 * time.Minute
-	nodeHelperImage      = registryRelayImage
+	networkPolicyEvery      = 5 * time.Minute
+	networkPolicyCheckEvery = time.Minute
+	networkPolicyTimeout    = 2 * time.Minute
+	networkPolicyCheckTime  = 30 * time.Second
+	networkPolicyStale      = networkPolicyEvery + networkPolicyTimeout
 )
 
 // containerIfaces are the host interfaces container traffic arrives on: the default
@@ -116,176 +121,4 @@ func endpointHost(endpoint string) string {
 		return h
 	}
 	return host
-}
-
-// script is the shell script that puts the policy in place on a node, run as root in
-// the host's namespaces. It finds the node's own networks, gateways and resolvers,
-// replaces the TARMAC-* chains in one iptables-restore, and makes sure INPUT and
-// DOCKER-USER (FORWARD where Docker made none) jump to them.
-func (p egressPolicy) script() string {
-	var b strings.Builder
-	w := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
-	w("set -eu")
-	w("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
-	w(`for t in iptables iptables-restore ip awk; do command -v "$t" >/dev/null || { echo "$t isn't installed" >&2; exit 3; }; done`)
-	// The networks the host itself is on (not containers'), its gateways and its resolvers.
-	w(`nets=$(ip -4 route show scope link proto kernel | awk '{d=""; for(i=1;i<NF;i++) if($i=="dev") d=$(i+1); if(d!="" && d!="lo" && d!="docker0" && d!="docker_gwbridge" && d!~/^(br-|veth|vx-)/) print $1}')`)
-	w(`gws=$(ip -4 route show default | awk '{for(i=1;i<NF;i++) if($i=="via") print $(i+1)}')`)
-	w(`dns=$(cat /etc/resolv.conf /run/systemd/resolve/resolv.conf 2>/dev/null | awk '$1=="nameserver" && $2~/^[0-9.]+$/ && $2!~/^127\./ {print $2}' | sort -u)`)
-	w("deny=%q", strings.Join(p.Deny, " "))
-	w("rules=$(")
-	w("echo '*filter'")
-	for _, c := range []string{"TARMAC-FORWARD", "TARMAC-FORWARD-CTR", "TARMAC-INPUT", "TARMAC-INPUT-CTR"} {
-		w("echo ':%s - [0:0]'", c)
-	}
-	// Forwarded: replies pass; new connections from containers are checked.
-	w("echo '-A TARMAC-FORWARD -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN'")
-	for _, i := range containerIfaces {
-		w("echo '-A TARMAC-FORWARD -i %s -j TARMAC-FORWARD-CTR'", i)
-	}
-	w(`for d in $dns; do echo "-A TARMAC-FORWARD-CTR -d $d -p udp --dport 53 -j RETURN"; echo "-A TARMAC-FORWARD-CTR -d $d -p tcp --dport 53 -j RETURN"; done`)
-	for _, port := range p.MirrorPorts {
-		w("echo '-A TARMAC-FORWARD-CTR -i docker0 -p tcp -m conntrack --ctstate DNAT --ctorigdstport %d -j RETURN'", port)
-	}
-	// A port published on any of the node's addresses, reached from a container.
-	w("echo '-A TARMAC-FORWARD-CTR -m conntrack --ctstate DNAT -j REJECT'")
-	w(`for d in $deny $nets $gws; do echo "-A TARMAC-FORWARD-CTR -d $d -j REJECT"; done`)
-	// To the node itself: DNS, the storage relay (from the storage network) and the
-	// mirrors (from the default bridge) only.
-	w("echo '-A TARMAC-INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN'")
-	for _, i := range containerIfaces {
-		w("echo '-A TARMAC-INPUT -i %s -j TARMAC-INPUT-CTR'", i)
-	}
-	w("echo '-A TARMAC-INPUT-CTR -p udp --dport 53 -j RETURN'")
-	w("echo '-A TARMAC-INPUT-CTR -p tcp --dport 53 -j RETURN'")
-	if p.StoragePort > 0 {
-		w("echo '-A TARMAC-INPUT-CTR -i %s -p tcp --dport %d -j RETURN'", storageBridge, p.StoragePort)
-	}
-	for _, port := range p.MirrorPorts {
-		w("echo '-A TARMAC-INPUT-CTR -i docker0 -p tcp --dport %d -j RETURN'", port)
-	}
-	w("echo '-A TARMAC-INPUT-CTR -j REJECT'")
-	w("echo COMMIT")
-	w(")")
-	w(`printf '%%s\n' "$rules" | iptables-restore -w --noflush 2>/dev/null || printf '%%s\n' "$rules" | iptables-restore --noflush`)
-	// The jumps: DOCKER-USER runs before Docker's own rules accept container traffic.
-	w(`fwd=DOCKER-USER; iptables -w -n -L DOCKER-USER >/dev/null 2>&1 || { fwd=FORWARD; echo "no DOCKER-USER chain; using FORWARD" >&2; }`)
-	w(`iptables -w -C "$fwd" -j TARMAC-FORWARD 2>/dev/null || iptables -w -I "$fwd" 1 -j TARMAC-FORWARD`)
-	w(`iptables -w -C INPUT -j TARMAC-INPUT 2>/dev/null || iptables -w -I INPUT 1 -j TARMAC-INPUT`)
-	w(`echo "in place: denied $(echo $deny $nets $gws | wc -w) destinations"`)
-	return b.String()
-}
-
-// applyNetworkPolicy puts node n's policy in place, through a helper container with the
-// host's network and root filesystem.
-func applyNetworkPolicy(ctx context.Context, n *node) error {
-	script := fleet.egressPolicyFor(n).script()
-	out, err := dockerOutput(withNode(ctx, n), "run", "--rm", "--privileged", "--network", "host",
-		"-v", "/:/host", "--label", "tarmac.helper=network-policy", "--entrypoint", "chroot",
-		nodeHelperImage, "/host", "/bin/sh", "-c", script)
-	if err != nil {
-		return fmt.Errorf("%s", lastLine(err.Error()))
-	}
-	slog.Debug("network policy applied", "node", n.ID, "result", lastLine(out))
-	return nil
-}
-
-// policyState is a node's network policy as last applied: when, and why it failed.
-type policyState struct {
-	At  time.Time
-	Err string
-}
-
-// networkPolicies tracks each node's policy, and takes requests to apply one now.
-type networkPolicies struct {
-	mu    sync.Mutex
-	state map[string]policyState // node ID → last attempt
-	kicks chan string            // node IDs to apply now
-}
-
-// nodePolicies is every node's network policy. runNetworkPolicy applies them.
-var nodePolicies = &networkPolicies{state: map[string]policyState{}, kicks: make(chan string, 32)}
-
-// networkPolicyOff says the operator turned the policy off (TARMAC_NETWORK_POLICY=off).
-func networkPolicyOff() bool { return strings.EqualFold(os.Getenv("TARMAC_NETWORK_POLICY"), "off") }
-
-// kick asks for node id's policy to be applied now (a node that came back may have
-// rebooted, losing it); it never blocks.
-func (p *networkPolicies) kick(id string) {
-	select {
-	case p.kicks <- id:
-	default:
-	}
-}
-
-// record notes an attempt on node id, logging when the policy goes in or fails.
-func (p *networkPolicies) record(id string, err error) {
-	p.mu.Lock()
-	prev, seen := p.state[id]
-	st := policyState{At: time.Now()}
-	if err != nil {
-		st.Err = err.Error()
-	}
-	p.state[id] = st
-	p.mu.Unlock()
-	switch {
-	case err != nil:
-		slog.Error("couldn't put a node's network policy in place: its containers can reach the node and the platform", "node", id, "err", err)
-	case !seen || prev.Err != "":
-		slog.Info("network policy in place", "node", id)
-	}
-}
-
-// status is node id's policy for operators: "ok", or what's wrong.
-func (p *networkPolicies) status(id string) string {
-	if networkPolicyOff() {
-		return "off (TARMAC_NETWORK_POLICY=off): containers can reach the node and the platform"
-	}
-	p.mu.Lock()
-	st, ok := p.state[id]
-	p.mu.Unlock()
-	switch {
-	case !ok:
-		return "not in place yet"
-	case st.Err != "":
-		return "not in place: " + st.Err
-	}
-	return "ok"
-}
-
-// apply applies node n's policy now, recording how it went.
-func (p *networkPolicies) apply(n *node) {
-	ctx, cancel := context.WithTimeout(context.Background(), networkPolicyTimeout)
-	defer cancel()
-	p.record(n.ID, applyNetworkPolicy(ctx, n))
-}
-
-// runNetworkPolicy applies every reachable node's policy now and every
-// networkPolicyEvery, and a node's whenever it's kicked, for as long as the API runs.
-// One goroutine does it all, so a node's policy is never applied twice at once.
-func (s *server) runNetworkPolicy() {
-	if networkPolicyOff() {
-		slog.Warn("TARMAC_NETWORK_POLICY=off: containers on the nodes can reach the nodes and the platform's services")
-		return
-	}
-	all := func() {
-		for _, n := range fleet.all() {
-			if n.up.Load() {
-				nodePolicies.apply(n)
-			}
-		}
-	}
-	all()
-	tick := time.NewTicker(networkPolicyEvery)
-	defer tick.Stop()
-	for {
-		select {
-		case <-tick.C:
-			all()
-		case id := <-nodePolicies.kicks:
-			if n := fleet.node(id); n.ID == id && n.up.Load() {
-				nodePolicies.apply(n)
-			}
-		}
-	}
 }

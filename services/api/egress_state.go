@@ -1,0 +1,164 @@
+// Keeping each node's network policy (egress.go) in place: applying it when a node
+// comes back and every few minutes, checking every minute that it's still there, and
+// what operators (and only operators) are told about it.
+
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"strings"
+	"sync"
+	"time"
+)
+
+// policyState is a node's network policy as last applied or checked: when, and what
+// was wrong.
+type policyState struct {
+	At  time.Time
+	Err string
+}
+
+// networkPolicies tracks each node's policy, and takes requests to apply one now.
+type networkPolicies struct {
+	mu    sync.Mutex
+	state map[string]policyState // node ID → last attempt or check
+	kicks chan string            // node IDs to apply now
+}
+
+// nodePolicies is every node's network policy. runNetworkPolicy applies them.
+var nodePolicies = &networkPolicies{state: map[string]policyState{}, kicks: make(chan string, 32)}
+
+// networkPolicyOff says the operator turned the policy off (TARMAC_NETWORK_POLICY=off).
+func networkPolicyOff() bool { return strings.EqualFold(os.Getenv("TARMAC_NETWORK_POLICY"), "off") }
+
+// kick asks for node id's policy to be applied now (a node that came back may have
+// rebooted); it never blocks.
+func (p *networkPolicies) kick(id string) {
+	select {
+	case p.kicks <- id:
+	default:
+	}
+}
+
+// record notes an attempt or check on node id, logging when the policy goes in or
+// isn't in place.
+func (p *networkPolicies) record(id string, err error) {
+	p.mu.Lock()
+	prev, seen := p.state[id]
+	st := policyState{At: time.Now()}
+	if err != nil {
+		st.Err = err.Error()
+	}
+	p.state[id] = st
+	p.mu.Unlock()
+	switch {
+	case err != nil:
+		slog.Error("a node's network policy isn't in place: its containers can reach the node and the platform", "node", id, "err", err)
+	case !seen || prev.Err != "":
+		slog.Info("network policy in place", "node", id)
+	}
+}
+
+// status is node id's policy for operators: "ok", or what's wrong. A policy not seen
+// in place for networkPolicyStale (its node unreachable, say) isn't ok.
+func (p *networkPolicies) status(id string) string {
+	if networkPolicyOff() {
+		return "off (TARMAC_NETWORK_POLICY=off): containers can reach the node and the platform"
+	}
+	p.mu.Lock()
+	st, ok := p.state[id]
+	p.mu.Unlock()
+	switch {
+	case !ok:
+		return "not in place yet"
+	case st.Err != "":
+		return "not in place: " + st.Err
+	case time.Since(st.At) > networkPolicyStale:
+		return fmt.Sprintf("not checked for %s", time.Since(st.At).Round(time.Minute))
+	}
+	return "ok"
+}
+
+// apply applies node n's policy now, recording how it went.
+func (p *networkPolicies) apply(n *node) {
+	ctx, cancel := context.WithTimeout(context.Background(), networkPolicyTimeout)
+	defer cancel()
+	p.record(n.ID, applyNetworkPolicy(ctx, n))
+}
+
+// check makes sure node n's policy is still in place (its chains, the jumps to them,
+// the boot-time unit), re-applying it if not.
+func (p *networkPolicies) check(n *node) {
+	ctx, cancel := context.WithTimeout(context.Background(), networkPolicyCheckTime)
+	err := verifyNetworkPolicy(ctx, n)
+	cancel()
+	if err == nil {
+		p.record(n.ID, nil)
+		return
+	}
+	p.record(n.ID, err)
+	p.apply(n)
+}
+
+// runNetworkPolicy applies every reachable node's policy now and every
+// networkPolicyEvery, checks it every networkPolicyCheckEvery, and applies a node's
+// whenever it's kicked (it came back), then moves its archiving databases onto its
+// storage network if they aren't yet. One goroutine does it all, so a node's policy is
+// never applied twice at once.
+func (s *server) runNetworkPolicy() {
+	if networkPolicyOff() {
+		slog.Warn("TARMAC_NETWORK_POLICY=off: containers on the nodes can reach the nodes and the platform's services")
+		return
+	}
+	warnUnpinnedHelper()
+	each := func(f func(*node)) {
+		for _, n := range fleet.all() {
+			if n.up.Load() {
+				f(n)
+			}
+		}
+	}
+	each(nodePolicies.apply)
+	apply := time.NewTicker(networkPolicyEvery)
+	defer apply.Stop()
+	check := time.NewTicker(networkPolicyCheckEvery)
+	defer check.Stop()
+	for {
+		select {
+		case <-apply.C:
+			each(nodePolicies.apply)
+		case <-check.C:
+			each(nodePolicies.check)
+		case id := <-nodePolicies.kicks:
+			if n := fleet.node(id); n.ID == id && n.up.Load() {
+				nodePolicies.apply(n)
+				go s.moveToStorageNetwork(n)
+			}
+		}
+	}
+}
+
+// policyCheck names the health checks of the nodes' policies: "network policy <node>".
+const policyCheck = "network policy"
+
+// policyChecksFor leaves checks' per-node policy entries for operators. Anyone else
+// gets one entry in their place, "network policy": "ok" or "not ok", without which
+// nodes or why.
+func policyChecksFor(checks map[string]string, operator bool) {
+	if operator {
+		return
+	}
+	found, ok := false, true
+	for k, v := range checks {
+		if strings.HasPrefix(k, policyCheck+" ") {
+			found, ok = true, ok && v == "ok"
+			delete(checks, k)
+		}
+	}
+	if found {
+		checks[policyCheck] = map[bool]string{true: "ok", false: "not ok"}[ok]
+	}
+}

@@ -123,9 +123,11 @@ func (s *server) health(ctx context.Context) (checks map[string]string, healthy 
 	return checks, healthy
 }
 
-// handleHealthz answers GET /healthz with each check, and 503 if any failed.
+// handleHealthz answers GET /healthz with each check, and 503 if any failed. Only
+// operators see each node's network policy; anyone else, whether it's all ok.
 func (s *server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	checks, healthy := s.health(r.Context())
+	policyChecksFor(checks, s.operatorRequest(r))
 	status := http.StatusOK
 	if !healthy {
 		status = http.StatusServiceUnavailable
