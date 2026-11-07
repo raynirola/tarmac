@@ -9,7 +9,7 @@ export DOCKER_HOST := "unix://" + home_directory() / ".colima" / vm / "docker.so
 default:
     @just --list
 
-# Install host tools and create .env, with generated object storage keys
+# Install host tools and create .env, with generated keys and service passwords
 bootstrap:
     brew bundle
     bash scripts/install-railpack.sh
@@ -94,6 +94,11 @@ ps:
 
 psql:
     psql "$DATABASE_URL"
+
+# Once, on a platform database made before generated passwords: give it POSTGRES_PASSWORD
+db-password:
+    docker compose up -d --wait postgres
+    echo "ALTER USER tarmac PASSWORD :'pw'" | docker compose exec -T postgres psql -q -U tarmac -d tarmac -v pw="$POSTGRES_PASSWORD"
 
 # Make an account a platform operator (it can see and manage the nodes)
 operator email:

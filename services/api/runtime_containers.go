@@ -32,6 +32,9 @@ func createContainer(ctx context.Context, n *node, spec InstanceSpec, log io.Wri
 		return c.Call(ctx, http.MethodPost, "/containers/create", q, body, &created)
 	})
 	if isEngineStatus(err, http.StatusNotFound) && strings.Contains(err.Error(), "No such image") {
+		if !pullsWhenMissing(spec.Image) {
+			return "", errors.New("the deployment's image is missing; deploy again to build it")
+		}
 		fmt.Fprintln(log, "pulling the image")
 		if err := (dockerRuntime{}).PullImage(withNode(ctx, n), spec.Image); err != nil {
 			return "", err
@@ -45,6 +48,18 @@ func createContainer(ctx context.Context, n *node, spec InstanceSpec, log io.Wri
 	}
 	fleet.record(spec.Name, n)
 	return created.Id, nil
+}
+
+// pullsWhenMissing reports whether createContainer may pull an image a node lacks: not
+// one the platform built, which reaches nodes only from here (ensureImage) and under a
+// name that would otherwise be looked up on Docker Hub, nor one that names the
+// platform's own repository or a registry that isn't public.
+func pullsWhenMissing(image string) bool {
+	if builtHere(image) {
+		return false
+	}
+	_, err := normaliseImageRef(image)
+	return err == nil
 }
 
 // Start creates and starts spec's container; one created but not started is removed.

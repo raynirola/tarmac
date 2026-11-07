@@ -98,7 +98,7 @@ func tunnelArgs(cfg nodesConfig, remote []*node) []string {
 		// The reverse forward listens on the SSH host's loopback; socat relays from the nodes' network.
 		args = append(args, "-R", "127.0.0.1:18334:"+env("S3_TUNNEL_TARGET", "localhost:8333"))
 		if cfg.Relay.Registry != "" { // the image registry, the same way (runtime_transfer.go)
-			args = append(args, "-R", "127.0.0.1:15051:"+env("REGISTRY_URL", "localhost:5050"))
+			args = append(args, "-R", tunnelRegistryForward+":"+env("REGISTRY_URL", "localhost:5050"))
 		}
 		relay = tunnelRelay(cfg)
 		args = append([]string{"-tt"}, args[1:]...) // a remote command instead of -N
@@ -109,6 +109,10 @@ func tunnelArgs(cfg nodesConfig, remote []*node) []string {
 	}
 	return args
 }
+
+// tunnelRegistryForward is where the tunnel's reverse forward to the image registry
+// listens on the SSH host; the relay on the nodes' network leads to it.
+const tunnelRegistryForward = "127.0.0.1:15051"
 
 // tunnelRelay is the command the tunnel runs on the SSH host: socat relaying object
 // storage (and, with relay.registry, the registry) from the nodes' network to the
@@ -126,8 +130,8 @@ func tunnelRelay(cfg nodesConfig) string {
 		port[:1], port[1:], hostOf(cfg.Relay.Listen), socat, port, hostOf(cfg.Relay.Listen))
 	if r := cfg.Relay.Registry; r != "" { // a second relay, beside it, ended with the connection too
 		rp := portOf(r)
-		relay = fmt.Sprintf("pkill -f 'TCP-LISTEN:[%s]%s,bind=%s'; %s TCP-LISTEN:%s,bind=%s,fork,reuseaddr TCP:127.0.0.1:15051 & ",
-			rp[:1], rp[1:], hostOf(r), socat, rp, hostOf(r)) + relay
+		relay = fmt.Sprintf("pkill -f 'TCP-LISTEN:[%s]%s,bind=%s'; %s TCP-LISTEN:%s,bind=%s,fork,reuseaddr TCP:%s & ",
+			rp[:1], rp[1:], hostOf(r), socat, rp, hostOf(r), tunnelRegistryForward) + relay
 	}
 	return relay
 }

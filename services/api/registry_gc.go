@@ -27,6 +27,17 @@ var registryClient = &http.Client{}
 // registryURL is the registry's HTTP API, as the platform reaches it (REGISTRY_URL).
 func registryURL() string { return "http://" + env("REGISTRY_URL", "localhost:5050") }
 
+// registryRequest is a request to path on the registry's API, with its credentials
+// (registry_auth.go).
+func registryRequest(ctx context.Context, method, path string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, registryURL()+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	authorizeRegistry(req)
+	return req, nil
+}
+
 // manifestTypes are the manifests a tag can point at; asking for all of them makes the
 // registry answer with the digest it stored, which is the one to delete.
 var manifestTypes = strings.Join([]string{
@@ -37,7 +48,7 @@ var manifestTypes = strings.Join([]string{
 // registryGet GETs path from the registry's API and decodes its JSON into v; a 404 (a
 // repository with no tags left) leaves v as it is.
 func registryGet(ctx context.Context, path string, v any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, registryURL()+path, nil)
+	req, err := registryRequest(ctx, http.MethodGet, path)
 	if err != nil {
 		return err
 	}
@@ -57,7 +68,7 @@ func registryGet(ctx context.Context, path string, v any) error {
 
 // manifestDigest is the digest the registry stored for repo:tag, the one to delete.
 func manifestDigest(ctx context.Context, repo, tag string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, registryURL()+"/v2/"+repo+"/manifests/"+url.PathEscape(tag), nil)
+	req, err := registryRequest(ctx, http.MethodHead, "/v2/"+repo+"/manifests/"+url.PathEscape(tag))
 	if err != nil {
 		return "", err
 	}
@@ -153,7 +164,7 @@ func registryDrops(ctx context.Context, repos []string, kept map[string]bool) ([
 func deleteRegistryManifests(ctx context.Context, drop []registryTag) (int, error) {
 	deleted := 0
 	for _, t := range drop {
-		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, registryURL()+"/v2/"+t.repo+"/manifests/"+t.digest, nil)
+		req, err := registryRequest(ctx, http.MethodDelete, "/v2/"+t.repo+"/manifests/"+t.digest)
 		if err != nil {
 			return deleted, err
 		}
