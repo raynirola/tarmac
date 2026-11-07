@@ -79,7 +79,7 @@ func (s *server) showDeployment(w http.ResponseWriter, r *http.Request, d Deploy
 			}
 		}
 	}
-	build, deploy := splitDeployLog(string(log))
+	build, deploy := splitDeployLog(redactLog(string(log)))
 	hasBuild := build != "" && (buildStarted.MatchString(build) || (inProgress(d.Status) && deploy == ""))
 	if !hasBuild { // a redeploy, rollback or image: nothing was built
 		build, deploy = "", string(log)

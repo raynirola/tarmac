@@ -188,12 +188,13 @@ func (s *server) recordDeployResult(ctx context.Context, d Deployment, err error
 	if ctx.Err() != nil {
 		status, err = statusCancelled, errors.New("cancelled")
 	}
-	log.step("deploy %s: %v", status, err)
-	if err := s.setStatus(bg, d.ID, status, err.Error()); err != nil {
+	msg := publicError(err) // what the user sees: the app's own failure, or a plain platform one
+	log.step("deploy %s: %s", status, msg)
+	if err := s.setStatus(bg, d.ID, status, msg); err != nil {
 		slog.Error("recording deployment result", "id", d.ID, "err", err)
 	}
 	if status == statusFailed {
-		s.notifyDeployment(bg, d, "deploy.failed", fmt.Sprintf("deploy %s failed: %v", d.ID, err), map[string]any{"error": err.Error()})
+		s.notifyDeployment(bg, d, "deploy.failed", fmt.Sprintf("deploy %s failed: %s", d.ID, msg), map[string]any{"error": msg})
 	}
 }
 

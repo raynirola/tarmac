@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 )
@@ -285,7 +286,8 @@ func (s *server) startRolloutReplicas(ctx context.Context, d Deployment, ro *dep
 		if !isInfra(err) || ctx.Err() != nil || attempt == startAttempts {
 			return nil, err
 		}
-		log.step("the platform had a hiccup (%v): retrying (attempt %d of %d)", err, attempt+1, startAttempts)
+		slog.Warn("retrying a deploy's start after a platform failure", "deployment", d.ID, "attempt", attempt+1, "err", err)
+		log.step("the platform had a hiccup: retrying (attempt %d of %d)", attempt+1, startAttempts)
 		removeDeploymentContainers(context.WithoutCancel(ctx), d.ID)
 		select {
 		case <-ctx.Done():

@@ -212,7 +212,7 @@ func (s *server) executeRun(run Run, svc Service, d Deployment) {
 		}
 	}
 	if err != nil {
-		status, errMsg = runFailed, err.Error()
+		status, errMsg = runFailed, publicError(err)
 		if ctx.Err() != nil {
 			errMsg = fmt.Sprintf("timed out after %s", runTimeout)
 		}

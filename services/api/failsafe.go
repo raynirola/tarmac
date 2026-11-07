@@ -119,7 +119,7 @@ func (s *server) resumeInterrupted(ctx context.Context) error {
 		removeDeploymentContainers(ctx, p.id)
 		if err := s.resumeOne(ctx, p.id, p.plan); err != nil {
 			slog.Warn("couldn't resume an interrupted deployment", "id", p.id, "err", err)
-			msg := "interrupted: the API restarted mid-deploy, and it couldn't be resumed: " + err.Error()
+			msg := publicMessage("interrupted: the API restarted mid-deploy, and it couldn't be resumed: " + err.Error())
 			s.appendLog(p.id, "==> deploy failed: "+msg+"\n")
 			if err := s.setStatus(ctx, p.id, statusFailed, msg); err != nil {
 				return err

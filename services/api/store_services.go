@@ -52,6 +52,7 @@ func scanService(row pgx.Row, extra ...any) (Service, error) {
 			return svc, err
 		}
 	}
+	svc.Error = redactStored(svc.Error) // recorded before errors were made public when written
 	return svc, nil
 }
 
@@ -211,6 +212,7 @@ func (s *server) updateServiceSettings(ctx context.Context, id string, set servi
 
 // setServiceState records an engine-backed service's status and error.
 func (s *server) setServiceState(ctx context.Context, id, status, errMsg string) error {
+	errMsg = publicMessage(errMsg)
 	_, err := s.db.Exec(ctx, `UPDATE services SET status = $2, error = $3 WHERE id = $1`, id, status, errMsg)
 	return err
 }

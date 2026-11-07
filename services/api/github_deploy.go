@@ -89,9 +89,10 @@ func (s *server) failedCommit(ctx context.Context, svc Service, c GitCommit, err
 	slog.Warn("deploying from GitHub", "service", svc.Name, "repo", c.Repo, "sha", c.Short(), "err", err)
 	ctx = context.WithoutCancel(ctx)
 	page := fmt.Sprintf("%s/p/%s/%s/%s", s.dashboardURL, svc.env.project.Name, svc.env.Name, svc.Name)
-	s.github.setStatus(ctx, c.Installation, c.Repo, c.SHA, "error", page, err.Error(), statusContext(svc))
+	msg := publicError(err) // GitHub shows it to anyone who can see the commit
+	s.github.setStatus(ctx, c.Installation, c.Repo, c.SHA, "error", page, msg, statusContext(svc))
 	if c.Deployment != 0 {
-		s.github.deploymentStatus(ctx, c.Installation, c.Repo, c.Deployment, "error", "", page, err.Error())
+		s.github.deploymentStatus(ctx, c.Installation, c.Repo, c.Deployment, "error", "", page, msg)
 	}
 }
 
