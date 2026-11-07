@@ -1,0 +1,107 @@
+// Limits on confirmation emails, so signups and resends can't be used to mail arbitrary
+// addresses: each address gets at most verifiesPerHour links an hour and verifiesPerDay
+// a day (counted from the stored links), and each client IP may ask for at most
+// verifyMailsPerIP an hour (counted in memory). A signup that would go over is refused
+// before the account exists.
+
+package main
+
+import (
+	"context"
+	"net/http"
+	"sync"
+	"time"
+)
+
+// The limits on confirmation emails.
+const (
+	verifiesPerHour  = 3  // per address
+	verifiesPerDay   = 6  // per address: the cap on resends
+	verifyMailsPerIP = 20 // per client IP an hour, signups and resends together
+)
+
+// errVerifyThrottled refuses another confirmation email to an address that had a few.
+var errVerifyThrottled = &apiError{http.StatusTooManyRequests, "we sent a few confirmation emails already; check your inbox and spam folder, or try again later"}
+
+// errVerifyIPThrottled refuses another confirmation email asked for from a client that
+// asked for many.
+var errVerifyIPThrottled = &apiError{http.StatusTooManyRequests, "too many confirmation emails were asked for from your network; try again in an hour"}
+
+// mayResend says whether an address that was sent lastHour confirmation links in the
+// last hour, and lastDay in the last day, may get another.
+func mayResend(lastHour, lastDay int) bool {
+	return lastHour < verifiesPerHour && lastDay < verifiesPerDay
+}
+
+// mayEmail checks the limits before a confirmation email goes to email, asked for from
+// ip, and counts it against ip. One refused for the address doesn't count against ip.
+func (s *server) mayEmail(ctx context.Context, ip, email string) error {
+	var lastHour, lastDay int
+	if err := s.db.QueryRow(ctx, `SELECT count(*) FILTER (WHERE created_at > now() - interval '1 hour'), count(*)
+		FROM email_verifications WHERE email = $1 AND created_at > now() - interval '1 day'`, email).Scan(&lastHour, &lastDay); err != nil {
+		return err
+	}
+	if !mayResend(lastHour, lastDay) {
+		return errVerifyThrottled
+	}
+	if !s.verifyMails.take(ip) {
+		return errVerifyIPThrottled
+	}
+	return nil
+}
+
+// windowLimiter allows each key at most limit hits in any window. It forgets keys whose
+// hits are all older than the window, so many keys don't add up.
+type windowLimiter struct {
+	limit  int
+	window time.Duration
+	now    func() time.Time // time.Now, but for tests
+
+	mu        sync.Mutex
+	hits      map[string][]time.Time
+	lastSweep time.Time
+}
+
+// newWindowLimiter makes a windowLimiter of limit hits per window.
+func newWindowLimiter(limit int, window time.Duration) *windowLimiter {
+	return &windowLimiter{limit: limit, window: window, now: time.Now, hits: map[string][]time.Time{}}
+}
+
+// take counts a hit for key and reports whether it's within the limit. A refused hit
+// isn't counted.
+func (l *windowLimiter) take(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	if now.Sub(l.lastSweep) >= l.window {
+		l.sweep(now)
+	}
+	recent := l.recent(key, now)
+	if len(recent) >= l.limit {
+		l.hits[key] = recent
+		return false
+	}
+	l.hits[key] = append(recent, now)
+	return true
+}
+
+// recent is key's hits within the window before now.
+func (l *windowLimiter) recent(key string, now time.Time) []time.Time {
+	var recent []time.Time
+	for _, t := range l.hits[key] {
+		if now.Sub(t) < l.window {
+			recent = append(recent, t)
+		}
+	}
+	return recent
+}
+
+// sweep forgets keys with no hits within the window before now.
+func (l *windowLimiter) sweep(now time.Time) {
+	for key := range l.hits {
+		if len(l.recent(key, now)) == 0 {
+			delete(l.hits, key)
+		}
+	}
+	l.lastSweep = now
+}

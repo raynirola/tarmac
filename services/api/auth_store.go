@@ -14,22 +14,31 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// createUser makes an account. An empty password makes one without a password (signed
-// up through GitHub); it can get one through a password reset. verified says whether
-// the email is already proved (GitHub's verified primary email, or the first account).
-func (s *server) createUser(ctx context.Context, email, name, password string, verified bool) (User, error) {
+// newAccount is an account to make.
+type newAccount struct {
+	Email, Name string
+	Password    string // empty makes one without a password (signed up through GitHub)
+	Verified    bool   // the email is already proved (GitHub's verified primary email, or the first account)
+	// CreatesWorkspaces lets the account create workspaces of its own when signups are by
+	// invitation only: the first account, and anyone who signed up uninvited.
+	CreatesWorkspaces bool
+}
+
+// createUser makes an account. One without a password can get one through a password
+// reset.
+func (s *server) createUser(ctx context.Context, a newAccount) (User, error) {
 	var hash *string
-	if password != "" {
-		b, err := bcrypt.GenerateFromPassword([]byte(password), 12)
+	if a.Password != "" {
+		b, err := bcrypt.GenerateFromPassword([]byte(a.Password), 12)
 		if err != nil {
 			return User{}, err
 		}
 		h := string(b)
 		hash = &h
 	}
-	u := User{ID: "usr_" + newID(), Email: email, Name: name, EmailVerified: verified, CreatedAt: time.Now().UTC()}
-	tag, err := s.db.Exec(ctx, `INSERT INTO users (id, email, name, password_hash, email_verified, created_at) VALUES ($1, $2, $3, $4, $5, $6)
-		ON CONFLICT DO NOTHING`, u.ID, email, name, hash, verified, u.CreatedAt)
+	u := User{ID: "usr_" + newID(), Email: a.Email, Name: a.Name, EmailVerified: a.Verified, CreatedAt: time.Now().UTC()}
+	tag, err := s.db.Exec(ctx, `INSERT INTO users (id, email, name, password_hash, email_verified, creates_workspaces, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING`, u.ID, a.Email, a.Name, hash, a.Verified, a.CreatesWorkspaces, u.CreatedAt)
 	if err == nil && tag.RowsAffected() == 0 {
 		err = errExists
 	}

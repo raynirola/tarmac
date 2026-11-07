@@ -262,7 +262,8 @@ func (s *server) githubSignUp(ctx context.Context, gu ghUser) (User, error) {
 	if name == "" {
 		name = gu.Login
 	}
-	if u, err = s.createUser(ctx, gu.Email, name, "", true); err != nil { // GitHub verified the email
+	// GitHub verified the email. An uninvited signup may make workspaces of its own.
+	if u, err = s.createUser(ctx, newAccount{Email: gu.Email, Name: name, Verified: true, CreatesWorkspaces: invites == 0}); err != nil {
 		return u, err
 	}
 	if err := s.linkIdentity(ctx, u.ID, gu); err != nil {

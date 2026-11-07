@@ -56,7 +56,7 @@ var apiDocs = map[string]apiDoc{
 	"POST /v1/deployments/{id}/approve":       {Summary: "Approve a deployment waiting in a protected environment", Response: Deployment{}},
 	"GET /v1/me":                              {Summary: "The signed-in account", Response: User{}},
 	"POST /v1/me/verify":                      {Summary: "Email a new link to confirm the account's address", Response: map[string]string{}},
-	"POST /v1/auth/verify":                    {Summary: "Confirm an account's email with its link's token", Request: struct{ Token string }{}, Response: User{}},
+	"POST /v1/auth/verify":                    {Summary: "Confirm an account's email with its link's token; without that account's token, also set a new password, which signs it out everywhere", Request: struct{ Token, Password string }{}, Response: User{}},
 	"GET /v1/workspaces":                      {Summary: "Workspaces you belong to", Response: []Workspace{}},
 
 	svcDoc("POST", "/{service}/domains"): {Summary: "Add a custom domain; it's served once its TXT record is verified",

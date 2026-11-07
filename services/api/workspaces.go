@@ -68,24 +68,24 @@ func (s *server) createWorkspace(ctx context.Context, u User, name string) (Work
 // mayCreateWorkspace checks that u may create a workspace of their own (beyond the one a
 // signup gets); see workspaceAllowed.
 func (s *server) mayCreateWorkspace(ctx context.Context, u User) error {
-	var operator bool
-	var memberships int
-	if err := s.db.QueryRow(ctx, `SELECT operator, (SELECT count(*) FROM memberships WHERE user_id = $1) FROM users WHERE id = $1`,
-		u.ID).Scan(&operator, &memberships); err != nil {
+	var operator, creates bool
+	if err := s.db.QueryRow(ctx, `SELECT operator, creates_workspaces FROM users WHERE id = $1`, u.ID).Scan(&operator, &creates); err != nil {
 		return err
 	}
-	return workspaceAllowed(u, inviteOnly(), operator, memberships)
+	return workspaceAllowed(u, inviteOnly(), operator, creates)
 }
 
 // workspaceAllowed says whether u may create a workspace: only with a confirmed email,
-// and, when signups are by invitation only, only operators and people who already
-// belong to a workspace (so an account outside every workspace can't make itself one).
-func workspaceAllowed(u User, inviteOnly, operator bool, memberships int) error {
+// and, when signups are by invitation only, only operators and accounts allowed to
+// (creates: the first account, uninvited signups from while signups were open, and
+// those the operator allows). People who were only invited work in the workspaces that
+// invited them, so an invitation can't be turned into a tenancy of one's own.
+func workspaceAllowed(u User, inviteOnly, operator, creates bool) error {
 	if err := needVerified(u); err != nil {
 		return err
 	}
-	if inviteOnly && !operator && memberships == 0 {
-		return &apiError{http.StatusForbidden, "on this install, ask someone to invite you to their workspace"}
+	if inviteOnly && !operator && !creates {
+		return &apiError{http.StatusForbidden, "on this install only its administrators create workspaces; ask one for a workspace, or work in the ones you're invited to"}
 	}
 	return nil
 }

@@ -122,10 +122,12 @@ func (s *server) pageSignup(w http.ResponseWriter, r *http.Request) {
 }
 
 // actionSignup creates an account and signs it in. A rejected sign-up shows the form
-// again with the reason, under the error's status.
+// again with the reason, under the error's status. An invited sign-up goes back to its
+// invitation, to accept once the email is confirmed.
 func (s *server) actionSignup(w http.ResponseWriter, r *http.Request) {
-	invite := r.FormValue("invite")
-	u, err := s.signup(r.Context(), r.FormValue("email"), r.FormValue("name"), r.FormValue("password"), invite)
+	invite := strings.TrimSpace(r.FormValue("invite"))
+	u, err := s.signup(r.Context(), signupRequest{Email: r.FormValue("email"), Name: r.FormValue("name"),
+		Password: r.FormValue("password"), Invite: invite, ClientIP: clientIP(r)})
 	if err != nil {
 		var ae *apiError
 		if errors.As(err, &ae) {
@@ -142,7 +144,11 @@ func (s *server) actionSignup(w http.ResponseWriter, r *http.Request) {
 		pageErr(w, err)
 		return
 	}
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	to := "/"
+	if invite != "" {
+		to = "/invite/" + url.PathEscape(invite)
+	}
+	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
 // actionLogout ends the browser's session and returns to the sign-in page.
@@ -250,9 +256,18 @@ func (s *server) actionSwitchWorkspace(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
-// pageNewWorkspace shows the form for creating a workspace.
+// pageNewWorkspace shows the form for creating a workspace, or why the user can't.
 func (s *server) pageNewWorkspace(w http.ResponseWriter, r *http.Request) {
-	render(w, newWorkspacePage, map[string]any{"Title": "New workspace"})
+	p, _ := principalFrom(r.Context())
+	data := map[string]any{"Title": "New workspace"}
+	var ae *apiError
+	if err := s.mayCreateWorkspace(r.Context(), p.User); errors.As(err, &ae) {
+		data["Blocked"] = ae.msg
+	} else if err != nil {
+		pageErr(w, err)
+		return
+	}
+	render(w, newWorkspacePage, data)
 }
 
 // actionNewWorkspace creates a workspace owned by the signed-in user and switches to it.

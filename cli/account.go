@@ -161,7 +161,7 @@ func verifyCmd(args []string) error {
 		if err := sendJSON(http.MethodPost, "/v1/auth/verify", map[string]string{"token": args[0]}, &u); err != nil {
 			return err
 		}
-		fmt.Printf("Confirmed %s.\n", u.Email)
+		fmt.Printf("Confirmed %s. Invited to a workspace? tarmac join <invitation link>\n", u.Email)
 		return nil
 	}
 	return errors.New("usage: tarmac verify [<link>]")
