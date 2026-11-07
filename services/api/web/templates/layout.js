@@ -30,7 +30,19 @@ document.addEventListener("click", (e) => {
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-copy]");
   if (!b) return;
-  navigator.clipboard?.writeText(b.dataset.copy).then(() => { const was = b.textContent; b.textContent = "Copied"; setTimeout(() => (b.textContent = was), 1200); });
+  navigator.clipboard?.writeText(b.dataset.copy).then(() => {
+    if (b.classList.contains("icon-btn")) { b.classList.add("done"); setTimeout(() => b.classList.remove("done"), 1200); return; }
+    const was = b.textContent; b.textContent = "Copied"; setTimeout(() => (b.textContent = was), 1200);
+  });
+});
+// Masked values: the eye shows and hides the value; copying never needs it shown.
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-reveal]");
+  if (!b) return;
+  const box = b.closest(".mval"), shown = box.classList.toggle("shown");
+  box.querySelector("[data-mask]").hidden = shown;
+  box.querySelector("[data-real]").hidden = !shown;
+  b.setAttribute("aria-label", shown ? "Hide value" : "Show value"); b.title = shown ? "Hide" : "Show";
 });
 for (const input of document.querySelectorAll("[data-filter]")) input.addEventListener("input", () => {
   const q = input.value.trim().toLowerCase();

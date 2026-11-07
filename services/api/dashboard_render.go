@@ -40,6 +40,7 @@ var (
 func dashboardFuncs() template.FuncMap {
 	return template.FuncMap{
 		"faultText": faultSummary, "faultRef": errorRef,
+		"pureRef": func(v string) bool { m := refPattern.FindStringIndex(v); return m != nil && m[0] == 0 && m[1] == len(v) },
 		"list": func(v ...string) []string { return v }, "icon": serviceIcon, "ago": ago, "inProgress": inProgress,
 		"duration": duration, "num": num, "bytes": humanBytes, "dbytes": decimalBytes, "varSource": varSource,
 		"sleepText": sleepText, "atoi": func(v string) int { n, _ := strconv.Atoi(v); return n },

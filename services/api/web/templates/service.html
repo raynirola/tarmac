@@ -147,9 +147,7 @@
 {{with .Vars}}<div class="section-head"><h2 id="variables-offered">Variables</h2></div>
 <p class="lead">Reference as <code>{{$ref}}</code> in a service's variables.</p>
 <div class="card vars-offered"><table class="vtable">{{range .}}<tr><td class="vk"><code>{{.Key}}</code></td>
-    <td class="vv">{{if $.ShowValues}}<code title="{{.Value}}">{{.Value}}</code><button type="button" class="link" data-copy="{{.Value}}">Copy</button>{{else}}<span class="muted">••••••</span>{{end}}</td>
-    <td class="vr"><button type="button" class="link" data-copy="${{"{{"}}{{$.Svc.Name}}.{{.Key}}}}" title="${{"{{"}}{{$.Svc.Name}}.{{.Key}}}}">Copy reference</button></td>
-    <td class="vs">{{if .InEnv}}<span class="badge live" title="{{$.Svc.Environment}} has {{.Key}} referencing {{$.Svc.Name}}">in {{$.Svc.Environment}}</span>{{else}}<span class="muted" title="Not in {{$.Svc.Environment}}'s variables as a reference to {{$.Svc.Name}}">not in environment</span>{{end}}</td></tr>{{end}}</table></div>{{end}}
+    <td class="vv">{{if $.ShowValues}}{{template "masked" .Value}}{{else}}<span class="muted">••••••</span>{{end}}</td></tr>{{end}}</table></div>{{end}}
 {{end}}
 </section>
 {{if or .MY .MYErr}}<section class="tab" data-tab="stats">
