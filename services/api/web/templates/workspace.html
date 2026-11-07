@@ -28,7 +28,7 @@
 </section>
 {{if .GitHub}}<section class="tab" data-tab="github"><h2>GitHub</h2>
 {{if .Installations}}<div class="card"><table><tr><th>Installed on</th><th>Connected</th>{{if .IsAdmin}}<th></th>{{end}}</tr>
-{{range .Installations}}<tr><td><strong>{{.Account}}</strong> <span class="type">{{.AccountType}}</span> <a class="muted" href="{{.SettingsURL}}" target="_blank">choose repositories ↗</a></td><td class="muted">{{ago .CreatedAt}}</td>
+{{range .Installations}}<tr><td><strong>{{.Account}}</strong> <span class="type">{{.AccountType}}</span> <a class="muted" href="{{.SettingsURL}}" target="_blank">choose repositories ↗</a>{{if not .Confirmed}}<br><span class="badge awaiting_approval">needs confirming</span> <span class="muted">Private repositories can't be deployed until an admin of {{.Account}} confirms the connection.</span>{{if $.IsAdmin}} <a href="/github/setup?installation_id={{.ID}}">Confirm</a>{{end}}{{end}}</td><td class="muted">{{ago .CreatedAt}}</td>
 {{if $.IsAdmin}}<td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions">⋯</summary><div class="menu-body"><form method="post" action="/workspace/github/{{.ID}}/disconnect" onsubmit="return confirm('Disconnect ' + {{.Account}} + '? Its services stop deploying on push.')"><button class="link bad">Disconnect</button></form></div></details></td>{{end}}</tr>{{end}}
 </table></div>
 {{if .RepoLinks}}<div class="card scroll"><table><tr><th>Service</th><th>Repository</th><th>Branch</th><th>Previews</th></tr>

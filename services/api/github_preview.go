@@ -4,7 +4,9 @@
 // pull request lists the previews. Pull requests from forks don't get previews, since a
 // preview inherits the project's variables. A preview of a protected environment gets
 // its variables except the secret ones, and its deployments wait for an admin's
-// approval like the protected environment's own (approvals.go).
+// approval like the protected environment's own (approvals.go). Previews made before
+// that holding copies of their base's secrets lose them once, at start-up
+// (dropPreviewSecrets).
 
 package main
 
@@ -14,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -135,6 +138,137 @@ func (s *server) previewFor(ctx context.Context, base Environment, repoID int64,
 // base is protected, since anyone who can push a branch can open a pull request.
 func previewClone(base Environment) cloneOptions {
 	return cloneOptions{secrets: !base.Protected}
+}
+
+// dropPreviewSecrets removes, once, the secret variables that previews of protected
+// environments copied from them before previews stopped copying those, and redeploys
+// the preview's services that had them (each redeploy waits for approval, like any in
+// such a preview). Previews of unprotected environments are only marked checked. It
+// runs at start-up; a preview that fails is tried again at the next.
+func (s *server) dropPreviewSecrets() {
+	ctx := context.Background()
+	if _, err := s.db.Exec(ctx, `UPDATE pr_previews x SET secrets_checked = true FROM environments b
+		WHERE b.id = x.base_env_id AND NOT b.protected AND NOT x.secrets_checked`); err != nil {
+		slog.Error("checking previews for copied secrets", "err", err)
+		return
+	}
+	rows, err := s.db.Query(ctx, `SELECT environment_id, base_env_id FROM pr_previews WHERE NOT secrets_checked`)
+	if err != nil {
+		slog.Error("checking previews for copied secrets", "err", err)
+		return
+	}
+	type preview struct{ env, base string }
+	previews, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (preview, error) {
+		var x preview
+		return x, r.Scan(&x.env, &x.base)
+	})
+	if err != nil {
+		slog.Error("checking previews for copied secrets", "err", err)
+		return
+	}
+	for _, x := range previews {
+		if err := s.dropCopiedSecrets(ctx, x.env, x.base); err != nil {
+			slog.Error("removing a protected environment's secrets from its preview", "environment", x.env, "err", err)
+			continue
+		}
+		if _, err := s.db.Exec(ctx, `UPDATE pr_previews SET secrets_checked = true WHERE environment_id = $1`, x.env); err != nil {
+			slog.Error("checking previews for copied secrets", "environment", x.env, "err", err)
+		}
+	}
+}
+
+// dropCopiedSecrets removes from preview environment previewID, and from its services,
+// the secret variables that base environment baseID (and its service of the same name)
+// has, then redeploys the preview's services that got any of them: all of them for the
+// environment's own variables, otherwise those whose own variables lost some.
+func (s *server) dropCopiedSecrets(ctx context.Context, previewID, baseID string) error {
+	envKeys, err := s.dropSecretCopies(ctx, scopeEnvironment, baseID, previewID)
+	if err != nil {
+		return err
+	}
+	rows, err := s.db.Query(ctx, `SELECT p.id, b.id FROM services p LEFT JOIN services b ON b.environment_id = $2 AND b.slug = p.slug
+		WHERE p.environment_id = $1`, previewID, baseID)
+	if err != nil {
+		return err
+	}
+	type pair struct {
+		svc  string
+		base *string // its namesake in the base environment, if any
+	}
+	pairs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (pair, error) {
+		var x pair
+		return x, r.Scan(&x.svc, &x.base)
+	})
+	if err != nil {
+		return err
+	}
+	removed := len(envKeys)
+	var affected []Service
+	for _, x := range pairs {
+		var keys []string
+		if x.base != nil {
+			if keys, err = s.dropSecretCopies(ctx, scopeService, *x.base, x.svc); err != nil {
+				return err
+			}
+		}
+		removed += len(keys)
+		if len(keys) == 0 && len(envKeys) == 0 {
+			continue
+		}
+		svc, err := s.serviceByID(ctx, x.svc)
+		if err != nil {
+			return err
+		}
+		affected = append(affected, svc)
+	}
+	if removed == 0 {
+		return nil
+	}
+	return s.releaseWithoutSecrets(ctx, previewID, affected, removed)
+}
+
+// releaseWithoutSecrets records that removed secret variables were taken out of preview
+// environment previewID and redeploys its affected services that have something live.
+func (s *server) releaseWithoutSecrets(ctx context.Context, previewID string, affected []Service, removed int) error {
+	var ws, project, env string
+	if err := s.db.QueryRow(ctx, `SELECT p.workspace_id, p.slug, e.slug FROM environments e JOIN projects p ON p.id = e.project_id WHERE e.id = $1`,
+		previewID).Scan(&ws, &project, &env); err != nil {
+		return err
+	}
+	s.auditSystem(ws, "github.preview_secrets_removed", project+"/"+env, map[string]any{"variables": removed})
+	_, err := s.releaseAffected(withWorkspace(ctx, ws), affected, "secret variables of the protected environment it previews were removed")
+	return err
+}
+
+// dropSecretCopies unsets the secret variables of scope previewID that are secret in
+// scope baseID too, and returns their names.
+func (s *server) dropSecretCopies(ctx context.Context, scope, baseID, previewID string) ([]string, error) {
+	base, err := s.secretVariables(ctx, scope, baseID)
+	if err != nil {
+		return nil, err
+	}
+	mine, err := s.secretVariables(ctx, scope, previewID)
+	if err != nil {
+		return nil, err
+	}
+	keys := copiedSecrets(base, mine)
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	return keys, s.updateVariables(ctx, scope, previewID, nil, keys)
+}
+
+// copiedSecrets lists, sorted, the secret variables of a preview that its base has as
+// secrets too: the ones it copied.
+func copiedSecrets(base, preview map[string]bool) []string {
+	var keys []string
+	for k := range preview {
+		if preview[k] && base[k] {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	return keys
 }
 
 // environmentByID finds one of project p's environments by ID.

@@ -74,6 +74,7 @@ func githubStatus(githubArgs) error {
 			ID                   int64
 			Account, AccountType string
 			SettingsURL          string `json:"settings_url"`
+			Confirmed            bool
 		}
 		Links []repoLink
 	}
@@ -90,6 +91,9 @@ func githubStatus(githubArgs) error {
 	}
 	for _, in := range st.Installations {
 		fmt.Printf("Connected: the %s app on %s (%s). Choose its repositories at %s\n", st.App, in.Account, strings.ToLower(in.AccountType), in.SettingsURL)
+		if !in.Confirmed {
+			fmt.Printf("  Its private repositories can't be deployed until an admin of %s reconnects it from the dashboard's workspace page.\n", in.Account)
+		}
 	}
 	if len(st.Links) == 0 {
 		fmt.Println("\nNo services deploy from GitHub yet: tarmac github link owner/repo [-s service] [--previews]")

@@ -45,7 +45,8 @@ type Repo struct {
 	Installation int64 `json:"installation"`
 }
 
-// workspaceRepos lists the repositories the workspace's installations can read. An
+// workspaceRepos lists the repositories the workspace's installations can read; only
+// the public ones of an installation no admin has confirmed (usableRepos). An
 // installation whose repositories can't be listed is logged and skipped.
 func (s *server) workspaceRepos(ctx context.Context, wsID string) ([]Repo, error) {
 	ins, err := s.installations(ctx, wsID)
@@ -59,7 +60,7 @@ func (s *server) workspaceRepos(ctx context.Context, wsID string) ([]Repo, error
 			slog.Warn("listing an installation's repositories", "installation", in.ID, "err", err)
 			continue
 		}
-		for _, r := range repos {
+		for _, r := range usableRepos(repos, in.Confirmed) {
 			out = append(out, Repo{r, in.ID})
 		}
 	}
@@ -134,7 +135,8 @@ func (s *server) checkRepoLinkable(svc Service) error {
 }
 
 // findLinkableRepo finds repository full (owner/name) through the first of the
-// workspace's installations that can see it, and returns it with that installation.
+// workspace's installations that can see it and may use it (repoUsable), and returns
+// it with that installation.
 func (s *server) findLinkableRepo(ctx context.Context, wsID, full string) (ghRepo, int64, error) {
 	ins, err := s.installations(ctx, wsID)
 	if err != nil {
@@ -143,10 +145,18 @@ func (s *server) findLinkableRepo(ctx context.Context, wsID, full string) (ghRep
 	if len(ins) == 0 {
 		return ghRepo{}, 0, conflictf("connect GitHub to this workspace first: %s/github/install", s.dashboardURL)
 	}
+	var refused error // the repository is private, seen only through unconfirmed installations
 	for _, in := range ins {
-		if repo, err := s.github.repo(ctx, in.ID, full); err == nil {
+		repo, err := s.github.repo(ctx, in.ID, full)
+		if err != nil {
+			continue
+		}
+		if refused = repoUsable(in.Confirmed, repo); refused == nil {
 			return repo, in.ID, nil
 		}
+	}
+	if refused != nil {
+		return ghRepo{}, 0, refused
 	}
 	return ghRepo{}, 0, notFoundf("none of this workspace's GitHub installations can see %s; add it to the app's repositories on GitHub", full)
 }
@@ -184,6 +194,9 @@ func (s *server) deployRef(ctx context.Context, svc Service, ref string) (*Deplo
 	}
 	if ref = strings.TrimSpace(ref); ref == "" {
 		ref = link.Branch
+	}
+	if err := s.checkRepoUse(ctx, link.Installation, link.Repo); err != nil {
+		return nil, err
 	}
 	head, err := s.github.commit(ctx, link.Installation, link.Repo, ref)
 	if isGitHubStatus(err, http.StatusNotFound) || isGitHubStatus(err, http.StatusUnprocessableEntity) {

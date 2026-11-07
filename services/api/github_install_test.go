@@ -9,7 +9,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
+	"time"
 )
 
 // fakeInstallGitHub is a GitHub API where the token's user (me, ID 7) can see
@@ -118,5 +120,99 @@ func TestPreviewClone(t *testing.T) {
 	}
 	if o := previewClone(Environment{}); !o.secrets || o.data {
 		t.Errorf("preview of an unprotected environment: %+v", o)
+	}
+}
+
+// TestConfirmableBy checks that a pending installation can be confirmed only by the user
+// it's waiting on, in its workspace, before it expires.
+func TestConfirmableBy(t *testing.T) {
+	now := time.Now()
+	pending := oauthState{purpose: "confirm", userID: "u1", workspaceID: "ws1", installation: 2, expires: now.Add(time.Minute)}
+	anywhere := pending
+	anywhere.workspaceID = ""
+	expired := pending
+	expired.expires = now.Add(-time.Second)
+	flow := pending
+	flow.purpose = "connect"
+	unbound := pending
+	unbound.userID = ""
+	for name, tc := range map[string]struct {
+		st         oauthState
+		user, ws   string
+		wantStatus int // 0: allowed
+	}{
+		"the user who started it":      {st: pending, user: "u1", ws: "ws1"},
+		"another user":                 {st: pending, user: "u2", ws: "ws1", wantStatus: http.StatusNotFound},
+		"another workspace":            {st: pending, user: "u1", ws: "ws2", wantStatus: http.StatusConflict},
+		"started without a workspace":  {st: anywhere, user: "u1", ws: "ws2"},
+		"expired":                      {st: expired, user: "u1", ws: "ws1", wantStatus: http.StatusNotFound},
+		"an OAuth flow, not a confirm": {st: flow, user: "u1", ws: "ws1", wantStatus: http.StatusNotFound},
+		"bound to nobody":              {st: unbound, user: "", ws: "ws1", wantStatus: http.StatusNotFound},
+		"nothing pending":              {st: oauthState{}, user: "u1", ws: "ws1", wantStatus: http.StatusNotFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := tc.st.confirmableBy(tc.user, tc.ws, now)
+			if tc.wantStatus == 0 {
+				if err != nil {
+					t.Fatalf("refused: %v", err)
+				}
+				return
+			}
+			var ae *apiError
+			if !errors.As(err, &ae) || ae.status != tc.wantStatus {
+				t.Fatalf("got %v; want status %d", err, tc.wantStatus)
+			}
+		})
+	}
+}
+
+// TestTakePendingInstall checks that a confirmation nonce works once, for its own user,
+// and that someone else trying it doesn't use it up.
+func TestTakePendingInstall(t *testing.T) {
+	s := &server{}
+	s.oauthStates.Store("nonce", oauthState{purpose: "confirm", userID: "u1", installation: 2, expires: time.Now().Add(confirmTTL)})
+	owner := principal{User: User{ID: "u1"}, Workspace: Workspace{ID: "ws1"}}
+	other := principal{User: User{ID: "u2"}, Workspace: Workspace{ID: "ws1"}}
+	if _, err := s.takePendingInstall("nonce", other); err == nil {
+		t.Fatal("another user confirmed the installation")
+	}
+	st, err := s.takePendingInstall("nonce", owner)
+	if err != nil || st.installation != 2 {
+		t.Fatalf("got %+v, %v; want installation 2", st, err)
+	}
+	if _, err := s.takePendingInstall("nonce", owner); err == nil {
+		t.Fatal("the nonce confirmed twice")
+	}
+}
+
+// TestRepoUsable checks that an installation no admin has confirmed reaches public
+// repositories only.
+func TestRepoUsable(t *testing.T) {
+	public, private := ghRepo{FullName: "acme/site"}, ghRepo{FullName: "acme/billing", Private: true}
+	if repoUsable(false, public) != nil || repoUsable(true, private) != nil || repoUsable(true, public) != nil {
+		t.Error("a usable repository was refused")
+	}
+	var ae *apiError
+	if err := repoUsable(false, private); !errors.As(err, &ae) || ae.status != http.StatusForbidden {
+		t.Errorf("private repository through an unconfirmed installation: got %v; want forbidden", err)
+	}
+	if got := usableRepos([]ghRepo{public, private}, false); len(got) != 1 || got[0].FullName != "acme/site" {
+		t.Errorf("unconfirmed: got %v; want only acme/site", got)
+	}
+	if got := usableRepos([]ghRepo{public, private}, true); len(got) != 2 {
+		t.Errorf("confirmed: got %v; want both", got)
+	}
+}
+
+// TestCopiedSecrets checks that only a preview's secrets its base has as secrets too are
+// taken for copies.
+func TestCopiedSecrets(t *testing.T) {
+	got := copiedSecrets(map[string]bool{"STRIPE_KEY": true, "DB_PASSWORD": true, "UNUSED": true},
+		map[string]bool{"STRIPE_KEY": true, "DB_PASSWORD": true, "PREVIEW_ONLY": true})
+	if !slices.Equal(got, []string{"DB_PASSWORD", "STRIPE_KEY"}) {
+		t.Fatalf("got %v", got)
+	}
+	if got := copiedSecrets(map[string]bool{}, map[string]bool{"PREVIEW_ONLY": true}); len(got) != 0 {
+		t.Fatalf("got %v; want nothing", got)
 	}
 }
