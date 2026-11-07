@@ -62,8 +62,13 @@ func githubEnvironment(svc Service) string {
 	return fmt.Sprintf("%s/%s/%s", svc.env.project.Name, svc.env.Name, svc.Name)
 }
 
-// deployCommit builds and deploys a commit to a service.
+// deployCommit builds and deploys a commit to a service. A private repository's commit
+// isn't touched through an installation no admin has confirmed (checkRepoUse).
 func (s *server) deployCommit(ctx context.Context, svc Service, c GitCommit, rootDir, reason string) (*Deployment, error) {
+	if err := s.checkRepoUse(ctx, c.Installation, c.Repo); err != nil {
+		slog.Warn("deploying from GitHub", "service", svc.Name, "repo", c.Repo, "sha", c.Short(), "err", err)
+		return nil, err
+	}
 	id, err := s.github.createDeployment(ctx, c.Installation, c.Repo, c.SHA, githubEnvironment(svc), firstLine(reason),
 		svc.env.ExpiresAt != nil, svc.env.IsDefault)
 	if err != nil {

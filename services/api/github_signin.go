@@ -28,8 +28,8 @@ const oauthStateCookie = "tarmac_github_state"
 // oauthState is an OAuth flow in progress, kept server-side so it can't be tampered with.
 type oauthState struct {
 	purpose      string // login, connect, or confirm (an installation awaiting a click)
-	userID       string // connect: who started it
-	workspaceID  string // connect: where the installation goes
+	userID       string // connect: who started it; confirm: the only one who may confirm it
+	workspaceID  string // connect, confirm: where the installation goes (confirm: empty for wherever they are)
 	installation int64  // connect, confirm
 	account      string // confirm: who the installation is on
 	accountType  string
@@ -149,16 +149,19 @@ func (s *server) finishGitHubLogin(w http.ResponseWriter, r *http.Request, st oa
 	http.Redirect(w, r, st.next, http.StatusSeeOther)
 }
 
-// finishGitHubConnect connects the installation st names to st's workspace, if the
-// person who started connecting is the one signed in, then shows them the workspace.
-// It also links their GitHub account, best effort, so they can sign in with it.
+// finishGitHubConnect checks that the person who started connecting is the one signed
+// in, and that their GitHub account administers the installation st names, then asks
+// them to confirm connecting it to st's workspace (pageConfirmInstall). Nothing is
+// connected or moved until they confirm, with a POST: this callback is a GET that any
+// site can send a signed-in browser through. It also links their GitHub account, best
+// effort, so they can sign in with it.
 func (s *server) finishGitHubConnect(w http.ResponseWriter, r *http.Request, st oauthState, token string, gu ghUser, current *User) {
 	if current == nil || current.ID != st.userID {
 		pageErr(w, &apiError{http.StatusForbidden, "sign in as the person who started connecting GitHub"})
 		return
 	}
 	ctx := r.Context()
-	in, err := s.connectInstallation(ctx, token, *current, st)
+	in, err := s.verifyInstallation(ctx, token, *current, st)
 	if err != nil {
 		s.auditAs(r, *current, st.workspaceID, "github.connect", strconv.FormatInt(st.installation, 10), http.StatusForbidden, map[string]any{"error": err.Error()})
 		pageErr(w, err)
@@ -167,11 +170,10 @@ func (s *server) finishGitHubConnect(w http.ResponseWriter, r *http.Request, st 
 	if current.EmailVerified {
 		s.linkIdentity(ctx, current.ID, gu) // best effort: they can sign in with GitHub next time
 	}
-	s.auditAs(r, *current, st.workspaceID, "github.connect", in.Account.Login, http.StatusOK, map[string]any{"installation": in.ID})
 	var slug string
 	s.db.QueryRow(ctx, `SELECT slug FROM workspaces WHERE id = $1`, st.workspaceID).Scan(&slug)
 	setWorkspaceCookie(w, slug)
-	http.Redirect(w, r, "/workspace#github", http.StatusSeeOther)
+	s.awaitConfirmation(w, r, in, current.ID, st.workspaceID)
 }
 
 // linkIdentity links GitHub user gu to tarmac user userID, for signing in. It fails if
