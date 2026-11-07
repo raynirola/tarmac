@@ -1,19 +1,19 @@
-{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{.Svc.Project}}">{{.Svc.Project}}</a><span class="sep">/</span>{{if .Environments}}<select aria-label="Environment" onchange="const to = this.value; this.selectedIndex = [...this.options].findIndex((o) => o.defaultSelected); location.href = to">
+{{define "crumbs"}}{{template "proj-crumb" .Svc.Project}}<span class="sep">/</span>{{if .Environments}}<span class="env-sel"><select aria-label="Environment" onchange="const to = this.value; this.selectedIndex = [...this.options].findIndex((o) => o.defaultSelected); location.href = to">
   {{range .Environments}}<option value="/p/{{$.Svc.Project}}/{{.Name}}{{if and $.AlsoIn (index $.AlsoIn .Name)}}/{{$.Svc.Name}}{{end}}"{{if eq .Name $.Svc.Environment}} selected{{end}}>{{.Name}}</option>{{end}}
-  {{if .CanEdit}}<option value="/p/{{.Svc.Project}}#new-environment">+ New environment</option>{{end}}</select>
-  {{else}}<a href="/p/{{.Svc.Project}}/{{.Svc.Environment}}">{{.Svc.Environment}}</a>{{end}}<span class="sep">/</span><span>{{.Svc.Name}}</span>{{end}}
+  {{if .CanEdit}}<option value="/p/{{.Svc.Project}}#new-environment">+ New environment</option>{{end}}</select></span>
+  {{else}}<a class="crumb env" href="/p/{{.Svc.Project}}/{{.Svc.Environment}}">{{.Svc.Environment}}</a>{{end}}<span class="sep">/</span><span>{{.Svc.Name}}</span>{{end}}
+{{define "nav"}}<nav class="tabbar" aria-label="Sections"><a href="#overview">Overview</a>{{if .KVKeys}}<a href="#keys">Data</a>{{end}}{{if or (eq .Svc.Engine "postgres") .KV .KVErr .MY .MYErr}}<a href="#stats">Stats</a>{{end}}{{if not .Svc.Engine}}<a href="#vars">Variables</a>{{end}}{{if or .CanPITR .CanBackup}}<a href="#data">Backups</a>{{end}}<a href="#config">Settings</a><a href="#output">Logs</a></nav>{{end}}
 {{define "content"}}{{$svc := printf "/p/%s/%s/%s" .Svc.Project .Svc.Environment .Svc.Name}}
 <h1>{{icon .Svc}}{{.Svc.Name}} <span class="type">{{.Svc.Type}}{{if .Svc.Engine}} · {{.Svc.Engine}} {{.Svc.Version}}{{end}}</span> <span class="badge {{.Svc.Status}}" data-service="{{.Svc.ID}}"{{if .Svc.Engine}} data-reload="1"{{end}}>{{.Svc.Status}}</span></h1>
 {{if .Svc.Error}}<p class="{{if eq .Svc.Status "provisioning"}}muted{{else}}err{{end}}">{{.Svc.Error}}</p>{{end}}
 {{range .Svc.Volumes}}{{if ge .UsedPct 90.0}}<p class="flash bad">Volume {{.Name}} is {{printf "%.0f" .UsedPct}}% full ({{dbytes .UsedBytes}} of {{.Size}}). Raise its limit under Settings, or clear some space.</p>{{end}}{{end}}
 {{if and .Svc.Engine (ne .Svc.Status "provisioning")}}<div class="actions"><button type="button" data-modal="connect">Connect</button><form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/restart"><button{{if eq .Svc.Status "failed"}} class="primary"{{end}} title="{{if eq .Svc.Status "failed"}}Starts it again on its data{{else}}Recreates its container on the same data (a few seconds' outage){{end}}">Restart</button></form></div>{{end}}
 {{if not .Svc.Engine}}<div class="actions">
-  {{if .CanEdit}}<button type="button" data-modal="deploy"{{if not .Svc.Live}} class="primary"{{end}}>{{if .Svc.Live}}Deploy new code{{else}}Deploy{{end}}</button>{{end}}
+  {{if .CanEdit}}<button type="button" data-modal="deploy" class="blue">{{template "cloud"}}{{if .Svc.Live}}Deploy new code{{else}}Deploy{{end}}</button>{{end}}
   {{if and .Svc.Live (eq .Svc.Type "cron")}}<form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/run"><button class="primary">Run now</button></form>{{end}}
-  {{if .Svc.Live}}<form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/redeploy"><button{{if ne .Svc.Type "cron"}} class="primary"{{end}}>Redeploy</button></form>{{end}}
+  {{if .Svc.Live}}<form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/redeploy"><button>Redeploy</button></form>{{end}}
   {{if and .Svc.Live .Svc.Live.HasSource}}<form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/rebuild"><button>Rebuild</button></form>{{end}}
 </div>{{end}}
-<nav class="tabbar" aria-label="Sections"><a href="#overview">Overview</a>{{if .KVKeys}}<a href="#keys">Data</a>{{end}}{{if or (eq .Svc.Engine "postgres") .KV .KVErr .MY .MYErr}}<a href="#stats">Stats</a>{{end}}{{if not .Svc.Engine}}<a href="#vars">Variables</a>{{end}}{{if or .CanPITR .CanBackup}}<a href="#data">Backups</a>{{end}}<a href="#config">Settings</a><a href="#output">Logs</a></nav>
 {{if .Svc.Engine}}<dialog class="modal wide" id="connect" aria-labelledby="connect-title"><h2 id="connect-title">Connect to {{.Svc.Name}}</h2>
 <div class="form"><div class="full"><strong>From a service in {{.Svc.Environment}}</strong>
   <p class="hint">Link them, under Used by, to give a service every variable{{with .Injects}} ({{len .}}){{end}}; or reference one in its variables:</p>

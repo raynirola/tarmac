@@ -4,6 +4,7 @@
 package main
 
 import (
+	"html/template"
 	"net/http"
 	"time"
 )
@@ -132,11 +133,49 @@ func (s *server) pageEnvironment(w http.ResponseWriter, r *http.Request) {
 		pageErr(w, err)
 		return
 	}
-	s.render(w, r, envPage, map[string]any{
+	recent, err := s.collectDeployments(s.db.Query(r.Context(),
+		`SELECT `+deploymentCols+deploymentFrom+` WHERE e.id = $1 ORDER BY d.created_at DESC LIMIT 10`, e.ID))
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	data := map[string]any{
 		"Title": p.Name + " · " + e.Name, "Refresh": refresh, "Topics": "environment:" + e.ID, "Project": p, "Env": e, "Services": svcs,
 		"EnvVars": visibleVars(envVars, false), "Approvals": approvals,
-		"Engines": engineChoices(), "Apps": codeServiceNames(svcs), "Volumes": vols,
-	})
+		"Engines": engineChoices(), "Apps": codeServiceNames(svcs), "Volumes": vols, "Recent": recent,
+	}
+	envOverview(svcs, vols, data)
+	s.render(w, r, envPage, data)
+}
+
+// envOverview adds what the environment's overview draws to data: its services split
+// into code (Code) and engine-backed (Data), its main app (Main: the first app with a
+// repository or URL, else the first service that runs code), each service's icon
+// (Icons, by ID), each one's first volume (VolumeOf, by name), and the runtime of each
+// app a database could be attached to (Runtimes, by name), for the variables it
+// recommends.
+func envOverview(svcs []Service, vols []Volume, data map[string]any) {
+	var code, store []Service
+	var main *Service
+	icons, volOf, runtimes := map[string]template.HTML{}, map[string]Volume{}, map[string]string{}
+	for i, svc := range svcs {
+		icons[svc.ID] = serviceIcon(svc)
+		if svc.engineBacked() {
+			store = append(store, svc)
+			continue
+		}
+		code = append(code, svc)
+		runtimes[svc.Name] = svc.Runtime
+		if main == nil || (main.Repo == nil && main.URL == "" && svc.Type == typeApp && (svc.Repo != nil || svc.URL != "")) {
+			main = &svcs[i]
+		}
+	}
+	for _, v := range vols {
+		if _, ok := volOf[v.Service]; !ok {
+			volOf[v.Service] = v
+		}
+	}
+	data["Code"], data["Data"], data["Main"], data["Icons"], data["VolumeOf"], data["Runtimes"] = code, store, main, icons, volOf, runtimes
 }
 
 // codeServiceNames lists the services among svcs that run code (apps, workers and

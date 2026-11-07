@@ -40,6 +40,80 @@
     });
   }
 
+  // The environment's Add resource menu and its dialogs: code services (app, worker,
+  // job) in one, engines in another that filters its types by category, sizes them,
+  // and, when attached to an app, reviews the variables it injects before creating it.
+  const names = { database: "database", cache: "cache", queue: "queue", storage: "bucket", app: "app", worker: "worker", cron: "scheduled job" };
+  // Laravel reads these to use what was just attached; other runtimes get none.
+  const recommended = {
+    database: { SESSION_DRIVER: "database", QUEUE_CONNECTION: "database", CACHE_STORE: "database" },
+    cache: { CACHE_STORE: "redis", SESSION_DRIVER: "redis" },
+    storage: { FILESYSTEM_DISK: "s3" },
+  };
+  const codeForm = document.querySelector("[data-new-code]"), engForm = document.querySelector("[data-new-engine]");
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-modal=new-code][data-kind], [data-modal=new-engine][data-category]");
+    if (!b) return;
+    b.closest("details.addres")?.removeAttribute("open");
+    if (codeForm && b.dataset.kind) {
+      const k = b.dataset.kind;
+      codeForm.elements.kind.value = k;
+      codeForm.querySelector("[data-title]").textContent = "New " + names[k];
+      codeForm.elements.name.placeholder = { app: "web", worker: "worker", cron: "nightly" }[k];
+      for (const el of codeForm.querySelectorAll("[data-only]")) el.hidden = el.dataset.only !== k;
+      codeForm.elements.schedule.required = k === "cron";
+    }
+    if (engForm && b.dataset.category) {
+      const cat = b.dataset.category, sel = engForm.elements.kind;
+      let first = null;
+      const preferred = { database: "postgres", cache: "valkey" }[cat];
+      for (const o of sel.options) {
+        o.hidden = o.disabled = o.dataset.category !== cat;
+        if (!o.hidden && (!first || (o.value === preferred && first.value !== preferred))) first = o;
+      }
+      if (first) sel.value = first.value, first.selected = true;
+      engForm.querySelector("[data-title]").textContent = "New " + names[cat];
+      engForm.dataset.category = cat;
+      step(1); syncEngine();
+    }
+  });
+  for (const d of document.querySelectorAll("details.addres")) document.addEventListener("click", (e) => { if (!d.contains(e.target)) d.open = false; });
+  const step = (n) => { for (const el of engForm.querySelectorAll("[data-step]")) el.hidden = el.dataset.step !== String(n); };
+  const syncEngine = () => {
+    if (!engForm) return;
+    const o = engForm.elements.kind.selectedOptions[0], cat = engForm.dataset.category || o?.dataset.category;
+    engForm.elements.version.value = o?.dataset.version || "";
+    engForm.elements.name.placeholder = o?.value || "";
+    for (const el of engForm.querySelectorAll("[data-backups]")) el.hidden = cat !== "database";
+    const attach = engForm.elements.link.value !== "";
+    engForm.querySelector("[data-next]").hidden = !attach;
+    engForm.querySelector("[data-create]").hidden = attach;
+  };
+  if (engForm) {
+    engForm.addEventListener("change", syncEngine);
+    engForm.querySelector("[data-next]").addEventListener("click", () => {
+      if (!engForm.reportValidity()) return;
+      const o = engForm.elements.kind.selectedOptions[0], link = engForm.elements.link.selectedOptions[0];
+      const keys = (o.dataset.keys || "").split(",").filter(Boolean);
+      engForm.querySelector("[data-target]").textContent = link.value;
+      engForm.querySelector("[data-count]").textContent = "See " + keys.length + " injected variable" + (keys.length === 1 ? "" : "s");
+      engForm.querySelector("[data-keys]").replaceChildren(...keys.map((k) => Object.assign(document.createElement("li"), { textContent: k })));
+      const laravel = /laravel|php/.test(link.dataset.runtime || "");
+      const recs = laravel ? Object.entries(recommended[o.dataset.category] || {}) : [];
+      engForm.querySelector("[data-recs-wrap]").hidden = !recs.length;
+      engForm.querySelector("[data-recs]").replaceChildren(...recs.map(([k, v]) => {
+        const l = document.createElement("label"), c = Object.assign(document.createElement("input"), { type: "checkbox", name: "rec", value: k + "=" + v, checked: true });
+        l.append(c, k, Object.assign(document.createElement("span"), { className: "eq", textContent: "=" }), Object.assign(document.createElement("span"), { className: "v", textContent: v }));
+        return l;
+      }));
+      step(2);
+    });
+    engForm.querySelector("[data-back]").addEventListener("click", () => step(1));
+    engForm.closest("dialog").addEventListener("close", () => step(1));
+    engForm.addEventListener("submit", () => { for (const b of engForm.querySelectorAll("button.primary")) b.disabled = true; });
+    syncEngine();
+  }
+
   // Log viewer: wraps each pre.log in a panel with a toolbar (filter, wrap, follow, copy,
   // download) and splits its text into lines, also as live.js appends to it: numbered,
   // ANSI codes dropped, timestamps dimmed, errors and warnings marked.
@@ -332,6 +406,90 @@
     try { saved = localStorage.getItem("tarmac:" + key + "-view") || "grid"; } catch {}
     set(saved);
     for (const b of buttons) b.addEventListener("click", () => set(b.dataset.view));
+  }
+
+
+  // Deployment details: each phase's log as step rows. A "==> " line starts a step; a
+  // row opens to that step's output. The last step of a phase runs while the
+  // deployment is in progress, fails with it, or is done; earlier ones are done. The
+  // raw log stays one click away, and rows follow it as it streams.
+  const pendingSteps = {
+    build: ["Preparing build environment", "Building image", "Pushing application"],
+    deploy: ["Preparing deploy environment", "Running deploy commands", "Starting new version", "Routing traffic to new deployment"],
+  };
+  const badge = document.querySelector("[data-deployment][data-reload]");
+  const busyStates = ["queued", "building", "deploying", "running", "provisioning", "awaiting_approval"];
+  const panels = [...document.querySelectorAll("section.steps")];
+  const ringIcon = (st) => st === "done" ? '<span class="ring ok"><svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="m5 8.2 2 2 4-4.2" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>'
+    : st === "failed" ? '<span class="ring bad"><svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="m5.5 5.5 5 5m0-5-5 5" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg></span>'
+    : st === "running" ? '<span class="spin run"></span>' : '<span class="spin"></span>';
+  const linesOf = (pre) => {
+    const lns = pre.querySelectorAll(".ln");
+    const all = lns.length ? [...lns].map((l) => l.textContent) : pre.textContent.split("\n");
+    return all.filter((t) => t.trim() && !/^Waiting to start|^Starts once the build/.test(t.trim()));
+  };
+  const drawSteps = (panel) => {
+    const pre = document.getElementById(panel.dataset.for);
+    if (!pre) return;
+    const status = (badge?.textContent || "").trim(), busy = busyStates.includes(status);
+    const lines = linesOf(pre), steps = [];
+    for (const t of lines) {
+      const m = t.match(/==>\s*(.*)$/);
+      if (m || !steps.length) steps.push({ name: m ? m[1] : "Preparing " + (panel.dataset.steps === "build" ? "build" : "deploy") + " environment", out: [] });
+      if (!m) steps.at(-1).out.push(t);
+    }
+    // The build is over once the deploy phase has lines; a phase is "later" if it hasn't begun.
+    const deployPre = document.getElementById("deploy-log"), deployStarted = deployPre && linesOf(deployPre).length > 0;
+    const phaseOver = panel.dataset.steps === "build" ? deployStarted || !busy : !busy;
+    const list = panel.querySelector("[data-list]");
+    const open = new Set([...list.querySelectorAll("details[open]")].map((d) => d.dataset.i));
+    list.replaceChildren();
+    const rows = steps.length ? steps : pendingSteps[panel.dataset.steps].map((name) => ({ name, out: [], pending: true }));
+    let phase = steps.length ? "done" : (status === "failed" || status === "cancelled" ? "skipped" : "pending");
+    rows.forEach((st, i) => {
+      let state = st.pending ? (status === "failed" || status === "cancelled" ? "skipped" : "pending") : "done";
+      if (!st.pending && i === rows.length - 1 && !phaseOver) state = "running";
+      if (!st.pending && i === rows.length - 1 && phaseOver && status === "failed" && (panel.dataset.steps === "deploy" || !deployStarted)) state = "failed";
+      if (state === "running") phase = "running"; if (state === "failed") phase = "failed";
+      const d = document.createElement("details");
+      d.className = "step " + state; d.dataset.i = i;
+      const name = st.name.charAt(0).toUpperCase() + st.name.slice(1);
+      const label = { done: "Done", running: "Running", failed: "Failed", pending: "Pending", skipped: "Skipped" }[state];
+      d.innerHTML = ringIcon(state === "skipped" ? "pending" : state) + '<span class="sn"></span><span class="st">' + label + '</span>';
+      const sum = document.createElement("summary");
+      sum.append(...d.childNodes);
+      sum.querySelector(".sn").textContent = name;
+      sum.insertAdjacentHTML("beforeend", '<svg class="chev" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4.5 3 3 3-3 3"/></svg>');
+      d.append(sum);
+      if (st.out.length) {
+        const out = document.createElement("pre");
+        out.className = "step-out";
+        for (const t of st.out) {
+          const ln = Object.assign(document.createElement("span"), { className: "ln", textContent: t });
+          const lvl = levelOf(t); if (lvl) ln.dataset.level = lvl;
+          out.append(ln);
+        }
+        d.append(out);
+        d.addEventListener("toggle", () => { if (d.open) out.scrollTop = out.scrollHeight; });
+      } else sum.style.cursor = "default";
+      if (open.has(String(i)) || ((state === "failed" || state === "running") && st.out.length && !panel.dataset.touched)) d.open = true;
+      d.addEventListener("click", () => { panel.dataset.touched = "1"; });
+      list.append(d);
+    });
+    panel.querySelector("[data-phase-icon]").innerHTML = ringIcon(phase === "skipped" ? "pending" : phase);
+  };
+  for (const panel of panels) {
+    drawSteps(panel);
+    const pre = document.getElementById(panel.dataset.for);
+    let t;
+    const later = () => { clearTimeout(t); t = setTimeout(() => panels.forEach(drawSteps), 150); };
+    if (pre) new MutationObserver(later).observe(pre, { childList: true, subtree: true, characterData: true });
+    if (badge) new MutationObserver(later).observe(badge, { childList: true, characterData: true, subtree: true });
+    panel.querySelector("[data-toggle-raw]").addEventListener("click", () => {
+      const raw = panel.querySelector(".raw");
+      raw.hidden = !raw.hidden;
+      for (const el of raw.querySelectorAll("pre.log")) el.scrollTop = el.scrollHeight;
+    });
   }
 
 })();

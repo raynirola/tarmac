@@ -25,10 +25,29 @@ func (s *server) actionCreateService(w http.ResponseWriter, r *http.Request) {
 		body = map[string]string{"engine": kind, "name": name, "version": r.FormValue("version"), "link": r.FormValue("link"),
 			"prefix": strings.TrimSpace(r.FormValue("prefix"))}
 	}
+	req := map[string]any{}
+	for k, v := range body {
+		req[k] = v
+	}
+	if p, ok := enginePresets[r.FormValue("preset")]; ok && !runsCode(kind) {
+		req["cpu_limit"], req["memory_limit_mb"], req["backup_retention"] = p.CPU, p.MemoryMB, p.Backups
+	}
 	var svc Service
-	if err := s.viaAPI(r, s.handleCreateService, body, &svc); err != nil {
-		done(w, r, pathURL(r)+"/services/new?kind="+url.QueryEscape(kind), err, "")
+	back := pathURL(r) + "/services/new?kind=" + url.QueryEscape(kind)
+	if r.FormValue("from") == "modal" {
+		back = pathURL(r)
+	}
+	if err := s.viaAPI(r, s.handleCreateService, req, &svc); err != nil {
+		done(w, r, back, err, "")
 		return
+	}
+	// Recommended variables for the service it's attached to (from the add-resource
+	// dialog), set before the engine is ready, so the redeploy that follows has them.
+	if l := r.FormValue("link"); l != "" && len(r.Form["rec"]) > 0 && !runsCode(kind) {
+		if err := s.setRecommended(r, l, r.Form["rec"]); err != nil {
+			done(w, r, pathURL(r), err, "")
+			return
+		}
 	}
 	if p := strings.TrimSpace(r.FormValue("volume_path")); p != "" && runsCode(kind) {
 		mb, err := formSizeMB(r.FormValue("volume_size_gb"))
@@ -41,13 +60,63 @@ func (s *server) actionCreateService(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	msg := "Created " + svc.Name + ". Deploy its code below."
+	if svc.Engine != "" && r.FormValue("from") == "modal" {
+		msg = svc.Name + " is provisioning."
+		if l := r.FormValue("link"); l != "" {
+			msg += " It's attached to " + l + ", which redeploys with its variables once it's ready."
+		}
+		done(w, r, pathURL(r), nil, msg)
+		return
+	}
 	if svc.Engine != "" {
 		msg = "Creating " + svc.Name + "; it's ready in a few seconds."
 		if l := r.FormValue("link"); l != "" {
 			msg += " " + l + " gets its variables once it is."
 		}
 	}
-	done(w, r, pathURL(r)+"/"+svc.Name, nil, msg)
+	to := pathURL(r) + "/" + svc.Name
+	if runsCode(kind) {
+		to, msg = to+"#deploy", "Created "+svc.Name+". Pick where its code comes from."
+	}
+	done(w, r, to, nil, msg)
+}
+
+// enginePreset is a starting size offered when adding a database, cache, queue or
+// bucket from an environment's page.
+type enginePreset struct {
+	CPU      float64
+	MemoryMB int
+	Backups  int // daily backups kept
+}
+
+// enginePresets are the sizes the add-resource dialog offers, by name.
+var enginePresets = map[string]enginePreset{
+	"dev":   {CPU: 0.5, MemoryMB: 512, Backups: 1},
+	"prod":  {CPU: 1, MemoryMB: 2048, Backups: 7},
+	"scale": {CPU: 4, MemoryMB: 16384, Backups: 14},
+}
+
+// setRecommended sets the KEY=value variables in recs on service name in the request's
+// environment (it must be checked as a developer can).
+func (s *server) setRecommended(r *http.Request, name string, recs []string) error {
+	e, err := s.pathEnv(r)
+	if err != nil {
+		return err
+	}
+	target, err := s.getService(r.Context(), e, name)
+	if err != nil {
+		return err
+	}
+	set := map[string]string{}
+	for _, kv := range recs {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			set[k] = v
+		}
+	}
+	if err := checkVariables(set, nil); err != nil {
+		return err
+	}
+	return s.updateVariables(r.Context(), scopeService, target.ID, set, nil)
 }
 
 // actionDeleteService deletes a service and returns to its environment.

@@ -1,25 +1,33 @@
-{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{.D.Project}}">{{.D.Project}}</a><span class="sep">/</span><a href="/p/{{.D.Project}}/{{.D.Environment}}">{{.D.Environment}}</a><span class="sep">/</span><a href="/p/{{.D.Project}}/{{.D.Environment}}/{{.D.Service}}">{{.D.Service}}</a><span class="sep">/</span><span>{{.D.ID}}</span>{{end}}
+{{define "crumbs"}}{{template "proj-crumb" .D.Project}}<span class="sep">/</span><a class="crumb env" href="/p/{{.D.Project}}/{{.D.Environment}}">{{.D.Environment}}</a><span class="sep">/</span><a href="/p/{{.D.Project}}/{{.D.Environment}}/{{.D.Service}}">{{.D.Service}}</a><span class="sep">/</span><span>{{.D.ID}}</span>{{end}}
+{{define "nav"}}<nav class="tabbar" aria-label="Sections"><a href="/p/{{.D.Project}}/{{.D.Environment}}">Environment</a><a href="/p/{{.D.Project}}/{{.D.Environment}}#deployments" class="on">Deployments</a><a href="/p/{{.D.Project}}/{{.D.Environment}}/{{.D.Service}}">{{.D.Service}}</a></nav>{{end}}
 {{define "content"}}
-<h1>Deployment <code>{{.D.ID}}</code> <span class="badge {{.D.Status}}" data-deployment="{{.D.ID}}" data-reload="1">{{.D.Status}}</span></h1>
-<div class="actions">
-  {{if and (eq .D.Status "awaiting_approval") .CanApprove}}<form method="post" action="/deployments/{{.D.ID}}/approve"><button class="primary">Approve and deploy</button></form>
-  <form method="post" action="/deployments/{{.D.ID}}/reject"><button>Reject</button></form>{{end}}
-  {{if inProgress .D.Status}}<form method="post" action="/deployments/{{.D.ID}}/cancel"><button>Cancel</button></form>{{end}}
-  {{if and .D.HasSource .PromoteTo (eq .D.Status "live")}}<form method="post" action="/deployments/{{.D.ID}}/promote" class="actions" style="margin:0">
-    <button>Promote to</button><select name="environment" aria-label="Environment">{{range .PromoteTo}}<option>{{.}}</option>{{end}}</select></form>{{end}}
-  {{if eq .D.Status "live"}}<form method="post" action="/p/{{.D.Project}}/{{.D.Environment}}/{{.D.Service}}/redeploy"><button>Redeploy</button></form>{{end}}
-  {{if and .D.Image .D.ConfigVars (not .D.ImagePruned) (ne .D.Status "live") (not (inProgress .D.Status))}}<form method="post" action="/deployments/{{.D.ID}}/rollback"><button class="primary">Roll back to this</button></form>{{end}}
+<div class="phead"><h1>Deployment details <span class="mid-dot">·</span> <span class="dim">{{with .D.Git}}{{.Short}}{{else}}{{.D.ID}}{{end}}</span></h1>
+<div class="acts">
+  {{if and (eq .D.Status "awaiting_approval") .CanApprove}}<form method="post" action="/deployments/{{.D.ID}}/reject"><button>Reject</button></form>
+  <form method="post" action="/deployments/{{.D.ID}}/approve"><button class="blue">{{template "cloud"}}Approve and deploy</button></form>{{end}}
+  {{if inProgress .D.Status}}<form method="post" action="/deployments/{{.D.ID}}/cancel"><button><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" style="vertical-align:-2px;margin-right:.3rem"><circle cx="8" cy="8" r="6.3"/><circle cx="8" cy="8" r="2" fill="currentColor" stroke="none"/></svg>Cancel</button></form>{{end}}
+  {{if and .D.Image .D.ConfigVars (not .D.ImagePruned) (ne .D.Status "live") (not (inProgress .D.Status))}}<form method="post" action="/deployments/{{.D.ID}}/rollback"><button class="blue">Roll back to this</button></form>{{end}}
+  {{if eq .D.Status "live"}}<form method="post" action="/p/{{.D.Project}}/{{.D.Environment}}/{{.D.Service}}/redeploy"><button class="blue">{{template "cloud"}}Redeploy</button></form>{{end}}
+  {{if and .D.HasSource .PromoteTo (eq .D.Status "live")}}<details class="menu row-menu"><summary class="kebab" aria-label="More">⋯</summary><div class="menu-body">
+    {{range .PromoteTo}}<form method="post" action="/deployments/{{$.D.ID}}/promote"><input type="hidden" name="environment" value="{{.}}"><button class="link">Promote to {{.}}</button></form>{{end}}</div></details>{{end}}
+</div></div>
+<div class="dmeta">
+  <span>{{template "ring" .D.Status}}<span class="badge {{.D.Status}}" data-deployment="{{.D.ID}}" data-reload="1">{{.D.Status}}</span></span>
+  {{with .D.Git}}<a href="{{.URL}}" target="_blank" rel="noopener">{{template "i-commit"}}{{.Short}} <span class="muted">·</span> {{or .Message "no message"}}</a>{{if .Branch}}<span>{{template "i-branch"}}{{.Branch}}{{with .Author}} · {{.}}{{end}}</span>{{end}}{{else}}<span>{{template "i-commit"}}{{.D.Trigger}}{{if .D.RollbackOf}} of <a href="/p/{{.D.Project}}/{{.D.Environment}}/{{.D.Service}}/{{.D.RollbackOf}}">{{.D.RollbackOf}}</a>{{end}}{{if .D.PromotedFrom}} from <a href="/deployments/{{.D.PromotedFrom}}">{{.D.PromotedFrom}}</a>{{end}}</span>{{end}}
+  <span>{{template "i-clock"}}{{ago .D.CreatedAt}}</span>
+  <a href="/p/{{.D.Project}}/{{.D.Environment}}/{{.D.Service}}">{{.D.Service}} <span class="type">{{.D.ServiceType}}</span></a>
 </div>
-{{if and .D.Error (ne .D.Error .D.Status)}}<p class="err">{{.D.Error}}</p>{{end}}
-<div class="card"><dl>
-  <dt>Service</dt><dd>{{.D.Service}} <span class="type">{{.D.ServiceType}}</span></dd>
-  {{if and .D.URL (eq .D.Status "live")}}<dt>URL</dt><dd><a href="{{.D.URL}}" target="_blank">{{.D.URL}}</a></dd>{{end}}
-  {{with .D.Git}}<dt>Commit</dt><dd><a href="{{.URL}}" target="_blank"><code>{{.Short}}</code></a> {{.Message}} <span class="muted">· {{.Repo}}{{if .PR}} #{{.PR}}{{else}} {{.Branch}}{{end}}{{with .Author}} · {{.}}{{end}}</span></dd>{{end}}
-  <dt>Trigger</dt><dd>{{.D.Trigger}}{{if .D.RollbackOf}} of <a href="/p/{{.D.Project}}/{{.D.Environment}}/{{.D.Service}}/{{.D.RollbackOf}}">{{.D.RollbackOf}}</a>{{end}}{{if .D.PromotedFrom}} from <a href="/deployments/{{.D.PromotedFrom}}">{{.D.PromotedFrom}}</a>{{end}}{{with .D.ApprovedAt}} · approved {{ago .}}{{end}}{{if .D.Reason}} <span class="muted">· {{.D.Reason}}</span>{{end}}</dd>
-  <dt>Started</dt><dd>{{ago .D.CreatedAt}}</dd>
-  {{if .D.Image}}<dt>Image</dt><dd><code>{{.D.Image}}</code></dd>{{end}}
-</dl></div>
-<div class="section-head"><h2>Configuration</h2><span class="muted">what this deployment ran with</span></div>
+{{if and .D.Error (ne .D.Error .D.Status)}}<div class="notice bad"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="M8 4.5v4M8 11v.5" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg><span>{{.D.Error}}</span></div>
+{{else if eq .D.Status "awaiting_approval"}}<div class="notice busy">{{template "i-clock"}}<span><strong>{{.D.Environment}}</strong> is protected: this deployment starts once an admin approves it.</span></div>
+{{else if inProgress .D.Status}}<div class="notice"><span class="spin run"></span><span>Deploying <strong>{{.D.Service}}</strong>. Traffic switches once the new version answers{{if eq .D.ServiceType "app"}} HTTP{{end}}; the current one keeps serving until then.</span></div>
+{{else if and .D.URL (eq .D.Status "live")}}<div class="notice">{{template "i-globe"}}<span class="grow">Live at <a href="{{.D.URL}}" target="_blank" rel="noopener">{{.D.URL}}</a></span>{{with .D.Reason}}<span class="muted">{{.}}</span>{{end}}</div>{{end}}
+{{if .HasBuild}}<section class="steps" data-steps="build" data-for="build-log"><div class="steps-head"><span data-phase-icon></span>Build logs<button type="button" class="tog" data-toggle-raw title="Full output" aria-label="Show full output"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m5 6 3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+  <div class="steps-list" data-list></div>
+  <div class="raw" hidden><pre class="log" id="build-log" data-log="deploy-logs:{{.D.ID}}" data-offset="{{len .Log}}" data-title="Build" data-split-to="deploy-log"{{if .DeployLog}} data-split-done="1"{{end}}>{{or .BuildLog "Waiting to start..."}}</pre></div></section>{{end}}
+<section class="steps" data-steps="deploy" data-for="deploy-log"><div class="steps-head"><span data-phase-icon></span>Deployment logs<button type="button" class="tog" data-toggle-raw title="Full output" aria-label="Show full output"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m5 6 3-3 3 3M5 10l3 3 3-3"/></svg></button></div>
+  <div class="steps-list" data-list></div>
+  <div class="raw" hidden>{{if .HasBuild}}<pre class="log" id="deploy-log" data-title="Deploy" data-empty="Starts once the build is done."{{if inProgress .D.Status}} data-live-part="1"{{end}}>{{.DeployLog}}</pre>{{else}}<pre class="log" id="deploy-log" data-log="deploy-logs:{{.D.ID}}" data-offset="{{len .Log}}" data-title="Deploy">{{or .DeployLog "Waiting to start..."}}</pre>{{end}}</div></section>
+<div class="stitle"><h2>Configuration <span class="muted" style="font-weight:400">· what this deployment ran with</span></h2></div>
 <div class="card cfg">
   <div class="cfg-row"><span class="cfg-k">Start command</span><span class="cfg-v">{{with .D.StartCmd}}<code>{{.}}</code>{{else}}<span class="muted">the image's own</span>{{end}}</span></div>
   {{with .D.PreDeploy}}<div class="cfg-row"><span class="cfg-k">Pre-deploy</span><span class="cfg-v"><code>{{.}}</code></span></div>{{end}}
@@ -27,9 +35,5 @@
     <span class="cfg-v">{{with .D.ConfigVars}}<ul class="varnames">{{range .}}<li>{{.}}</li>{{end}}</ul>{{else}}<span class="muted">not resolved yet</span>{{end}}</span></div>
   <p class="cfg-foot">Values are kept sealed with the deployment. Rolling back restores this image with exactly this configuration.</p>
 </div>
-<h2 id="logs">Logs</h2>
-{{if .HasBuild}}<pre class="log" data-log="deploy-logs:{{.D.ID}}" data-offset="{{len .Log}}" data-title="Build" data-split-to="deploy-log"{{if .DeployLog}} data-split-done="1"{{end}}>{{or .BuildLog "Waiting to start..."}}</pre>
-<pre class="log" id="deploy-log" data-title="Deploy" data-empty="Starts once the build is done."{{if inProgress .D.Status}} data-live-part="1"{{end}}>{{.DeployLog}}</pre>
-{{else}}<pre class="log" data-log="deploy-logs:{{.D.ID}}" data-offset="{{len .Log}}" data-title="Deploy">{{or .DeployLog "Waiting to start..."}}</pre>{{end}}
-{{if .Runtime}}<h2>Runtime logs</h2><pre class="log" data-title="Runtime output">{{.Runtime}}</pre>{{end}}
+{{if .Runtime}}<div class="stitle"><h2>Runtime output</h2></div><pre class="log" data-title="Runtime output">{{.Runtime}}</pre>{{end}}
 {{end}}

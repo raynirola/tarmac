@@ -1,4 +1,4 @@
-{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{.Run.Project}}">{{.Run.Project}}</a><span class="sep">/</span><a href="/p/{{.Run.Project}}/{{.Run.Environment}}">{{.Run.Environment}}</a><span class="sep">/</span><a href="/p/{{.Run.Project}}/{{.Run.Environment}}/{{.Run.Service}}">{{.Run.Service}}</a><span class="sep">/</span><span>{{.Run.ID}}</span>{{end}}
+{{define "crumbs"}}{{template "proj-crumb" .Run.Project}}<span class="sep">/</span><a class="crumb env" href="/p/{{.Run.Project}}/{{.Run.Environment}}">{{.Run.Environment}}</a><span class="sep">/</span><a href="/p/{{.Run.Project}}/{{.Run.Environment}}/{{.Run.Service}}">{{.Run.Service}}</a><span class="sep">/</span><span>{{.Run.ID}}</span>{{end}}
 {{define "content"}}
 <h1>Run <code>{{.Run.ID}}</code> <span class="badge {{if eq .Run.Status "succeeded"}}live{{else if eq .Run.Status "running"}}building{{else}}failed{{end}}" data-run="{{.Run.ID}}" data-reload="1">{{.Run.Status}}</span></h1>
 {{if .Run.Error}}<p class="err">{{.Run.Error}}</p>{{end}}

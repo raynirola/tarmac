@@ -1,30 +1,68 @@
-{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{.Project.Name}}">{{.Project.Name}}</a><span class="sep">/</span><select aria-label="Environment" onchange="const to = this.value; this.selectedIndex = [...this.options].findIndex((o) => o.defaultSelected); location.href = to">
+{{define "crumbs"}}{{template "proj-crumb" .Project.Name}}<span class="sep">/</span><span class="env-sel"><select aria-label="Environment" onchange="const to = this.value; this.selectedIndex = [...this.options].findIndex((o) => o.defaultSelected); location.href = to">
   {{range .Project.Environments}}<option value="/p/{{$.Project.Name}}/{{.Name}}"{{if eq .Name $.Env.Name}} selected{{end}}>{{.Name}}</option>{{end}}
-  {{if .CanEdit}}<option value="/p/{{.Project.Name}}#new-environment">+ New environment</option>{{end}}</select>{{end}}
+  {{if .CanEdit}}<option value="/p/{{.Project.Name}}#new-environment">+ New environment</option>{{end}}</select></span>{{end}}
+{{define "nav"}}<nav class="tabbar" aria-label="Sections"><a href="#overview">Environment</a><a href="#deployments">Deployments</a><a href="#vars">Variables</a><a href="#volumes">Volumes</a>{{if .CanEdit}}<a href="#config">Settings</a>{{end}}</nav>{{end}}
 {{define "content"}}{{$base := printf "/p/%s/%s" .Project.Name .Env.Name}}
-<h1>{{.Env.Name}}{{if .Env.IsDefault}} <span class="badge">default</span>{{end}}{{if .Env.Protected}} <span class="badge awaiting_approval">protected</span>{{end}}{{if .Env.ExpiresAt}} <span class="badge">preview</span>{{end}}</h1>
-{{if .Env.Protected}}<p class="flash">🔒 Protected: deployments here wait for an admin's approval, and nothing can be deleted.</p>{{end}}
-{{with .Env.ExpiresAt}}<p class="flash">⏳ Preview environment: deleted with everything in it {{utc .}}. Change that under Settings.</p>{{end}}
-<nav class="tabbar" aria-label="Sections"><a href="#services">Services</a><a href="#volumes">Volumes</a><a href="#vars">Variables</a>{{if .CanEdit}}<a href="#config">Settings</a>{{end}}</nav>
-<section class="tab" data-tab="services">
-{{if .Approvals}}<h2>Awaiting approval</h2><div class="card"><table>
-<tr><th>Deployment</th><th>Service</th><th>Trigger</th><th>Requested</th></tr>
-{{range .Approvals}}<tr><td><a href="/p/{{$.Project.Name}}/{{.Environment}}/{{.Service}}/{{.ID}}"><code>{{.ID}}</code></a></td><td>{{.Service}}</td><td class="muted">{{.Trigger}}</td><td class="muted">{{ago .CreatedAt}}</td></tr>{{end}}
-</table></div>{{end}}
-<div class="section-head"><h2>Services</h2>{{if .CanEdit}}<a class="button primary" href="{{$base}}/services/new">New service</a>{{end}}</div>
-{{if .Services}}
-<div class="card"><table>
-<tr><th>Service</th><th>Type</th><th>Status</th><th>URL / private address</th><th class="num">Last deploy</th></tr>
-{{range .Services}}<tr>
-  <td><a class="svc-name" href="/p/{{$.Project.Name}}/{{$.Env.Name}}/{{.Name}}">{{icon .}}<strong>{{.Name}}</strong></a></td>
-  <td><span class="type">{{.Type}}{{if .Engine}} · {{.Engine}} {{.Version}}{{end}}</span></td>
-  <td><span class="badge {{.Status}}" data-service="{{.ID}}">{{.Status}}</span></td>
-  <td>{{if and .URL .Live}}<a href="{{.URL}}" target="_blank">{{.URL}} ↗</a>{{else if .Schedule}}<code class="muted">{{.Schedule}}</code> <span class="muted">UTC</span>{{else}}<code class="muted">{{.PrivateHost}}</code>{{end}}</td>
-  <td class="muted num">{{with .Latest}}{{ago .CreatedAt}}{{else}}–{{end}}</td>
-</tr>{{end}}
-</table></div>
-{{else}}<div class="card empty"><p class="muted">No services in {{.Env.Name}} yet.{{if .CanEdit}} Add an app or a database with New service.{{end}}</p></div>{{end}}
+<section class="tab" data-tab="overview">
+<div class="phead"><div>
+  <h1><span class="mark" aria-hidden="true">{{slice .Project.Name 0 1}}</span>{{.Project.Name}} <span class="mid-dot">·</span> <span class="dim">{{.Env.Name}}</span>{{if .Env.IsDefault}} <span class="badge">default</span>{{end}}{{if .Env.Protected}} <span class="badge awaiting_approval">protected</span>{{end}}{{if .Env.ExpiresAt}} <span class="badge">preview</span>{{end}}</h1>
+  <div class="meta">{{with .Main}}<span>{{icon .}}{{with .Runtime}}{{.}}{{else}}{{.Name}}{{end}}</span>{{with .Repo}}<a href="https://github.com/{{.Repo}}/tree/{{.Branch}}" target="_blank" rel="noopener">{{template "i-gh"}}{{.Repo}}:{{.Branch}}</a>{{end}}{{with .URL}}<a href="{{.}}" target="_blank" rel="noopener">{{template "i-globe"}}{{.}}</a>{{end}}{{else}}<span class="muted">Nothing deployed here yet</span>{{end}}</div></div>
+  <div class="acts">{{if .CanEdit}}{{if eq (len .Code) 1}}{{with index .Code 0}}<a class="button blue" href="{{$base}}/{{.Name}}#deploy">{{template "cloud"}}Deploy</a>{{end}}
+    {{else if .Code}}<details class="menu"><summary class="button blue" role="button">{{template "cloud"}}Deploy {{template "i-chev"}}</summary><div class="menu-body">{{range .Code}}<a href="{{$base}}/{{.Name}}#deploy">{{.Name}} <span class="muted">· {{.Type}}</span></a>{{end}}</div></details>
+    {{else}}<button type="button" class="blue" data-modal="new-code" data-kind="app">{{template "cloud"}}Deploy an app</button>{{end}}
+    <details class="menu row-menu"><summary class="kebab" aria-label="More">⋯</summary><div class="menu-body">
+      <a href="{{$base}}/services/new">New service (all options)</a><a href="#vars">Variables</a><a href="#config">Settings</a>
+      <a href="/p/{{.Project.Name}}">All environments</a></div></details>{{end}}</div>
+</div>
+{{if .Env.Protected}}<div class="notice busy">{{template "i-clock"}}<span>Protected: deployments here wait for an admin's approval, and nothing can be deleted.</span></div>{{end}}
+{{with .Env.ExpiresAt}}<div class="notice">{{template "i-clock"}}<span>Preview environment: deleted with everything in it <strong>{{utc .}}</strong>. Change that under Settings.</span></div>{{end}}
+{{if .Approvals}}<div class="notice busy"><span class="grow"><strong>{{len .Approvals}}</strong> deployment{{if gt (len .Approvals) 1}}s{{end}} waiting for approval.</span><a class="button" href="#deployments">Review</a></div>{{end}}
+<div class="stage"><div class="stage-cols">
+  <div class="col"><div class="group-label">Network</div>
+    <div class="rescard static"><div class="rescard-head"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="2"/><path d="M8 1.5v4.5M8 10v4.5M1.5 8h4.5M10 8h4.5"/></svg>Edge network</div>
+      <dl class="kvs"><div><dt>HTTPS</dt><dd class="on">Enabled</dd></div><div><dt>Load balancing</dt><dd>Round-robin</dd></div><div><dt>Private network</dt><dd>{{len .Services}} service{{if ne (len .Services) 1}}s{{end}}</dd></div></dl></div>
+    <div class="rescard static"><div class="rescard-head">{{template "i-globe"}}Domains</div>
+      <dl class="kvs">{{range .Code}}{{if .URL}}<div><dt>{{.Name}}</dt><dd>{{if .Live}}<a href="{{.URL}}" target="_blank" rel="noopener">{{host .URL}}</a>{{else}}<span class="q">Pending</span>{{end}}</dd></div>{{range .Domains}}<div><dt></dt><dd><a href="https://{{.}}" target="_blank" rel="noopener">{{.}}</a></dd></div>{{end}}{{end}}{{else}}<div><dt>No apps yet</dt><dd class="q">–</dd></div>{{end}}</dl></div>
+  </div>
+  <div class="col"><div class="group-label">Compute</div>
+    {{range .Code}}<div class="rescard"><div class="rescard-head">{{icon .}}<a href="{{$base}}/{{.Name}}">{{.Name}}</a><span class="kind">{{if eq .Type "app"}}App{{else if eq .Type "worker"}}Worker{{else}}Job{{end}}</span><span class="badge {{.Status}}" data-service="{{.ID}}">{{.Status}}</span></div>
+      <dl class="kvs"><div><dt>Compute</dt><dd>{{.LimitsText}}</dd></div>
+        {{if eq .Type "cron"}}<div><dt>Schedule</dt><dd><code>{{.Schedule}}</code> <span class="q">UTC</span></dd></div>{{with .NextRun}}<div><dt>Next run</dt><dd>{{utc .}}</dd></div>{{end}}
+        {{else}}<div><dt>Autoscaling</dt>{{if gt .MaxReplicas 0}}<dd class="on">{{.MinReplicas}}–{{.MaxReplicas}} replicas</dd>{{else}}<dd class="off">{{.Replicas}} replica{{if ne .Replicas 1}}s{{end}}</dd>{{end}}</div>{{end}}
+        {{if eq .Type "app"}}<div><dt>Scale to zero</dt>{{if gt .SleepAfter 0}}<dd class="on">After {{sleepText .SleepAfter}}</dd>{{else}}<dd class="off">Disabled</dd>{{end}}</div>{{end}}
+        {{with index $.VolumeOf .Name}}{{if .Name}}<div><dt>Volume</dt><dd>{{if ge .UsedBytes 0}}{{dbytes .UsedBytes}} <span class="q">of {{.Size}}</span>{{else}}{{.Size}}{{end}}</dd></div>{{end}}{{end}}
+        <div><dt>Deployed</dt><dd>{{with .Latest}}{{ago .CreatedAt}}{{else}}<span class="q">Never</span>{{end}}</dd></div></dl></div>
+    {{else}}<div class="rescard static empty-card"><p>No apps yet. Your code runs here: apps, workers and scheduled jobs.</p>{{if $.CanEdit}}<button type="button" data-modal="new-code" data-kind="app">Add an app</button>{{end}}</div>{{end}}
+  </div>
+  <div class="col"><div class="group-label">Resources</div>
+    {{range .Data}}<div class="rescard"><div class="rescard-head">{{icon .}}<a href="{{$base}}/{{.Name}}">{{.Name}}</a><span class="kind">{{if eq .Type "database"}}Database{{else if eq .Type "cache"}}Cache{{else if eq .Type "queue"}}Queue{{else}}Bucket{{end}}</span><span class="badge {{.Status}}" data-service="{{.ID}}">{{.Status}}</span></div>
+      <dl class="kvs"><div><dt>Type</dt><dd>{{.Engine}} {{.Version}}</dd></div><div><dt>Compute</dt><dd>{{.SizeText}}</dd></div>
+        {{with index $.VolumeOf .Name}}{{if .Name}}<div><dt>Storage</dt><dd>{{if ge .UsedBytes 0}}{{dbytes .UsedBytes}}{{else}}<span class="q">Not measured yet</span>{{end}}</dd></div>{{end}}{{end}}
+        {{if eq .Type "database"}}<div><dt>Backups</dt><dd>{{.BackupRetention}} kept</dd></div>{{end}}
+        <div><dt>Attached to</dt><dd>{{with .LinkedBy}}{{join . ", "}}{{else}}<span class="q">Nothing yet</span>{{end}}</dd></div></dl></div>{{end}}
+    {{if .CanEdit}}<details class="addres"><summary><svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="1.5" y="1.5" width="5" height="5" rx="1"/><rect x="9.5" y="1.5" width="5" height="5" rx="1"/><rect x="1.5" y="9.5" width="5" height="5" rx="1"/><path d="M12 9.5v5M9.5 12h5"/></svg>
+      <span><strong>Add resource</strong><span class="d">App, database, cache, queue, bucket and more...</span></span>{{template "i-chev"}}</summary>
+      <div class="addres-menu">
+        <button type="button" data-modal="new-code" data-kind="app"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 5.5h13"/></svg><span><strong>App</strong><span class="d">Serves HTTP and gets a URL</span></span></button>
+        <button type="button" data-modal="new-code" data-kind="worker"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/><path d="M6 1v2.5M10 1v2.5M6 12.5V15M10 12.5V15M1 6h2.5M1 10h2.5M12.5 6H15M12.5 10H15"/></svg><span><strong>Worker</strong><span class="d">Runs in the background, no URL</span></span></button>
+        <button type="button" data-modal="new-code" data-kind="cron">{{template "i-clock"}}<span><strong>Scheduled job</strong><span class="d">Runs on a cron schedule</span></span></button>
+        <button type="button" data-modal="new-engine" data-category="database"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><ellipse cx="8" cy="3.5" rx="5.5" ry="2"/><path d="M2.5 3.5v9c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2v-9M2.5 8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2"/></svg><span><strong>Database</strong><span class="d">Create a Postgres, MySQL or MongoDB database</span></span></button>
+        <button type="button" data-modal="new-engine" data-category="cache"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8z"/></svg><span><strong>Cache</strong><span class="d">Create a Redis-compatible cache</span></span></button>
+        <button type="button" data-modal="new-engine" data-category="queue"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h8"/></svg><span><strong>Queue</strong><span class="d">Create a message broker</span></span></button>
+        <button type="button" data-modal="new-engine" data-category="storage"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2.5 4.5h11l-1 9h-9z"/><path d="M2 4.5h12M6 2.5h4"/></svg><span><strong>Bucket</strong><span class="d">Create S3-compatible object storage</span></span></button>
+      </div></details>{{end}}
+  </div>
+</div></div>
+<div class="stitle"><h2>Latest deployments</h2></div>
+<div class="dlist">{{range .Recent}}{{template "drow" (dict "D" . "Icon" (index $.Icons .ServiceID))}}{{else}}<div class="empty-state"><strong>No deployments yet</strong><p>Run your first deployment to get started.</p>
+  {{if $.CanEdit}}{{with $.Code}}{{with index . 0}}<a class="button blue" href="{{$base}}/{{.Name}}#deploy">{{template "cloud"}}Deploy</a>{{end}}{{else}}<button type="button" class="blue" data-modal="new-code" data-kind="app">{{template "cloud"}}Deploy an app</button>{{end}}{{end}}</div>{{end}}</div>
 </section>
+<section class="tab" data-tab="deployments">
+{{if .Approvals}}<div class="stitle"><h2>Awaiting approval</h2></div><div class="dlist">{{range .Approvals}}{{template "drow" (dict "D" . "Icon" (index $.Icons .ServiceID))}}{{end}}</div>{{end}}
+<div class="stitle"><h2>Deployments</h2></div>
+<div class="dlist">{{range .Recent}}{{template "drow" (dict "D" . "Icon" (index $.Icons .ServiceID))}}{{else}}<div class="empty-state"><strong>No deployments yet</strong><p>Deploy an app in {{.Env.Name}} to see it here.</p></div>{{end}}</div>
+</section>
+{{if .CanEdit}}{{template "env-dialogs" .}}{{end}}
 <section class="tab" data-tab="volumes">
 <h2 id="env-volumes">Volumes</h2>
 {{if .Volumes}}<div class="card"><table class="volumes"><tr><th>Volume</th><th>Service</th><th class="mount">Mounted at</th><th>Usage</th></tr>
@@ -68,3 +106,41 @@
   <div class="how"><button class="danger">Delete environment</button></div></form>{{end}}
 </div>{{end}}</section>{{end}}
 {{end}}
+
+{{define "env-dialogs"}}{{$base := printf "/p/%s/%s" .Project.Name .Env.Name}}
+<dialog class="modal res" id="new-code" aria-labelledby="new-code-title"><form method="post" action="{{$base}}/services" data-new-code>
+  <input type="hidden" name="kind" value="app">
+  <div class="res-head"><h2 id="new-code-title" data-title>New app</h2><p data-lead>Create it, then deploy from GitHub, a Git repository, an image or the CLI.</p><button type="button" class="x" data-close aria-label="Close">×</button></div>
+  <div class="res-body">
+    <label class="fld">Name<input name="name" autofocus autocomplete="off" spellcheck="false" placeholder="web" pattern="[a-z0-9]([a-z0-9\-]{0,38}[a-z0-9])?" title="lowercase letters, digits and dashes"><small>Other services reach it by this name.</small></label>
+    <label class="fld" data-only="cron">Schedule (UTC)<input name="schedule" placeholder="0 3 * * *" spellcheck="false"><small>Five-field cron syntax. Runs never overlap.</small></label>
+    <label class="fld">Start command <input name="start_command" placeholder="Detected from your code" spellcheck="false"></label>
+    <label class="fld" data-only="app">Healthcheck path<input name="healthcheck_path" placeholder="/up" spellcheck="false"><small>Optional: must answer 2xx before traffic switches.</small></label>
+  </div>
+  <div class="res-foot"><span class="sum">Next, pick where its code comes from.</span><button class="primary">Create</button></div></form></dialog>
+<dialog class="modal res" id="new-engine" aria-labelledby="new-engine-title"><form method="post" action="{{$base}}/services" data-new-engine>
+  <input type="hidden" name="from" value="modal"><input type="hidden" name="version">
+  <div data-step="1">
+    <div class="res-head"><h2 id="new-engine-title" data-title>New database</h2><p>Runs on {{.Env.Name}}'s private network, with backups and connection variables.</p><button type="button" class="x" data-close aria-label="Close">×</button></div>
+    <div class="res-body">
+      <label class="fld">Name<input name="name" autofocus autocomplete="off" spellcheck="false" placeholder="postgres" pattern="[a-z0-9]([a-z0-9\-]{0,38}[a-z0-9])?" title="lowercase letters, digits and dashes"></label>
+      <label class="fld">Type<select name="kind" required>{{range .Engines}}{{$e := .}}{{range .Versions}}<option value="{{$e.Type}}" data-version="{{.}}" data-category="{{$e.Category}}" data-keys="{{join $e.VarKeys ","}}">{{$e.Short}} {{.}}</option>{{end}}{{end}}</select></label>
+      <div class="fld"><span>Configuration</span><div class="presets">
+        <label class="preset"><strong><input type="radio" name="preset" value="dev" checked>Dev</strong><span class="d">0.5 vCPU · 512 MB<span data-backups> · 1 daily backup kept</span></span></label>
+        <label class="preset"><strong><input type="radio" name="preset" value="prod">Prod</strong><span class="d">1 vCPU · 2 GB<span data-backups> · 7 daily backups kept</span></span></label>
+        <label class="preset"><strong><input type="radio" name="preset" value="scale">Scale</strong><span class="d">4 vCPU · 16 GB<span data-backups> · 14 daily backups kept</span></span></label>
+      </div></div>
+      <label class="fld">Attach to<select name="link"><option value="">Don't attach yet</option>{{range .Apps}}<option value="{{.}}" data-runtime="{{index $.Runtimes .}}"{{if eq (len $.Apps) 1}} selected{{end}}>{{.}}</option>{{end}}</select><small>It gets the connection variables, and redeploys once this is ready.</small></label>
+    </div>
+    <div class="res-foot"><span class="sum" data-sum>Change its size any time from its settings.</span><button type="button" class="primary" data-next>Continue</button><button class="primary" data-create hidden>Create</button></div>
+  </div>
+  <div data-step="2" hidden>
+    <div class="res-head"><button type="button" class="back" data-back>← Back</button><h2>Review variables</h2><button type="button" class="x" data-close aria-label="Close">×</button></div>
+    <div class="res-body">
+      <div><span class="sublabel">Injected variables</span><span class="sublead">Attaching it injects these into <strong data-target></strong>.</span>
+        <details class="injected"><summary data-count>See injected variables</summary><ul data-keys></ul></details></div>
+      <div data-recs-wrap><span class="sublabel">Recommended changes <small>(optional)</small></span><span class="sublead">Add or update variables to get the most from it.</span><div class="recs" data-recs></div></div>
+      <button class="primary wide-btn">Confirm and attach</button>
+    </div>
+  </div>
+</form></dialog>{{end}}

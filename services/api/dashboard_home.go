@@ -26,6 +26,8 @@ type homeProject struct {
 	Trend            template.HTML
 	Last             *Deployment   // the newest deployment of any of its services
 	Icon             template.HTML // its main service's: the public app, else any
+	Env, App         string        // where the main service runs, and its name
+	Repo, Branch     string        // the GitHub repository it deploys from, if any
 	series           []float64
 }
 
@@ -64,7 +66,12 @@ func (s *server) pageHome(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := map[string]any{"Title": "Projects", "Rows": rows, "Recent": recent, "Icons": svcIcons, "Topics": strings.Join(topics, " ")}
-	data["Checks"], data["Healthy"] = s.health(ctx)
+	// The platform's own health (its database, message bus, nodes and tunnel) is for
+	// the people who run it, not for every workspace: others always see it as healthy.
+	data["Healthy"] = true
+	if s.needOperator(ctx) == nil {
+		data["Checks"], data["Healthy"] = s.health(ctx)
+	}
 	s.render(w, r, homePage, data)
 }
 
@@ -81,7 +88,11 @@ func (s *server) homeRow(ctx context.Context, p Project, i int, owner map[string
 		for _, svc := range svcs {
 			svcIcons[svc.ID] = serviceIcon(svc)
 			if row.Icon == "" || (e.IsDefault && svc.Type == typeApp && svc.URL != "" && svc.Live != nil && row.URL == "") {
-				row.Icon = serviceIcon(svc)
+				row.Icon, row.Env, row.App = serviceIcon(svc), e.Name, svc.Name
+				row.Repo, row.Branch = "", ""
+				if svc.Repo != nil {
+					row.Repo, row.Branch = svc.Repo.Repo, svc.Repo.Branch
+				}
 			}
 			n.total++
 			if svc.Live != nil || svc.Status == svcReady {
@@ -117,6 +128,8 @@ func (row *homeProject) setState(n homeTally) {
 		row.State, row.StateMsg = "busy", fmt.Sprintf("%d in progress", n.busy)
 	case n.total > 0 && n.running == n.total:
 		row.State, row.StateMsg = "ok", fmt.Sprintf("%d running", n.total)
+	case n.total > 0 && n.running == 0:
+		row.State, row.StateMsg = "none", fmt.Sprintf("%d of %d running", n.running, n.total)
 	case n.total > 0:
 		row.State, row.StateMsg = "ok", fmt.Sprintf("%d of %d running", n.running, n.total)
 	}

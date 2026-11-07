@@ -101,3 +101,12 @@ func (s *server) applyLimits(ctx context.Context, svc Service) error {
 	cpu, mem := svc.limits()
 	return runner.SetLimits(ctx, cpu, mem, containers...)
 }
+
+// SizeText is LimitsText for a resource card: "0.5 vCPU · 512 MB", or "Shared" for a
+// service with no limits at all (databases by default).
+func (svc Service) SizeText() string {
+	if cpu, mem := svc.limits(); cpu == 0 && mem == 0 {
+		return "Shared"
+	}
+	return svc.LimitsText()
+}

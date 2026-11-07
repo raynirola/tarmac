@@ -12,25 +12,46 @@
 </head>
 <body{{if .Topics}} data-topics="{{.Topics}}"{{end}}{{if .Refresh}} data-live="1"{{end}}>
 <svg class="chart-defs" width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs><linearGradient id="chart-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="s0"/><stop offset="1" class="s1"/></linearGradient></defs></svg>
-<header><div>
-<nav class="crumbs" aria-label="Breadcrumb"><a class="brand" href="/"><span class="logo"></span><span class="wide">tarmac</span></a>
-{{with .Me}}<span class="sep">/</span><form method="post" action="/workspace/switch"><select name="slug" onchange="this.form.submit()" aria-label="Workspace">
+<header><div class="bar">
+<nav class="crumbs" aria-label="Breadcrumb"><a class="brand" href="/" aria-label="tarmac home"><span class="logo"></span></a>
+{{with .Me}}<form method="post" action="/workspace/switch" class="switch-ws"><span class="ws-mark" aria-hidden="true">{{slice .Workspace.Name 0 1}}</span><select name="slug" onchange="this.form.submit()" aria-label="Workspace">
     {{range .Workspaces}}<option value="{{.Slug}}"{{if eq .ID $.Me.Workspace.ID}} selected{{end}}>{{.Name}}</option>{{end}}
     <option value="+new">+ New workspace</option></select></form>{{end}}{{template "crumbs" .}}</nav>
 {{with .Me}}<div class="me">
+  <button type="button" class="search" data-palette aria-label="Search"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg><span class="wide">Search</span><kbd class="wide">⌘K</kbd></button>
   <details class="menu"><summary class="avatar" aria-label="Account menu" title="{{.User.Email}}">{{with .User.Name}}{{slice . 0 1}}{{else}}{{slice $.Me.User.Email 0 1}}{{end}}</summary>
   <div class="menu-body"><p><strong>{{or .User.Name .User.Email}}</strong> <span class="pill {{.Role}}" title="Your role in {{.Workspace.Name}}">{{.Role}}</span>{{if .User.Name}}<br><span class="muted">{{.User.Email}}</span>{{end}}</p>
     <a href="/account">Account settings</a><a href="/workspace">Workspace settings</a>
     <form method="post" action="/logout"><button class="link">Sign out</button></form></div></details>
-</div>{{end}}</div></header>
-<main>{{with .FormErr}}<div class="flash bad" role="alert">{{.}}</div>{{end}}{{with .Flash}}<div class="flash" role="status">{{.}}</div>{{end}}
+</div>{{end}}</div>
+{{block "nav" .}}{{end}}</header>
+<main>
 {{template "content" .}}</main>
+<div class="toasts" aria-live="polite">{{with .FormErr}}<div class="toast bad" role="alert"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="M8 4.5v4M8 11v.5" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg><span>{{.}}</span><button type="button" class="toast-x" aria-label="Dismiss">×</button></div>{{end}}{{with .Flash}}<div class="toast" role="status"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="m5 8.2 2 2 4-4.2" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>{{.}}</span><button type="button" class="toast-x" aria-label="Dismiss">×</button></div>{{end}}</div>
+{{with .Me}}<dialog class="palette" id="palette" aria-label="Search"><div class="palette-in"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg><input type="search" placeholder="Jump to a project, environment or page..." aria-label="Search" autocomplete="off" spellcheck="false"><kbd>esc</kbd></div>
+  <ul class="palette-list" role="listbox"></ul></dialog>{{end}}
 <script>{{template "layout.js"}}</script>
 <script src="/assets/dashboard.js" defer></script>
 <script src="/assets/live.js" defer></script>
 </body>
 </html>{{end}}
 {{define "crumbs"}}{{end}}
+{{define "ring"}}{{if or (eq . "live") (eq . "succeeded") (eq . "ready") (eq . "ok") (eq . "completed")}}<span class="ring ok" title="{{.}}"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="m5 8.2 2 2 4-4.2" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>{{else if or (eq . "failed") (eq . "bad")}}<span class="ring bad" title="{{.}}"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="m5.5 5.5 5 5m0-5-5 5" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg></span>{{else if or (eq . "queued") (eq . "building") (eq . "deploying") (eq . "provisioning") (eq . "running") (eq . "busy") (eq . "awaiting_approval")}}<span class="ring busy" title="{{.}}"><span class="spin run"></span></span>{{else}}<span class="ring none" title="{{.}}"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-dasharray="2 2"/></svg></span>{{end}}{{end}}
+{{define "i-gh"}}<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .2a8 8 0 0 0-2.5 15.6c.4 0 .5-.2.5-.4v-1.5c-2.2.5-2.7-1-2.7-1-.4-.9-.9-1.2-.9-1.2-.7-.5.1-.5.1-.5.8.1 1.2.8 1.2.8.7 1.3 1.9.9 2.3.7.1-.5.3-.9.5-1.1-1.8-.2-3.6-.9-3.6-4 0-.9.3-1.6.8-2.1-.1-.2-.4-1 .1-2.1 0 0 .7-.2 2.2.8a7.5 7.5 0 0 1 4 0c1.5-1 2.2-.8 2.2-.8.4 1.1.2 1.9.1 2.1.5.6.8 1.3.8 2.1 0 3.1-1.9 3.7-3.6 3.9.3.3.6.8.6 1.5v2.2c0 .2.1.5.6.4A8 8 0 0 0 8 .2z"/></svg>{{end}}
+{{define "i-globe"}}<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="6.3"/><path d="M1.8 8h12.4M8 1.7c1.8 1.8 2.6 3.9 2.6 6.3S9.8 12.5 8 14.3C6.2 12.5 5.4 10.4 5.4 8S6.2 3.5 8 1.7z"/></svg>{{end}}
+{{define "i-branch"}}<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5.5" r="1.5"/><path d="M4.5 5v6M11.5 7c0 2.5-3.5 2.2-6 4"/></svg>{{end}}
+{{define "i-commit"}}<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="2.5"/><path d="M1 8h4.5M10.5 8H15"/></svg>{{end}}
+{{define "i-clock"}}<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="6.3"/><path d="M8 4.5V8l2.3 1.5"/></svg>{{end}}
+{{define "i-chev"}}<svg class="chev" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg>{{end}}
+{{define "i-chevr"}}<svg class="chev" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4.5 3 3 3-3 3"/></svg>{{end}}
+{{define "drow"}}<a class="drow" href="/p/{{.D.Project}}/{{.D.Environment}}/{{.D.Service}}/{{.D.ID}}">{{template "ring" .D.Status}}
+  <span class="sha">{{with .D.Git}}{{.Short}}{{else}}{{slice .D.ID 0 8}}{{end}}</span>
+  <span class="where">{{.Icon}}{{if .Full}}{{.D.Project}} <span class="muted">·</span> {{.D.Environment}} <span class="muted">·</span> {{end}}{{.D.Service}}</span>
+  <span class="msg">{{template "i-commit"}}{{with .D.Git}}{{or .Message "no message"}}{{else}}{{.D.Trigger}}{{with .D.Reason}} · {{.}}{{end}}{{end}}</span>
+  <span class="who">{{if eq .D.Status "live"}}Deployed{{else if eq .D.Status "failed"}}Failed{{else if eq .D.Status "superseded"}}Deployed{{else}}<span data-deployment="{{.D.ID}}">{{.D.Status}}</span>{{end}}{{with .D.Git}}{{with .Branch}} from <code>{{.}}</code>{{end}}{{end}} {{ago .D.CreatedAt}}{{with .D.Git}}{{with .Author}} by <strong>{{.}}</strong>{{end}}{{end}}</span></a>{{end}}
+{{define "updown"}}<svg class="updown" width="10" height="14" viewBox="0 0 10 14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="m2.5 5 2.5-2.5L7.5 5M2.5 9l2.5 2.5L7.5 9"/></svg>{{end}}
+{{define "proj-crumb"}}<span class="sep">/</span><a class="crumb" href="/p/{{.}}"><span class="mono-mark" aria-hidden="true">{{slice . 0 1}}</span>{{.}}</a>{{end}}
+{{define "cloud"}}<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 12.5a3 3 0 0 1-.4-6 4 4 0 0 1 7.8-.6 3.3 3.3 0 0 1 .1 6.6"/><path d="M8 13.5V8.5M6 10.5l2-2 2 2"/></svg>{{end}}
 {{define "meter"}}{{if lt .UsedBytes 0}}<span class="muted">{{if .SizeMB}}not measured yet · {{.Size}}{{else}}not measured yet{{end}}</span>{{else}}<div class="usage{{if ge .UsedPct 90.0}} full{{else if ge .UsedPct 75.0}} warn{{end}}">
   {{if .SizeMB}}<div class="meter" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{printf "%.0f" .UsedPct}}" aria-label="{{.Name}} usage"><span style="width:{{printf "%.1f" .UsedPct}}%"></span></div>{{end}}
   <span class="amount">{{dbytes .UsedBytes}}{{if .SizeMB}} <span class="muted">of {{.Size}}</span>{{end}}</span></div>{{end}}{{end}}

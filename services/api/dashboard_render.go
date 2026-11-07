@@ -43,6 +43,7 @@ func dashboardFuncs() template.FuncMap {
 		"sleepText": sleepText, "atoi": func(v string) int { n, _ := strconv.Atoi(v); return n },
 		"gb":  func(mb int) float64 { return float64(mb) / 1000 },
 		"utc": func(t time.Time) string { return t.UTC().Format("Jan 2 15:04 UTC") }, "join": strings.Join,
+		"host": func(u string) string { return strings.TrimPrefix(strings.TrimPrefix(u, "https://"), "http://") },
 		"dict": func(kv ...any) map[string]any { // arguments for a sub-template
 			m := map[string]any{}
 			for i := 0; i+1 < len(kv); i += 2 {

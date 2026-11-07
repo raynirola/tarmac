@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"html/template"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -103,6 +104,21 @@ func TestManagePagesRender(t *testing.T) {
 				"Backups": []Backup{{ID: "b1", Status: "completed", StartedAt: now}}, "Environments": p.Environments,
 				"Injects": []string{"DATABASE_URL"}, "LinkChoices": []string{"worker"}}},
 		}
+		live.Project, live.Environment, live.Service = "shop", "production", "web"
+		live.Git = &GitCommit{Repo: "acme/shop", SHA: "8c78e9f0aa", Branch: "main", Message: "remove route", Author: "ray"}
+		pages["env"].data["Recent"] = []Deployment{*live}
+		envOverview([]Service{app, db}, []Volume{{Name: "data", Service: "db", UsedBytes: 1 << 20}}, pages["env"].data)
+		pages["env (preview)"].data["Services"] = []Service{}
+		envOverview(nil, nil, pages["env (preview)"].data)
+		pages["home"].data["Rows"] = []homeProject{{Project: p, Env: "production", App: "web", Repo: "acme/shop", Branch: "main", State: "ok", Last: live}}
+		pages["home"].data["Recent"] = []Deployment{*live}
+		pages["home"].data["Icons"] = map[string]template.HTML{}
+		pages["deployment"] = struct {
+			tmpl interface {
+				ExecuteTemplate(io.Writer, string, any) error
+			}
+			data map[string]any
+		}{deploymentPage, map[string]any{"D": *live, "HasBuild": true, "BuildLog": "==> building\nok\n", "DeployLog": "==> deploying\n", "PromoteTo": []string{"staging"}, "CanApprove": true, "Log": ""}}
 		for name, pg := range pages {
 			pg.data["CanEdit"], pg.data["CanAdmin"], pg.data["FormErr"], pg.data["Flash"] = edit, edit, "bad <input>", "saved"
 			var out bytes.Buffer

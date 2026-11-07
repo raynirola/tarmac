@@ -1,4 +1,4 @@
-{{define "crumbs"}}<span class="sep">/</span><a href="/p/{{.Project.Name}}">{{.Project.Name}}</a><span class="sep">/</span><a href="/p/{{.Project.Name}}/{{.Env.Name}}">{{.Env.Name}}</a><span class="sep">/</span><span>New service</span>{{end}}
+{{define "crumbs"}}{{template "proj-crumb" .Project.Name}}<span class="sep">/</span><a class="crumb env" href="/p/{{.Project.Name}}/{{.Env.Name}}">{{.Env.Name}}</a><span class="sep">/</span><span>New service</span>{{end}}
 {{define "content"}}{{$base := printf "/p/%s/%s" .Project.Name .Env.Name}}
 <form class="create" id="create-service" method="post" action="{{$base}}/services">
 <div class="section-head"><h1>New service</h1></div>

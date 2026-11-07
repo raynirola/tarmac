@@ -8,6 +8,7 @@ package main
 
 import (
 	"html/template"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -19,13 +20,16 @@ import (
 type engineChoice struct {
 	Type, Name, Category string
 	Versions             []string
+	VarKeys              []string // what linking it injects, e.g. DATABASE_URL
 }
 
 // engineChoices lists every engine, in the order engines.All gives them.
 func engineChoices() []engineChoice {
 	var out []engineChoice
 	for _, e := range engines.All() {
-		out = append(out, engineChoice{Type: e.Type(), Name: e.Name(), Category: e.Category(), Versions: e.Versions()})
+		c := e.NewCredentials(e.Type())
+		keys := slices.Sorted(maps.Keys(e.AppEnv(c, e.Type(), e.Container(e.Versions()[0], c).Port)))
+		out = append(out, engineChoice{Type: e.Type(), Name: e.Name(), Category: e.Category(), Versions: e.Versions(), VarKeys: keys})
 	}
 	return out
 }

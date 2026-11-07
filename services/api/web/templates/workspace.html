@@ -1,8 +1,8 @@
-{{define "crumbs"}}<span class="sep">/</span><span>Settings</span>{{end}}
+{{define "crumbs"}}{{end}}
+{{define "nav"}}<nav class="tabbar" aria-label="Sections"><a href="/">Overview</a><a href="#members">Members</a>{{if .GitHub}}<a href="#github">GitHub</a>{{end}}<a href="#notifications">Notifications</a><a href="#usage">Usage</a><a href="#activity">Activity</a></nav>{{end}}
 {{define "content"}}
-<h1>{{if .IsAdmin}}<form class="title-edit" method="post" action="/workspace/rename"><input class="title" name="name" value="{{.Me.Workspace.Name}}" size="{{len .Me.Workspace.Name}}" required
+<h1><span class="ws-mark big" aria-hidden="true">{{slice .Me.Workspace.Name 0 1}}</span>{{if .IsAdmin}}<form class="title-edit" method="post" action="/workspace/rename"><input class="title" name="name" value="{{.Me.Workspace.Name}}" size="{{len .Me.Workspace.Name}}" required
   aria-label="Workspace name" title="Click to rename" autocomplete="off" spellcheck="false"></form>{{else}}{{.Me.Workspace.Name}}{{end}} <span class="type" title="The slug stays the same when you rename">{{.Me.Workspace.Slug}}</span></h1>
-<nav class="tabbar" aria-label="Sections"><a href="#members">Members</a>{{if .GitHub}}<a href="#github">GitHub</a>{{end}}<a href="#notifications">Notifications</a><a href="#usage">Usage</a><a href="#activity">Activity</a></nav>
 {{with .NewInvite}}<p class="flash">Invitation for {{.Email}} ({{.Role}}). {{if .Emailed}}It's been emailed to them; the link is also here, shown once, in case it doesn't arrive{{else}}Send them this link; it's shown once{{end}}. It works for 7 days:<br><code>{{.URL}}</code></p>{{end}}
 
 <section class="tab" data-tab="members"><div class="section-head"><h2>Members</h2>{{if .IsAdmin}}<button type="button" data-modal="invite">Invite member</button>{{end}}</div>

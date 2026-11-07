@@ -12,12 +12,17 @@ import (
 // actionCreateProject creates a project with its first environment and shows it.
 func (s *server) actionCreateProject(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.FormValue("name"))
-	err := s.viaAPI(r, s.handleCreateProject, map[string]string{"name": name, "environment": strings.TrimSpace(r.FormValue("environment"))}, nil)
+	var p Project
+	err := s.viaAPI(r, s.handleCreateProject, map[string]string{"name": name, "environment": strings.TrimSpace(r.FormValue("environment"))}, &p)
 	if err != nil {
 		done(w, r, "/", err, "")
 		return
 	}
-	http.Redirect(w, r, "/p/"+name, http.StatusSeeOther)
+	to := "/p/" + name // straight to its first environment, to add resources and deploy
+	if len(p.Environments) > 0 {
+		to = envURL(name, p.Environments[0].Name)
+	}
+	done(w, r, to, nil, name+" was created.")
 }
 
 // actionDeleteProject deletes a project and everything in it, once the form's confirm

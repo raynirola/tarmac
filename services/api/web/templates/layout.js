@@ -90,14 +90,14 @@ if (bar && tabs.length) {
     let tab = target ? target.closest("section.tab") : tabs.find((t) => t.dataset.tab === id);
     if (!tab) { let saved = null; try { saved = sessionStorage.getItem(key); } catch {} tab = tabs.find((t) => t.dataset.tab === saved) || tabs[0]; }
     for (const t of tabs) t.hidden = t !== tab;
-    for (const a of bar.querySelectorAll("a")) a.classList.toggle("on", a.getAttribute("href") === "#" + tab.dataset.tab);
+    for (const a of bar.querySelectorAll("a[href^='#']")) a.classList.toggle("on", a.getAttribute("href") === "#" + tab.dataset.tab);
     for (const el of tab.querySelectorAll("pre.log:not([data-order=newest])")) el.scrollTop = el.scrollHeight;
     try { sessionStorage.setItem(key, tab.dataset.tab); } catch {}
     if (target && tab && target.tagName !== "DIALOG") target.scrollIntoView();
   };
   bar.addEventListener("click", (e) => {
     const a = e.target.closest("a");
-    if (!a) return;
+    if (!a || !a.getAttribute("href").startsWith("#")) return; // a link to another page
     e.preventDefault();
     history.replaceState(null, "", a.getAttribute("href"));
     show(a.getAttribute("href").slice(1));
@@ -115,3 +115,54 @@ for (const d of document.querySelectorAll("dialog.modal")) {
 }
 openTarget(); addEventListener("hashchange", openTarget);
 document.addEventListener("click", (e) => { for (const m of document.querySelectorAll("details.menu[open]")) if (!m.contains(e.target)) m.open = false; });
+// Toasts: a message from the form that led here slides in, and leaves after a while (errors stay until dismissed).
+for (const t of document.querySelectorAll(".toast")) {
+  const bye = () => { t.classList.add("out"); setTimeout(() => t.remove(), 300); };
+  t.querySelector(".toast-x")?.addEventListener("click", bye);
+  if (!t.classList.contains("bad")) setTimeout(bye, 5000);
+}
+// Search (⌘K or /): jump to a project, an environment, or a page. Projects come from the API on first open.
+const palette = document.getElementById("palette");
+if (palette) {
+  const input = palette.querySelector("input"), list = palette.querySelector(".palette-list");
+  let items = [{ t: "Projects", k: "Overview", href: "/" }, { t: "Workspace settings", k: "Page", href: "/workspace" }, { t: "Account settings", k: "Page", href: "/account" }];
+  let loaded = false, sel = 0;
+  const draw = () => {
+    const q = input.value.trim().toLowerCase();
+    const hits = items.filter((i) => !q || (i.t + " " + i.k).toLowerCase().includes(q)).slice(0, 40);
+    sel = Math.min(sel, Math.max(0, hits.length - 1));
+    list.replaceChildren(...hits.map((i, n) => {
+      const li = document.createElement("li"), a = Object.assign(document.createElement("a"), { href: i.href });
+      a.setAttribute("role", "option"); a.setAttribute("aria-selected", n === sel);
+      a.append(i.t, Object.assign(document.createElement("span"), { className: "k", textContent: i.k }));
+      li.append(a); return li;
+    }));
+    if (!hits.length) list.innerHTML = '<li class="none">Nothing matches.</li>';
+  };
+  const open = async () => {
+    if (palette.open) return;
+    input.value = ""; sel = 0; draw(); palette.showModal(); input.focus();
+    if (loaded) return;
+    loaded = true;
+    try {
+      const projects = await (await fetch("/v1/projects", { headers: { Accept: "application/json" } })).json();
+      for (const p of projects || []) {
+        items.push({ t: p.name, k: "Project", href: "/p/" + p.name });
+        for (const e of p.environments || []) items.push({ t: p.name + " / " + e.name, k: "Environment", href: "/p/" + p.name + "/" + e.name });
+      }
+      draw();
+    } catch {}
+  };
+  document.querySelector("[data-palette]")?.addEventListener("click", open);
+  addEventListener("keydown", (e) => {
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
+    if ((e.key === "k" && (e.metaKey || e.ctrlKey)) || (e.key === "/" && !typing)) { e.preventDefault(); open(); }
+  });
+  input.addEventListener("input", () => { sel = 0; draw(); });
+  input.addEventListener("keydown", (e) => {
+    const n = list.querySelectorAll("a").length;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); sel = (sel + (e.key === "ArrowDown" ? 1 : n - 1)) % Math.max(n, 1); draw(); }
+    if (e.key === "Enter") { const a = list.querySelectorAll("a")[sel]; if (a) location.href = a.href; }
+  });
+  palette.addEventListener("click", (e) => { if (e.target === palette) palette.close(); });
+}

@@ -59,7 +59,10 @@ func (s *server) handleEngines(w http.ResponseWriter, r *http.Request) {
 // createEngineService creates and starts provisioning an engine-backed service. With
 // linkTo it also links the service to that app or worker, creating it if needed, so
 // its first deploy already has the connection variables.
-func (s *server) createEngineService(ctx context.Context, env Environment, engine, name, version, linkTo, prefix string) (Service, error) {
+//
+// size sets its CPU and memory limits and backup retention before it first starts
+// (nil fields keep the defaults).
+func (s *server) createEngineService(ctx context.Context, env Environment, engine, name, version, linkTo, prefix string, size serviceSettings) (Service, error) {
 	e, ok := engines.Get(engine)
 	if !ok {
 		return Service{}, badRequestf("unknown engine %q; available: %s", engine, strings.Join(engines.Types(), ", "))
@@ -97,6 +100,10 @@ func (s *server) createEngineService(ctx context.Context, env Environment, engin
 	if err != nil {
 		return svc, err
 	}
+	if err := s.sizeNewEngine(ctx, &svc, size); err != nil {
+		s.deleteServiceRow(ctx, svc.ID)
+		return svc, err
+	}
 	if linkTo != "" {
 		// The target isn't ready, so this only records the link; provisionEngine
 		// redeploys the linked service once it is.
@@ -107,6 +114,37 @@ func (s *server) createEngineService(ctx context.Context, env Environment, engin
 	}
 	go s.provisionEngine(svc.ID)
 	return svc, nil
+}
+
+// sizeNewEngine stores the limits and backup retention a new engine-backed service
+// starts with, before it's provisioned, so its first container already has them.
+// Retention is skipped for engines without backups.
+func (s *server) sizeNewEngine(ctx context.Context, svc *Service, size serviceSettings) error {
+	if size.CPULimit == nil && size.MemoryLimitMB == nil && size.BackupRetention == nil {
+		return nil
+	}
+	if _, err := backuper(*svc); err != nil {
+		size.BackupRetention = nil
+	}
+	if err := checkLimits(size); err != nil {
+		return err
+	}
+	if err := checkBackupSettings(*svc, size); err != nil {
+		return err
+	}
+	if err := s.updateServiceSettings(ctx, svc.ID, size); err != nil {
+		return err
+	}
+	if size.CPULimit != nil {
+		svc.CPULimit = *size.CPULimit
+	}
+	if size.MemoryLimitMB != nil {
+		svc.MemoryLimitMB = *size.MemoryLimitMB
+	}
+	if size.BackupRetention != nil {
+		svc.BackupRetention = *size.BackupRetention
+	}
+	return nil
 }
 
 // provisionEngine starts an engine-backed service, then redeploys the services linked

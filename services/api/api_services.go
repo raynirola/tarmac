@@ -21,6 +21,10 @@ func (s *server) handleCreateService(w http.ResponseWriter, r *http.Request) {
 		StartCommand                                        string `json:"start_command"`
 		PreDeploy                                           string `json:"pre_deploy"`
 		HealthcheckPath                                     string `json:"healthcheck_path"`
+		// Engines only: a size to start at, instead of the defaults.
+		CPULimit        *float64 `json:"cpu_limit"`
+		MemoryLimitMB   *int     `json:"memory_limit_mb"`
+		BackupRetention *int     `json:"backup_retention"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, err)
@@ -34,7 +38,8 @@ func (s *server) handleCreateService(w http.ResponseWriter, r *http.Request) {
 	ctx := context.WithoutCancel(r.Context())
 	var svc Service
 	if req.Engine != "" {
-		svc, err = s.createEngineService(ctx, e, req.Engine, req.Name, req.Version, req.Link, req.Prefix)
+		size := serviceSettings{CPULimit: req.CPULimit, MemoryLimitMB: req.MemoryLimitMB, BackupRetention: req.BackupRetention}
+		svc, err = s.createEngineService(ctx, e, req.Engine, req.Name, req.Version, req.Link, req.Prefix, size)
 	} else {
 		svc, err = s.createCodeService(ctx, e, Service{Name: req.Name, Type: req.Type, StartCommand: req.StartCommand,
 			PreDeploy: req.PreDeploy, Schedule: req.Schedule, HealthcheckPath: req.HealthcheckPath})

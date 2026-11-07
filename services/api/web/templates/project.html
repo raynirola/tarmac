@@ -1,4 +1,5 @@
-{{define "crumbs"}}<span class="sep">/</span><span>{{.Project.Name}}</span>{{end}}
+{{define "crumbs"}}{{template "proj-crumb" .Project.Name}}{{end}}
+{{define "nav"}}<nav class="tabbar" aria-label="Sections"><a href="#environments">Environments</a><a href="#shared">Shared variables</a>{{if .CanEdit}}<a href="#config">Settings</a>{{end}}</nav>{{end}}
 {{define "content"}}{{$p := .Project.Name}}
 <h1>{{$p}}</h1>
 <div class="tiles stats">
@@ -8,7 +9,6 @@
   <div class="tile"><div class="label">Needs attention</div><div class="value{{if .Attention}} bad{{end}}">{{.Attention}}</div>
     <div class="sub">{{if .Attention}}{{.Failing}} failing · {{.Awaiting}} awaiting approval{{else}}All clear{{end}}</div></div>
 </div>
-<nav class="tabbar" aria-label="Sections"><a href="#environments">Environments</a><a href="#shared">Shared variables</a>{{if .CanEdit}}<a href="#config">Settings</a>{{end}}</nav>
 <section class="tab" data-tab="environments">
 {{if .Approvals}}<h2>Awaiting approval</h2><div class="card"><table>
 <tr><th>Deployment</th><th>Environment</th><th>Service</th><th>Trigger</th><th>Requested</th></tr>
