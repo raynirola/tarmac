@@ -1103,7 +1103,7 @@
         "security": [],
         "summary": "Confirm an account's email with its link's token",
         "tags": [
-          "verify"
+          "auth"
         ]
       }
     },
@@ -1723,7 +1723,7 @@
         },
         "summary": "Email a new link to confirm the account's address",
         "tags": [
-          "verify"
+          "me"
         ]
       }
     },
