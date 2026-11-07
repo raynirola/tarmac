@@ -29,6 +29,10 @@ func (s *server) dashboardAuthRoutes(rt *router) {
 	rt.HandleFunc("POST /reset/{token}", s.actionReset)
 	rt.HandleFunc("GET /invite/{token}", s.pageInvite)
 	rt.HandleFunc("POST /invite/{token}", s.actionAcceptInvite)
+	rt.HandleFunc("GET /verify", s.pageVerifyPending)
+	rt.HandleFunc("GET /verify/{token}", s.pageVerify)
+	rt.HandleFunc("POST /verify/{token}", s.actionVerify)
+	rt.HandleFunc("POST /account/verify", s.actionResendVerification)
 	rt.HandleFunc("POST /workspace/switch", s.actionSwitchWorkspace)
 	rt.HandleFunc("GET /workspaces/new", s.pageNewWorkspace)
 	rt.HandleFunc("POST /workspaces/new", s.actionNewWorkspace)
@@ -217,7 +221,8 @@ func (s *server) pageInvite(w http.ResponseWriter, r *http.Request) {
 	}
 	u, _, _, uerr := s.userForRequest(r)
 	render(w, invitePage, map[string]any{"Title": "Invitation", "Token": token, "Email": email, "Role": role,
-		"Workspace": workspace, "SignedIn": uerr == nil, "Me": map[string]any{"User": u}, "Query": url.Values{"invite": {token}, "email": {email}}.Encode()})
+		"Workspace": workspace, "SignedIn": uerr == nil, "Me": map[string]any{"User": u}, "Query": url.Values{"invite": {token}, "email": {email}}.Encode(),
+		"Flash": r.URL.Query().Get("flash"), "FormErr": r.URL.Query().Get("error")})
 }
 
 // actionAcceptInvite adds the signed-in user to the invitation's workspace and switches
@@ -258,7 +263,11 @@ func (s *server) actionNewWorkspace(w http.ResponseWriter, r *http.Request) {
 		render(w, newWorkspacePage, map[string]any{"Title": "New workspace", "Err": "Name the workspace."})
 		return
 	}
-	ws, err := s.createWorkspace(r.Context(), p.User, name)
+	err := s.mayCreateWorkspace(r.Context(), p.User)
+	var ws Workspace
+	if err == nil {
+		ws, err = s.createWorkspace(r.Context(), p.User, name)
+	}
 	if err != nil {
 		pageErr(w, err)
 		return

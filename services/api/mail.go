@@ -1,4 +1,4 @@
-// Email: invitations and password resets. Mail goes to an SMTP server (SMTP_ADDR); in
+// Email: invitations, password resets and address confirmations. Mail goes to an SMTP server (SMTP_ADDR); in
 // development that's Mailpit from compose.yaml, which catches everything and shows it at
 // http://localhost:8025. SMTP_ADDR=off logs messages instead of sending them.
 
@@ -99,9 +99,23 @@ Choose a new password:
 
   %s
 
-The link works once and expires in 1 hour. Resetting signs you out of the dashboard
-everywhere; API tokens keep working.
+The link works once and expires in 1 hour. Resetting signs you out everywhere and
+revokes your API tokens; make new ones for the CLI and CI afterwards.
 
 If you didn't ask for this, ignore this email; your password stays the same.
+`, link)
+}
+
+// verifyEmail is the subject and body of an email confirming the address, with its link.
+func verifyEmail(link string) (subject, body string) {
+	return "Confirm your email for tarmac",
+		fmt.Sprintf(`Confirm this address for your tarmac account:
+
+  %s
+
+The link works once and expires in 24 hours. Until you confirm, you can't join
+workspaces you're invited to.
+
+If you didn't sign up for tarmac, ignore this email.
 `, link)
 }

@@ -22,6 +22,7 @@ var publicRoutes = map[string]bool{
 	"GET /forgot": true, "POST /forgot": true, "GET /reset/{token}": true, "POST /reset/{token}": true,
 	"POST /webhooks/github": true, "GET /login/github": true, "GET /github/callback": true,
 	"POST /v1/auth/github/device": true, "GET /v1/openapi.json": true, "POST /v1/auth/github/device/poll": true, "GET /assets/live.js": true,
+	"POST /v1/auth/verify": true, "GET /verify/{token}": true, "POST /verify/{token}": true,
 }
 
 // userRoutes are the routes for a signed-in user that don't act in a workspace.
@@ -31,6 +32,7 @@ var userRoutes = map[string]bool{
 	"POST /invite/{token}": true, "POST /logout": true, "GET /workspaces/new": true, "POST /workspaces/new": true,
 	"POST /workspace/switch": true, "POST /account/profile": true, "POST /account/password": true,
 	"POST /account/tokens": true, "POST /account/tokens/{id}/revoke": true,
+	"POST /v1/me/verify": true, "GET /verify": true, "POST /account/verify": true,
 }
 
 // protect wraps a route's handler with authentication, workspace selection and the
@@ -82,7 +84,11 @@ func (s *server) authorizeWorkspace(w http.ResponseWriter, r *http.Request, patt
 	}
 	if p.Workspace.ID == "" {
 		if dashboard && len(workspaces) == 0 {
-			http.Redirect(w, r, "/workspaces/new", http.StatusSeeOther)
+			to := "/workspaces/new"
+			if !p.User.EmailVerified { // an invited signup: they join once they confirm
+				to = "/verify"
+			}
+			http.Redirect(w, r, to, http.StatusSeeOther)
 			return p, false
 		}
 		writeErr(w, &apiError{http.StatusForbidden, fmt.Sprintf("you're not a member of workspace %q (tarmac workspace list)", want)})

@@ -642,6 +642,7 @@
   .notice strong { color: var(--fg); font-weight: 500; } .notice svg { color: var(--muted); flex: none; }
   .notice.bad { border-color: color-mix(in srgb, var(--bad) 30%, var(--line)); background: var(--bad-bg); color: var(--bad); } .notice.bad svg { color: var(--bad); }
   .notice.busy { border-color: color-mix(in srgb, var(--busy) 30%, var(--line)); background: var(--busy-bg); color: var(--busy); } .notice.busy svg { color: var(--busy); }
+  .confirm-email { flex-wrap: wrap; } .confirm-email form { margin-left: auto; }
   .fault { display: flex; gap: .75rem; padding: .85rem 1rem; margin: 0 0 1.25rem; border: 1px solid color-mix(in srgb, var(--bad) 28%, var(--line)); border-left: 3px solid var(--bad); border-radius: var(--r); background: var(--bad-bg); font-size: 13.5px; }
   .fault-ico { flex: none; color: var(--bad); margin-top: 1px; }
   .fault-body { min-width: 0; flex: 1; } .fault-body strong { display: block; color: var(--fg); font-weight: 600; margin-bottom: .15rem; }

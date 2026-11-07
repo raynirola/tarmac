@@ -1,7 +1,10 @@
 // Signing in with GitHub, in the browser. A GitHub account linked to a tarmac account
-// signs into it. Otherwise one whose verified primary email matches an account is
-// linked to it, and otherwise a new account (without a password) is made, joining any
-// workspaces that invited that email.
+// signs into it. Otherwise one whose verified primary email matches an account whose
+// email is confirmed too is linked to it; an unconfirmed account with that email is
+// never linked (whoever made it may not own the address), and its owner is asked to sign
+// in with the password and confirm first. Failing both, a new account (without a
+// password, its email confirmed by GitHub) is made, joining any workspaces that invited
+// that email.
 //
 // The OAuth callback here also finishes connecting an installation (github_install.go).
 // Signing in from the CLI is in github_device.go.
@@ -12,7 +15,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -162,7 +164,9 @@ func (s *server) finishGitHubConnect(w http.ResponseWriter, r *http.Request, st 
 		pageErr(w, err)
 		return
 	}
-	s.linkIdentity(ctx, current.ID, gu) // best effort: they can sign in with GitHub next time
+	if current.EmailVerified {
+		s.linkIdentity(ctx, current.ID, gu) // best effort: they can sign in with GitHub next time
+	}
 	s.auditAs(r, *current, st.workspaceID, "github.connect", in.Account.Login, http.StatusOK, map[string]any{"installation": in.ID})
 	var slug string
 	s.db.QueryRow(ctx, `SELECT slug FROM workspaces WHERE id = $1`, st.workspaceID).Scan(&slug)
@@ -181,13 +185,15 @@ func (s *server) linkIdentity(ctx context.Context, userID string, gu ghUser) err
 }
 
 // githubSignIn finds or makes the account for a GitHub user. current is who's already
-// signed in, if anyone: their account gets the GitHub account linked. Otherwise the
-// account linked to it, or else the one with its verified email (which gets it
-// linked), signs in; failing both, a new account is made.
+// signed in, if anyone: their account gets the GitHub account linked, if its email is
+// confirmed. Otherwise the account linked to it, or else the one with its verified
+// email (which gets it linked, if that account's email is confirmed too), signs in;
+// failing both, a new account is made.
 func (s *server) githubSignIn(ctx context.Context, gu ghUser, current *User) (User, error) {
+	gu.Email = strings.ToLower(strings.TrimSpace(gu.Email)) // stored lowercase, like every account's
 	var u User
-	err := s.db.QueryRow(ctx, `SELECT u.id, u.email, u.name, u.created_at FROM user_identities i JOIN users u ON u.id = i.user_id
-		WHERE i.provider = 'github' AND i.subject = $1`, strconv.FormatInt(gu.ID, 10)).Scan(&u.ID, &u.Email, &u.Name, &u.CreatedAt)
+	err := s.db.QueryRow(ctx, `SELECT `+userColumnsU+` FROM user_identities i JOIN users u ON u.id = i.user_id
+		WHERE i.provider = 'github' AND i.subject = $1`, strconv.FormatInt(gu.ID, 10)).Scan(scanUser(&u)...)
 	switch {
 	case err == nil:
 		if current != nil && current.ID != u.ID {
@@ -197,6 +203,9 @@ func (s *server) githubSignIn(ctx context.Context, gu ghUser, current *User) (Us
 	case !errors.Is(err, pgx.ErrNoRows):
 		return u, err
 	case current != nil:
+		if err := needVerified(*current); err != nil {
+			return u, err
+		}
 		if err := s.linkIdentity(ctx, current.ID, gu); err != nil {
 			if uniqueViolation(err, "user_identities_provider_user_id_key") {
 				return u, conflictf("your tarmac account is already linked to another GitHub account")
@@ -208,15 +217,29 @@ func (s *server) githubSignIn(ctx context.Context, gu ghUser, current *User) (Us
 		return u, badRequestf("your GitHub account has no verified primary email, which tarmac needs")
 	}
 
-	// An account with that email: link it.
-	err = s.db.QueryRow(ctx, `SELECT id, email, name, created_at FROM users WHERE email = $1`, gu.Email).Scan(&u.ID, &u.Email, &u.Name, &u.CreatedAt)
+	// An account with that email: link it, if its owner proved the address too.
+	err = s.db.QueryRow(ctx, `SELECT `+userColumns+` FROM users WHERE email = $1`, gu.Email).Scan(scanUser(&u)...)
 	if err == nil {
+		if err := linkableByEmail(u); err != nil {
+			return User{}, err
+		}
 		return u, s.linkIdentity(ctx, u.ID, gu)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return u, err
 	}
 	return s.githubSignUp(ctx, gu)
+}
+
+// linkableByEmail says whether GitHub sign-in may link to existing account u because
+// their emails match: only when u's email is confirmed. Otherwise whoever made u may
+// not own the address, and linking would hand them the GitHub user's sign-ins.
+func linkableByEmail(u User) error {
+	if !u.EmailVerified {
+		return &apiError{http.StatusForbidden, u.Email + " already has a tarmac account that isn't confirmed yet. " +
+			"Sign in with its password (or reset it), confirm your email, then connect GitHub."}
+	}
+	return nil
 }
 
 // githubSignUp makes a new account for GitHub user gu, linked to it, and puts it in the
@@ -232,14 +255,14 @@ func (s *server) githubSignUp(ctx context.Context, gu ghUser) (User, error) {
 		(SELECT count(*) FROM invitations WHERE email = $1 AND accepted_at IS NULL AND expires_at > now())`, gu.Email).Scan(&users, &invites); err != nil {
 		return u, err
 	}
-	if users > 0 && invites == 0 && os.Getenv("TARMAC_SIGNUP") == "invite" {
+	if users > 0 && invites == 0 && inviteOnly() {
 		return u, &apiError{http.StatusForbidden, "signups are by invitation only, and " + gu.Email + " has no invitation"}
 	}
 	name := gu.Name
 	if name == "" {
 		name = gu.Login
 	}
-	if u, err = s.createUser(ctx, gu.Email, name, ""); err != nil {
+	if u, err = s.createUser(ctx, gu.Email, name, "", true); err != nil { // GitHub verified the email
 		return u, err
 	}
 	if err := s.linkIdentity(ctx, u.ID, gu); err != nil {
@@ -248,7 +271,7 @@ func (s *server) githubSignUp(ctx context.Context, gu ghUser) (User, error) {
 	if invites > 0 {
 		err = s.acceptInvitationsFor(ctx, u)
 	} else {
-		err = s.placeNewUser(ctx, u, "")
+		_, err = s.createWorkspace(ctx, u, u.Name+"'s workspace")
 	}
 	s.writeAudit(nil, u, "", "dashboard", "account.signup", u.Email, http.StatusCreated, map[string]any{"via": "github", "github": gu.Login})
 	return u, err
@@ -256,15 +279,19 @@ func (s *server) githubSignUp(ctx context.Context, gu ghUser) (User, error) {
 
 // acceptInvitationsFor accepts every pending invitation to the user's (verified) email.
 func (s *server) acceptInvitationsFor(ctx context.Context, u User) error {
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO memberships (workspace_id, user_id, role)
-			SELECT workspace_id, $2, role FROM invitations WHERE email = $1 AND accepted_at IS NULL AND expires_at > now()
-			ON CONFLICT (workspace_id, user_id) DO NOTHING`, u.Email, u.ID); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `UPDATE invitations SET accepted_at = now() WHERE email = $1 AND accepted_at IS NULL AND expires_at > now()`, u.Email)
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error { return acceptInvitationsTx(ctx, tx, u) })
+}
+
+// acceptInvitationsTx accepts, in tx, every pending invitation to u's email, which the
+// caller has made sure u controls.
+func acceptInvitationsTx(ctx context.Context, tx pgx.Tx, u User) error {
+	if _, err := tx.Exec(ctx, `INSERT INTO memberships (workspace_id, user_id, role)
+		SELECT workspace_id, $2, role FROM invitations WHERE email = $1 AND accepted_at IS NULL AND expires_at > now()
+		ON CONFLICT (workspace_id, user_id) DO NOTHING`, u.Email, u.ID); err != nil {
 		return err
-	})
+	}
+	_, err := tx.Exec(ctx, `UPDATE invitations SET accepted_at = now() WHERE email = $1 AND accepted_at IS NULL AND expires_at > now()`, u.Email)
+	return err
 }
 
 // expireOAuthStates forgets sign-ins and connections that were never finished.

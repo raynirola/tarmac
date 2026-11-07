@@ -82,6 +82,7 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, t *template.Temp
 		workspaces, _ := s.workspacesFor(r.Context(), p.User.ID)
 		data["Me"] = map[string]any{"User": p.User, "Workspace": p.Workspace, "Role": p.Role.String(), "Workspaces": workspaces}
 		data["CanEdit"], data["CanAdmin"] = p.Role >= roleDeveloper, p.Role >= roleAdmin
+		data["Unconfirmed"] = !p.User.EmailVerified // the layout's banner
 	}
 	// Messages from the form that led here.
 	data["Flash"], data["FormErr"] = r.URL.Query().Get("flash"), r.URL.Query().Get("error")

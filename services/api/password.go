@@ -1,7 +1,8 @@
 // Password resets. Asking for one always looks the same, whether or not the email has an
 // account, so it can't be used to find out who's signed up. A reset link (tmr_...) works
-// once, for an hour; using it sets the new password and ends the user's dashboard
-// sessions. API tokens keep working, so CI isn't broken by a forgotten password.
+// once, for an hour; using it sets the new password, confirms the email (the link went
+// there), and signs the account out everywhere: every dashboard session ends and every
+// API token is revoked, so whoever else held the account loses it.
 
 package main
 
@@ -53,8 +54,8 @@ func (s *server) requestReset(ctx context.Context, email string) error {
 func (s *server) resetUser(ctx context.Context, token string) (User, error) {
 	var u User
 	err := s.db.QueryRow(ctx,
-		`SELECT u.id, u.email, u.name, u.created_at FROM password_resets r JOIN users u ON u.id = r.user_id
-		 WHERE r.token_hash = $1 AND r.used_at IS NULL AND r.expires_at > now()`, hashSecret(token)).Scan(&u.ID, &u.Email, &u.Name, &u.CreatedAt)
+		`SELECT `+userColumnsU+` FROM password_resets r JOIN users u ON u.id = r.user_id
+		 WHERE r.token_hash = $1 AND r.used_at IS NULL AND r.expires_at > now()`, hashSecret(token)).Scan(scanUser(&u)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return u, notFoundf("that reset link doesn't exist, was used, or expired; ask for a new one")
 	}
@@ -62,7 +63,8 @@ func (s *server) resetUser(ctx context.Context, token string) (User, error) {
 }
 
 // resetPassword uses a reset token: it sets the password, retires every outstanding
-// reset link for the account, and ends its dashboard sessions.
+// reset link for the account, confirms its email, ends all its dashboard sessions and
+// revokes all its API tokens.
 func (s *server) resetPassword(ctx context.Context, token, password string) (User, error) {
 	if len(password) < minPasswordLen {
 		return User{}, badRequestf("passwords are at least %d characters", minPasswordLen)
@@ -76,7 +78,7 @@ func (s *server) resetPassword(ctx context.Context, token, password string) (Use
 		err := tx.QueryRow(ctx,
 			`UPDATE password_resets r SET used_at = now() FROM users u
 			 WHERE r.token_hash = $1 AND r.used_at IS NULL AND r.expires_at > now() AND u.id = r.user_id
-			 RETURNING u.id, u.email, u.name, u.created_at`, hashSecret(token)).Scan(&u.ID, &u.Email, &u.Name, &u.CreatedAt)
+			 RETURNING `+userColumnsU, hashSecret(token)).Scan(scanUser(&u)...)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return notFoundf("that reset link doesn't exist, was used, or expired; ask for a new one")
 		}
@@ -89,10 +91,31 @@ func (s *server) resetPassword(ctx context.Context, token, password string) (Use
 		if _, err := tx.Exec(ctx, `UPDATE password_resets SET used_at = now() WHERE user_id = $1 AND used_at IS NULL`, u.ID); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1`, u.ID)
-		return err
+		if err := markVerified(ctx, tx, &u); err != nil {
+			return err
+		}
+		return signOutEverywhere(ctx, tx, u.ID, "", "")
 	})
 	return u, err
+}
+
+// signOutEverywhere ends a user's dashboard sessions and revokes their API tokens, all
+// but keepSession (a session's secret) and keepToken (a token's ID), when given.
+func signOutEverywhere(ctx context.Context, tx pgx.Tx, userID, keepSession, keepToken string) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2`, userID, keepHash(keepSession)); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `DELETE FROM api_tokens WHERE user_id = $1 AND id <> $2`, userID, keepToken)
+	return err
+}
+
+// keepHash is the stored hash of a session to keep, or "" (which no session has) to
+// keep none.
+func keepHash(session string) string {
+	if session == "" {
+		return ""
+	}
+	return hashSecret(session)
 }
 
 // handleForgotPassword takes {"email"} and always answers 202.

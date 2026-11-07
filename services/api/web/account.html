@@ -7,8 +7,9 @@
 <form class="row" method="post" action="/account/profile">
   <div class="what"><strong>Name</strong><span>Shown to your teammates.</span></div>
   <div class="how"><input name="name" value="{{.Me.User.Name}}" aria-label="Name" autocomplete="name" placeholder="Your name"><button>Save</button></div></form>
-<div class="row"><div class="what"><strong>Email</strong><span>{{.Me.User.Email}}</span></div></div>
-<div class="row"><div class="what"><strong>Password</strong><span>{{if .HasPassword}}Changing it signs out your other dashboard sessions.{{else}}You sign in with GitHub. Set a password to sign in with your email too.{{end}}</span></div>
+<div class="row"><div class="what"><strong>Email</strong><span>{{.Me.User.Email}}{{if not .Me.User.EmailVerified}} · not confirmed yet{{end}}</span></div>
+  {{if not .Me.User.EmailVerified}}<form class="how" method="post" action="/account/verify"><button>Resend confirmation</button></form>{{end}}</div>
+<div class="row"><div class="what"><strong>Password</strong><span>{{if .HasPassword}}Changing it signs you out everywhere else and revokes your API tokens.{{else}}You sign in with GitHub. Set a password to sign in with your email too.{{end}}</span></div>
   <div class="how"><button type="button" data-modal="password">{{if .HasPassword}}Change password{{else}}Set a password{{end}}</button></div></div>
 </div>
 <dialog class="modal" id="password" aria-labelledby="password-title"><form class="form" method="post" action="/account/password">
@@ -16,7 +17,7 @@
   <input type="hidden" name="username" value="{{.Me.User.Email}}" autocomplete="username">
   {{if .HasPassword}}<label>Current password<input name="current" type="password" autocomplete="current-password" required></label>{{end}}
   <label>New password (10+ characters)<input name="password" type="password" autocomplete="new-password" minlength="10" required></label>
-  <p class="hint">Your other dashboard sessions are signed out. API tokens keep working.</p>
+  <p class="hint">You're signed out everywhere else, and your API tokens are revoked.</p>
   {{template "modal-actions" "Save password"}}</form></dialog>
 <div class="section-head"><h2 id="tokens">API tokens</h2><button type="button" data-modal="new-token">Create token</button></div>
 {{if .Tokens}}<div class="card"><table><tr><th>Token</th><th>Created</th><th>Last used</th><th></th></tr>

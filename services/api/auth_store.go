@@ -15,8 +15,9 @@ import (
 )
 
 // createUser makes an account. An empty password makes one without a password (signed
-// up through GitHub); it can get one through a password reset.
-func (s *server) createUser(ctx context.Context, email, name, password string) (User, error) {
+// up through GitHub); it can get one through a password reset. verified says whether
+// the email is already proved (GitHub's verified primary email, or the first account).
+func (s *server) createUser(ctx context.Context, email, name, password string, verified bool) (User, error) {
 	var hash *string
 	if password != "" {
 		b, err := bcrypt.GenerateFromPassword([]byte(password), 12)
@@ -26,9 +27,9 @@ func (s *server) createUser(ctx context.Context, email, name, password string) (
 		h := string(b)
 		hash = &h
 	}
-	u := User{ID: "usr_" + newID(), Email: email, Name: name}
-	tag, err := s.db.Exec(ctx, `INSERT INTO users (id, email, name, password_hash) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
-		u.ID, email, name, hash)
+	u := User{ID: "usr_" + newID(), Email: email, Name: name, EmailVerified: verified, CreatedAt: time.Now().UTC()}
+	tag, err := s.db.Exec(ctx, `INSERT INTO users (id, email, name, password_hash, email_verified, created_at) VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT DO NOTHING`, u.ID, email, name, hash, verified, u.CreatedAt)
 	if err == nil && tag.RowsAffected() == 0 {
 		err = errExists
 	}
@@ -41,8 +42,8 @@ func (s *server) createUser(ctx context.Context, email, name, password string) (
 func (s *server) authenticateUser(ctx context.Context, email, password string) (User, error) {
 	var u User
 	var hash string
-	err := s.db.QueryRow(ctx, `SELECT id, email, name, created_at, COALESCE(password_hash, '') FROM users WHERE email = $1`,
-		strings.ToLower(strings.TrimSpace(email))).Scan(&u.ID, &u.Email, &u.Name, &u.CreatedAt, &hash)
+	err := s.db.QueryRow(ctx, `SELECT `+userColumns+`, COALESCE(password_hash, '') FROM users WHERE email = $1`,
+		strings.ToLower(strings.TrimSpace(email))).Scan(&u.ID, &u.Email, &u.Name, &u.EmailVerified, &u.CreatedAt, &hash)
 	if errors.Is(err, pgx.ErrNoRows) || hash == "" { // no account, or one without a password
 		bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
 		return User{}, errBadLogin
@@ -90,8 +91,8 @@ func (s *server) userForRequest(r *http.Request) (User, string, string, error) {
 		var tokenID string
 		err := s.db.QueryRow(r.Context(),
 			`UPDATE api_tokens t SET last_used_at = now() FROM users u
-			 WHERE t.token_hash = $1 AND u.id = t.user_id RETURNING u.id, u.email, u.name, u.created_at, t.id`,
-			hashSecret(strings.TrimPrefix(auth, "Bearer "))).Scan(&u.ID, &u.Email, &u.Name, &u.CreatedAt, &tokenID)
+			 WHERE t.token_hash = $1 AND u.id = t.user_id RETURNING `+userColumnsU+`, t.id`,
+			hashSecret(strings.TrimPrefix(auth, "Bearer "))).Scan(&u.ID, &u.Email, &u.Name, &u.EmailVerified, &u.CreatedAt, &tokenID)
 		via := "api"
 		if strings.HasPrefix(r.UserAgent(), "tarmac-cli") {
 			via = "cli"
@@ -103,9 +104,21 @@ func (s *server) userForRequest(r *http.Request) (User, string, string, error) {
 		return u, "", "", errNotFound
 	}
 	err = s.db.QueryRow(r.Context(),
-		`SELECT u.id, u.email, u.name, u.created_at FROM sessions s JOIN users u ON u.id = s.user_id
-		 WHERE s.token_hash = $1 AND s.expires_at > now()`, hashSecret(c.Value)).Scan(&u.ID, &u.Email, &u.Name, &u.CreatedAt)
+		`SELECT `+userColumnsU+` FROM sessions s JOIN users u ON u.id = s.user_id
+		 WHERE s.token_hash = $1 AND s.expires_at > now()`, hashSecret(c.Value)).Scan(scanUser(&u)...)
 	return u, "dashboard", "", notFound(err)
+}
+
+// The columns a User is read from, in scanUser's order: from users, and from users
+// aliased u.
+const (
+	userColumns  = `id, email, name, email_verified, created_at`
+	userColumnsU = `u.id, u.email, u.name, u.email_verified, u.created_at`
+)
+
+// scanUser is where to scan userColumns into.
+func scanUser(u *User) []any {
+	return []any{&u.ID, &u.Email, &u.Name, &u.EmailVerified, &u.CreatedAt}
 }
 
 // workspacesFor lists the workspaces a user is a member of, oldest first, with their

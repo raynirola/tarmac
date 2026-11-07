@@ -99,6 +99,11 @@ psql:
 operator email:
     echo "UPDATE users SET operator = true WHERE email = lower(:'email')" | psql "$DATABASE_URL" -v email='{{email}}'
 
+# Mark an account's email as confirmed, for installs that can't send mail (SMTP_ADDR=off).
+# They then accept their invitations from the invitation links.
+verify-email email:
+    echo "UPDATE users SET email_verified = true WHERE email = lower(:'email')" | psql "$DATABASE_URL" -v email='{{email}}'
+
 # Run only the control-plane API
 api:
     go run ./services/api

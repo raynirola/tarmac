@@ -65,6 +65,31 @@ func (s *server) createWorkspace(ctx context.Context, u User, name string) (Work
 	return w, err
 }
 
+// mayCreateWorkspace checks that u may create a workspace of their own (beyond the one a
+// signup gets); see workspaceAllowed.
+func (s *server) mayCreateWorkspace(ctx context.Context, u User) error {
+	var operator bool
+	var memberships int
+	if err := s.db.QueryRow(ctx, `SELECT operator, (SELECT count(*) FROM memberships WHERE user_id = $1) FROM users WHERE id = $1`,
+		u.ID).Scan(&operator, &memberships); err != nil {
+		return err
+	}
+	return workspaceAllowed(u, inviteOnly(), operator, memberships)
+}
+
+// workspaceAllowed says whether u may create a workspace: only with a confirmed email,
+// and, when signups are by invitation only, only operators and people who already
+// belong to a workspace (so an account outside every workspace can't make itself one).
+func workspaceAllowed(u User, inviteOnly, operator bool, memberships int) error {
+	if err := needVerified(u); err != nil {
+		return err
+	}
+	if inviteOnly && !operator && memberships == 0 {
+		return &apiError{http.StatusForbidden, "on this install, ask someone to invite you to their workspace"}
+	}
+	return nil
+}
+
 // slugify turns a name into a lowercase, dash-separated slug of up to 40 characters.
 func slugify(s string) string {
 	var b strings.Builder
@@ -87,10 +112,13 @@ func slugify(s string) string {
 }
 
 // acceptInvitation adds u to the invitation's workspace. Invitations work once, until
-// they expire, and only for the email they were sent to.
+// they expire, and only for the email they were sent to, once u has confirmed it.
 func (s *server) acceptInvitation(ctx context.Context, u User, token string) (Workspace, error) {
 	var w Workspace
 	var email, roleName string
+	if err := needVerified(u); err != nil {
+		return w, err
+	}
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		var inviteID string
 		err := tx.QueryRow(ctx,
@@ -160,6 +188,9 @@ func (s *server) invite(ctx context.Context, email, roleName string) (Invitation
 		return Invitation{}, badRequestf("roles: viewer, developer, admin, owner")
 	}
 	if err := need(ctx, max(roleAdmin, r)); err != nil { // only owners can invite owners
+		return Invitation{}, err
+	}
+	if err := needVerified(p.User); err != nil {
 		return Invitation{}, err
 	}
 	token, hash := newSecret("tmi_")
@@ -260,7 +291,11 @@ func (s *server) handleCreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, _ := principalFrom(r.Context())
-	ws, err := s.createWorkspace(r.Context(), p.User, req.Name)
+	err := s.mayCreateWorkspace(r.Context(), p.User)
+	var ws Workspace
+	if err == nil {
+		ws, err = s.createWorkspace(r.Context(), p.User, req.Name)
+	}
 	if err != nil {
 		writeErr(w, err)
 		return

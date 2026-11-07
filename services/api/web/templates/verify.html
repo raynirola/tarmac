@@ -1,0 +1,10 @@
+{{define "content"}}<div class="auth">
+{{if .Done}}<h1>Email confirmed</h1>
+<p class="flash">{{.Done}} is confirmed. You've joined any workspaces that invited it.</p>
+<p><a href="/">Continue</a></p>
+{{else if .Pending}}<h1>Confirm your email</h1>
+<p>We sent a link to <strong>{{.Pending}}</strong>. Open it to finish signing up.</p><form method="post" action="/account/verify"><button>Resend the link</button></form>
+<form method="post" action="/logout"><p class="muted">Wrong address? <button class="link">Sign out</button></p></form>
+{{else}}<h1>Confirm your email</h1>
+<form method="post" action="/verify/{{.Token}}"><button class="primary">Confirm my email</button></form>
+{{end}}</div>{{end}}
