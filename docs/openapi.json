@@ -1068,6 +1068,9 @@
             "application/json": {
               "schema": {
                 "properties": {
+                  "password": {
+                    "type": "string"
+                  },
                   "token": {
                     "type": "string"
                   }
@@ -1101,7 +1104,7 @@
           }
         },
         "security": [],
-        "summary": "Confirm an account's email with its link's token",
+        "summary": "Confirm an account's email with its link's token; without that account's token, also set a new password, which signs it out everywhere",
         "tags": [
           "auth"
         ]

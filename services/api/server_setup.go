@@ -35,6 +35,7 @@ type server struct {
 	consoleOut      sync.Map           // token → consoleResult, shown once on the dashboard
 	store           objectStore
 	logins          *loginLimiter
+	verifyMails     *windowLimiter // confirmation emails asked for, per client IP
 	mail            mailer
 	keys            *keyring      // encryption at rest (crypto.go)
 	github          *githubApp    // nil unless the GitHub App is configured
@@ -101,6 +102,7 @@ func newServer(db *pgxpool.Pool, nc *nats.Conn, routes jetstream.KeyValue) *serv
 		store:        objectStore{endpoint: env("S3_ENDPOINT", "http://localhost:8333"), creds: platformStorageCredentials()},
 		railpack:     env("RAILPACK_BIN", ".tools/bin/railpack"),
 		logins:       &loginLimiter{fails: map[string][]time.Time{}},
+		verifyMails:  newWindowLimiter(verifyMailsPerIP, time.Hour),
 		mail:         newMailer(),
 		hub:          &streamHub{topics: map[string]map[*streamClient]bool{}},
 		dashboardURL: env("DASHBOARD_URL", "http://localhost:8080"),

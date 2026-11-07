@@ -16,8 +16,8 @@ import (
 )
 
 // signup creates a password account; see signUp.
-func (s *server) signup(ctx context.Context, email, name, password, invite string) (User, error) {
-	return signUp(ctx, s, signupRequest{Email: email, Name: name, Password: password, Invite: invite}, inviteOnly())
+func (s *server) signup(ctx context.Context, req signupRequest) (User, error) {
+	return signUp(ctx, s, req, inviteOnly())
 }
 
 // inviteOnly reports whether only invited people may sign up (TARMAC_SIGNUP=invite);
@@ -28,6 +28,7 @@ func inviteOnly() bool { return os.Getenv("TARMAC_SIGNUP") == "invite" }
 type signupRequest struct {
 	Email, Name, Password string
 	Invite                string // an invitation's token, if they were invited
+	ClientIP              string // where the request came from, for the limits on confirmation emails
 }
 
 // pendingInvite is an invitation that can still be accepted.
@@ -41,17 +42,19 @@ type pendingInvite struct {
 type signupStore interface {
 	anyUsers(ctx context.Context) (bool, error)
 	pendingInvitation(ctx context.Context, token string) (pendingInvite, error)
-	createUser(ctx context.Context, email, name, password string, verified bool) (User, error)
+	mayEmail(ctx context.Context, ip, email string) error
+	createUser(ctx context.Context, a newAccount) (User, error)
 	createWorkspace(ctx context.Context, u User, name string) (Workspace, error)
 	sendVerification(ctx context.Context, u User) error
 }
 
 // signUp creates a password account. Everything that can refuse it is checked before
-// the account exists: the email and password, invite-only signups, and the invitation
-// (which must be pending and for this email). The first account on an install is
-// confirmed from the start and gets its own workspace. Anyone else gets a confirmation
-// email; an invited account joins the inviting workspace once it confirms (markVerified),
-// and an uninvited one gets its own workspace now.
+// the account exists: the email and password, invite-only signups, the invitation
+// (which must be pending and for this email) and the limits on confirmation emails. The
+// first account on an install is confirmed from the start and gets its own workspace.
+// Anyone else gets a confirmation email. An uninvited account gets its own workspace now
+// and may make more; an invited one joins nothing until its owner, once confirmed,
+// accepts the invitation.
 func signUp(ctx context.Context, st signupStore, req signupRequest, inviteOnly bool) (User, error) {
 	email, err := checkCredentials(req.Email, req.Password)
 	if err != nil {
@@ -74,11 +77,17 @@ func signUp(ctx context.Context, st signupStore, req signupRequest, inviteOnly b
 	case existing && inviteOnly:
 		return User{}, &apiError{http.StatusForbidden, "signups are by invitation only"}
 	}
+	if existing { // the first account is the only one not sent a confirmation email
+		if err := st.mayEmail(ctx, req.ClientIP, email); err != nil {
+			return User{}, err
+		}
+	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
 		name = strings.SplitN(email, "@", 2)[0]
 	}
-	u, err := st.createUser(ctx, email, name, req.Password, !existing)
+	u, err := st.createUser(ctx, newAccount{Email: email, Name: name, Password: req.Password,
+		Verified: !existing, CreatesWorkspaces: invite == ""})
 	if errors.Is(err, errExists) {
 		return u, conflictf("%s already has an account; sign in instead", email)
 	}
@@ -135,7 +144,8 @@ func (s *server) handleSignup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	u, err := s.signup(r.Context(), req.Email, req.Name, req.Password, req.Invite)
+	u, err := s.signup(r.Context(), signupRequest{Email: req.Email, Name: req.Name, Password: req.Password,
+		Invite: req.Invite, ClientIP: clientIP(r)})
 	if err != nil {
 		writeErr(w, err)
 		return

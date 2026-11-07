@@ -109,6 +109,11 @@ operator email:
 verify-email email:
     echo "UPDATE users SET email_verified = true WHERE email = lower(:'email')" | psql "$DATABASE_URL" -v email='{{email}}'
 
+# Let an account create workspaces of its own when signups are by invitation only
+# (TARMAC_SIGNUP=invite); invited accounts otherwise can't
+allow-workspaces email:
+    echo "UPDATE users SET creates_workspaces = true WHERE email = lower(:'email')" | psql "$DATABASE_URL" -v email='{{email}}'
+
 # Run only the control-plane API
 api:
     go run ./services/api

@@ -1,7 +1,10 @@
 {{define "content"}}<div class="auth">
 <h1>New workspace</h1>
-{{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+{{if .Blocked}}<p>{{.Blocked}}</p>
+<p class="muted">Invited to a workspace? Open the invitation link to join it.</p>
+<form method="post" action="/logout"><button class="link">Sign out</button></form>
+{{else}}{{if .Err}}<p class="err">{{.Err}}</p>{{end}}
 <form method="post" action="/workspaces/new">
   <label>Name<input name="name" required autofocus></label>
   <button class="primary">Create workspace</button>
-</form></div>{{end}}
+</form>{{end}}</div>{{end}}

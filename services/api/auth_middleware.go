@@ -85,7 +85,7 @@ func (s *server) authorizeWorkspace(w http.ResponseWriter, r *http.Request, patt
 	if p.Workspace.ID == "" {
 		if dashboard && len(workspaces) == 0 {
 			to := "/workspaces/new"
-			if !p.User.EmailVerified { // an invited signup: they join once they confirm
+			if !p.User.EmailVerified { // an invited signup: they confirm, then accept the invitation
 				to = "/verify"
 			}
 			http.Redirect(w, r, to, http.StatusSeeOther)
