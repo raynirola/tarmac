@@ -119,7 +119,7 @@ func (s *server) rotatePassword(ctx context.Context, svc Service) error {
 	}
 	svc.Credentials = creds
 	if !changer.live() { // the rest read it when they start
-		if _, err := s.restartService(ctx, svc); err != nil {
+		if err := s.reprovisionEngine(ctx, svc, opRestart, "new password"); err != nil {
 			return err
 		}
 	}

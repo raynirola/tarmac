@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -26,6 +27,7 @@ type varsArgs struct {
 	pos         []string
 	path, scope string
 	file        string
+	secret      bool
 }
 
 // varsVerbs maps each tarmac vars verb to the function that runs it.
@@ -43,6 +45,7 @@ func varsCmd(args []string) error {
 	shared := flags.Bool("shared", false, "project-wide variables, shared by every environment")
 	envWide := flags.Bool("env-wide", false, "variables for every service in the environment")
 	file := flags.String("file", "", "set: read KEY=value lines from this env file (- for stdin)")
+	secret := flags.Bool("secret", false, "set: keep the values hidden once saved (dashboard, API and CLI)")
 	pos := parseFlags(flags, args)
 	t := tf.resolve(".")
 
@@ -55,13 +58,16 @@ func varsCmd(args []string) error {
 	case *envWide:
 		path, scope = t.envPath()+"/variables", t.Project+"/"+t.Environment
 	}
-	return varsVerbs[sub](varsArgs{pos: pos, path: path, scope: scope, file: *file})
+	return varsVerbs[sub](varsArgs{pos: pos, path: path, scope: scope, file: *file, secret: *secret})
 }
 
 // varsList prints the variables in scope, with where each value comes from and
 // any reference that doesn't resolve.
 func varsList(a varsArgs) error {
-	var vars []struct{ Key, Value, Source, Raw, Problem string }
+	var vars []struct {
+		Key, Value, Source, Raw, Problem string
+		Secret                           bool
+	}
 	if err := getJSON(a.path, &vars); err != nil {
 		return err
 	}
@@ -75,7 +81,11 @@ func varsList(a varsArgs) error {
 		if v.Problem != "" {
 			source += "  ✗ " + v.Problem
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", v.Key, v.Value, source)
+		value := v.Value
+		if v.Secret {
+			value = "(secret)"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", v.Key, value, source)
 	}
 	return tw.Flush()
 }
@@ -102,7 +112,11 @@ func varsSet(a varsArgs) error {
 		fmt.Fprintf(os.Stderr, "note: %s's value is in this command's arguments, which other processes here can read (and your shell history keeps). "+
 			"tarmac vars set %s reads it from a hidden prompt or stdin instead.\n", strings.Join(inline, ", "), inline[0])
 	}
-	return updateVars(a.path, map[string]any{"set": set}, "Set", a.scope)
+	body := map[string]any{"set": set}
+	if a.secret {
+		body["secret"] = slices.Sorted(maps.Keys(set))
+	}
+	return updateVars(a.path, body, "Set", a.scope)
 }
 
 // varsFromArgs adds each KEY=value in pos to set, or for a lone KEY its value

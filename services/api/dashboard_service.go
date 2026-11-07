@@ -28,7 +28,10 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := map[string]any{"Title": svc.Name + " · " + svc.Project + " · " + svc.Environment, "Svc": svc,
-		"Topics": "service:" + svc.ID + " service-logs:" + svc.ID}
+		"Topics": "service:" + svc.ID + " service-logs:" + svc.ID, "SvcPath": "/p/" + svc.Project + "/" + svc.Environment + "/" + svc.Name}
+	if svc.Latest != nil && svc.Latest.Status == statusFailed { // where an app's failure is explained
+		data["FaultLog"] = deploymentURL(*svc.Latest)
+	}
 	s.servicePageNeighbours(r, svc, data)
 	// What the page shows from the database's container, the nodes, ClickHouse and GitHub
 	// is fetched at once: each lookup is a round trip, often to another machine.
@@ -84,6 +87,15 @@ func (s *server) servicePageNeighbours(r *http.Request, svc Service, data map[st
 // starting any lookup.
 func (s *server) servicePageEngine(r *http.Request, svc Service, data map[string]any, look *lookups) error {
 	data["Refresh"] = svc.Status == svcProvisioning
+	if ops, err := s.listOps(r.Context(), svc.ID, 30); err == nil {
+		data["Ops"] = ops
+		if len(ops) > 0 {
+			data["LatestOp"] = ops[0]
+			if ops[0].Status == opFailed {
+				data["FaultLog"] = opURL(ops[0])
+			}
+		}
+	}
 	if err := s.servicePageBackups(r, svc, data); err != nil {
 		return err
 	}
@@ -93,7 +105,11 @@ func (s *server) servicePageEngine(r *http.Request, svc Service, data map[string
 		data["Uses"] = uses
 	}
 	if envVars, err := s.variables(r.Context(), scopeEnvironment, svc.env.ID); err == nil {
-		data["Vars"] = engineVars(svc.Name, engineKeys(svc), envVars)
+		var values map[string]string
+		if canReadValues(r) {
+			values = engineEnv(svc)
+		}
+		data["Vars"], data["ShowValues"] = engineVars(svc.Name, engineKeys(svc), values, envVars), values != nil
 	}
 	if e, ok := engines.Get(svc.Engine); ok {
 		injects := sortedKeys(e.AppEnv(svc.Credentials, svc.Name, 0))
@@ -257,8 +273,8 @@ func (s *server) servicePageCode(r *http.Request, svc Service, data map[string]a
 	return "", nil
 }
 
-// servicePageVariables adds the variables svc gets, without their values, which are
-// write-only in the dashboard: its own (OwnVars), all of them (Env), and those it gets
+// servicePageVariables adds the variables svc gets, with their values for developers
+// and above, except secret ones: its own (OwnVars), all of them (Env), and those it gets
 // from elsewhere (Inherited).
 func (s *server) servicePageVariables(r *http.Request, svc Service, data map[string]any) error {
 	env, err := s.serviceEnv(r.Context(), svc)
@@ -269,10 +285,17 @@ func (s *server) servicePageVariables(r *http.Request, svc Service, data map[str
 	if err != nil {
 		return err
 	}
-	for i := range env { // values are write-only in the dashboard
-		env[i].Value, env[i].Raw = "", ""
+	secret, err := s.secretVariables(r.Context(), scopeService, svc.ID)
+	if err != nil {
+		return err
 	}
-	data["Env"], data["OwnVars"] = env, visibleVars(own, false)
+	show := canReadValues(r)
+	for i := range hideSecrets(env) {
+		if !show {
+			env[i].Value, env[i].Raw = "", ""
+		}
+	}
+	data["Env"], data["OwnVars"], data["ShowValues"] = env, visibleVars(own, secret, show), show
 	var inherited []EnvVar // what it gets from elsewhere: shared, environment, links, platform
 	for _, v := range env {
 		if v.Source != "service" {

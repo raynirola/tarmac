@@ -202,6 +202,7 @@ type EnvVar struct {
 	Source  string `json:"source"`            // project, environment, service, link:<service> or platform
 	Raw     string `json:"raw,omitempty"`     // the value as set, when it contains ${{...}} references
 	Problem string `json:"problem,omitempty"` // a reference that couldn't be resolved
+	Secret  bool   `json:"secret,omitempty"`  // hidden: Value and Raw are left out where it's shown
 }
 
 // Volume is a persistent directory mounted into every container of a service.

@@ -43,6 +43,10 @@ func (s *server) pageProject(w http.ResponseWriter, r *http.Request) {
 		envs, protected = append(envs, row), protected || e.Protected
 	}
 	shared, err := s.variables(r.Context(), scopeProject, p.ID)
+	var sharedSecret map[string]bool
+	if err == nil {
+		sharedSecret, err = s.secretVariables(r.Context(), scopeProject, p.ID)
+	}
 	if err != nil {
 		pageErr(w, err)
 		return
@@ -53,7 +57,7 @@ func (s *server) pageProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := map[string]any{"Title": p.Name, "Project": p, "Envs": envs, "AnyProtected": protected,
-		"Shared": visibleVars(shared, false), "Approvals": approvals}
+		"Shared": visibleVars(shared, sharedSecret, canReadValues(r)), "Approvals": approvals}
 	s.projectStats(r, p, all, len(approvals), data)
 	s.render(w, r, projectPage, data)
 }
@@ -109,6 +113,10 @@ func (s *server) pageEnvironment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	envVars, err := s.variables(r.Context(), scopeEnvironment, e.ID)
+	var envSecret map[string]bool
+	if err == nil {
+		envSecret, err = s.secretVariables(r.Context(), scopeEnvironment, e.ID)
+	}
 	if err != nil {
 		pageErr(w, err)
 		return
@@ -141,7 +149,7 @@ func (s *server) pageEnvironment(w http.ResponseWriter, r *http.Request) {
 	}
 	data := map[string]any{
 		"Title": p.Name + " · " + e.Name, "Refresh": refresh, "Topics": "environment:" + e.ID, "Project": p, "Env": e, "Services": svcs,
-		"EnvVars": visibleVars(envVars, false), "Approvals": approvals,
+		"EnvVars": visibleVars(envVars, envSecret, canReadValues(r)), "Approvals": approvals,
 		"Engines": engineChoices(), "Apps": codeServiceNames(svcs), "Volumes": vols, "Recent": recent,
 	}
 	envOverview(svcs, vols, data)

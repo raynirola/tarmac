@@ -37,8 +37,29 @@ func (s *server) variables(ctx context.Context, scope, id string) (map[string]st
 	return vars, err
 }
 
+// secretVariables lists which of a scope's variables are secret: hidden once set, in the
+// dashboard, the API and the CLI, though services get them like any other.
+func (s *server) secretVariables(ctx context.Context, scope, id string) (map[string]bool, error) {
+	rows, err := s.db.Query(ctx, fmt.Sprintf(`SELECT key FROM variables WHERE %s = $1 AND secret`, scope), id)
+	if err != nil {
+		return nil, err
+	}
+	secret := map[string]bool{}
+	var k string
+	_, err = pgx.ForEachRow(rows, []any{&k}, func() error { secret[k] = true; return nil })
+	return secret, err
+}
+
 // updateVariables sets (encrypted) and unsets variables of a scope, in one transaction.
+// What it sets isn't secret; updateVariablesSecret sets some that are.
 func (s *server) updateVariables(ctx context.Context, scope, id string, set map[string]string, unset []string) error {
+	return s.updateVariablesSecret(ctx, scope, id, set, nil, unset)
+}
+
+// updateVariablesSecret sets and unsets variables of a scope, in one transaction; the
+// keys in secret are hidden from then on (secretVariables). Every value is encrypted at
+// rest either way.
+func (s *server) updateVariablesSecret(ctx context.Context, scope, id string, set map[string]string, secret map[string]bool, unset []string) error {
 	ws, err := s.keys.workspaceOf(ctx, scope, id)
 	if err != nil {
 		return err
@@ -54,7 +75,7 @@ func (s *server) updateVariables(ctx context.Context, scope, id string, set map[
 			if _, err := tx.Exec(ctx, fmt.Sprintf(`DELETE FROM variables WHERE %s = $1 AND key = $2`, scope), id, k); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, fmt.Sprintf(`INSERT INTO variables (%s, key, value) VALUES ($1, $2, $3)`, scope), id, k, v); err != nil {
+			if _, err := tx.Exec(ctx, fmt.Sprintf(`INSERT INTO variables (%s, key, value, secret) VALUES ($1, $2, $3, $4)`, scope), id, k, v, secret[k]); err != nil {
 				return err
 			}
 		}

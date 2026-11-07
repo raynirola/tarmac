@@ -131,6 +131,7 @@ func (s *server) usersOf(ctx context.Context, target Service) ([]Service, error)
 // reference to the engine.
 type engineVar struct {
 	Key   string
+	Value string // left empty for a viewer who can't read values
 	InEnv bool
 }
 
@@ -138,7 +139,7 @@ type engineVar struct {
 // first, then each kind of client's (Laravel's DB_*, libpq's PG*), host, port and
 // credentials, S3's, and replicas' and pooling's, alphabetically within each; envVars are
 // its environment's variables, for InEnv.
-func engineVars(name string, keys []string, envVars map[string]string) []engineVar {
+func engineVars(name string, keys []string, values, envVars map[string]string) []engineVar {
 	rank := func(k string) int {
 		switch {
 		case strings.Contains(k, "READ") || strings.Contains(k, "POOL"):
@@ -164,7 +165,7 @@ func engineVars(name string, keys []string, envVars map[string]string) []engineV
 	out := make([]engineVar, 0, len(sorted))
 	for _, k := range sorted {
 		v, ok := envVars[k]
-		out = append(out, engineVar{Key: k, InEnv: ok && strings.Contains(v, "${{"+name+".")})
+		out = append(out, engineVar{Key: k, Value: values[k], InEnv: ok && strings.Contains(v, "${{"+name+".")})
 	}
 	return out
 }

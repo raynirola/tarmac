@@ -64,7 +64,7 @@ func (s *server) subscribe(c *streamClient, topic string, offset int64) error {
 		return badRequestf("topics look like deployment:<id>")
 	}
 	switch kind {
-	case "deployment", "service", "environment", "run":
+	case "deployment", "service", "environment", "run", "op":
 		state, err := s.topicState(c.ctx, kind, id)
 		if err != nil {
 			return err
@@ -75,7 +75,7 @@ func (s *server) subscribe(c *streamClient, topic string, offset int64) error {
 		}
 		c.subs[topic] = func() { s.hub.remove(topic, c) }
 		return nil
-	case "deploy-logs", "run-logs", "service-logs":
+	case "deploy-logs", "run-logs", "op-logs", "service-logs":
 		return s.subscribeLogs(c, topic, kind, id, offset)
 	}
 	return badRequestf("unknown topic %q", kind)
@@ -107,6 +107,12 @@ func (s *server) topicState(ctx context.Context, kind, id string) (map[string]an
 			return nil, notFoundf("no environment %s", id)
 		}
 		return nil, nil
+	case "op":
+		o, err := s.getOp(ctx, id)
+		if err != nil {
+			return nil, notFoundf("no deployment %s", id)
+		}
+		return map[string]any{"kind": "op", "op": o}, nil
 	default: // run
 		run, err := s.getRun(ctx, id)
 		if err != nil {
@@ -131,6 +137,11 @@ func (s *server) subscribeLogs(c *streamClient, topic, kind, id string, offset i
 			return notFoundf("no run %s", id)
 		}
 		return s.followFile(c, topic, runLogSubject(id), s.runLogPath(id), offset)
+	case "op-logs":
+		if _, err := s.getOp(ctx, id); err != nil {
+			return notFoundf("no deployment %s", id)
+		}
+		return s.followFile(c, topic, opLogSubject(id), s.logPath(id), offset)
 	default: // service-logs
 		if _, err := s.serviceByID(ctx, id); err != nil {
 			return notFoundf("no service %s", id)

@@ -190,6 +190,9 @@
           "raw": {
             "type": "string"
           },
+          "secret": {
+            "type": "boolean"
+          },
           "source": {
             "type": "string"
           },
@@ -556,6 +559,46 @@
         },
         "type": "object"
       },
+      "ServiceOp": {
+        "properties": {
+          "environment": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "finished_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "service_id": {
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ServiceSettings": {
         "properties": {
           "backup_retention": {
@@ -678,6 +721,18 @@
       },
       "VariablesRequest": {
         "properties": {
+          "not_secret": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "secret": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "set": {
             "additionalProperties": {
               "type": "string"
@@ -1621,6 +1676,81 @@
         "summary": "This document",
         "tags": [
           "platform"
+        ]
+      }
+    },
+    "/v1/operations/{id}": {
+      "get": {
+        "operationId": "get_operations_item",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceOp"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "An error"
+          }
+        },
+        "summary": "Get one of a database's deployments",
+        "tags": [
+          "operations"
+        ]
+      }
+    },
+    "/v1/operations/{id}/logs": {
+      "get": {
+        "operationId": "get_operations_logs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "An error"
+          }
+        },
+        "summary": "A database deployment's log, as plain text",
+        "tags": [
+          "operations"
         ]
       }
     },
@@ -3659,6 +3789,66 @@
         },
         "tags": [
           "old-data"
+        ]
+      }
+    },
+    "/v1/projects/{project}/environments/{env}/services/{service}/operations": {
+      "get": {
+        "operationId": "get_projects_environments_services_operations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "env",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "service",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ServiceOp"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "An error"
+          }
+        },
+        "summary": "List a database's deployments: each start, restart, settings change, upgrade, restore or failover",
+        "tags": [
+          "services"
         ]
       }
     },

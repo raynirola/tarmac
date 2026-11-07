@@ -133,7 +133,7 @@ func (s *server) restoreBaseBackup(ctx context.Context, src Service, archive map
 // provisionRestored provisions a restored database (recovering it), then takes its first
 // base backup of its own. It runs in the background.
 func (s *server) provisionRestored(id string) {
-	s.provisionEngine(id)
+	s.provisionEngine(id, opRestore, "")
 	if fresh, err := s.serviceByID(context.Background(), id); err == nil && fresh.Status == svcReady {
 		if err := s.takeBaseBackup(context.Background(), fresh); err != nil {
 			slog.Warn("first base backup of a restored database", "service", fresh.Name, "err", err)

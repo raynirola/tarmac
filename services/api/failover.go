@@ -85,7 +85,7 @@ func primaryHealthy(ctx context.Context, svc Service) bool {
 // failover promotes a streaming replica to be the database's primary: the old primary
 // is removed first (or once its node answers), the replica promoted, and the primary's
 // container recreated on the replica's data. It fails if no replica is streaming.
-func (s *server) failover(ctx context.Context, svc Service) error {
+func (s *server) failover(ctx context.Context, svc Service) (err error) {
 	e, _ := engines.Get(svc.Engine)
 	rep, ok := e.(engines.Replicable)
 	if !ok {
@@ -96,6 +96,11 @@ func (s *server) failover(ctx context.Context, svc Service) error {
 		s.setServiceState(ctx, svc.ID, svcReady, "the primary isn't answering, and no read replica is streaming to take over")
 		return fmt.Errorf("no streaming replica")
 	}
+	// Recorded only now: while no replica can take over, the health loop tries every few
+	// checks, and that's in the server log, not a deployment each time.
+	ctx, done := s.beginOp(ctx, svc.ID, opFailover, "the primary stopped answering")
+	defer func() { done(err) }()
+	opStep(ctx, "promoting read replica %d to primary", pick+1)
 	replica := replicaContainer(svc, pick)
 	volume := replicaVolumeOf(ctx, replica)
 	n, ok := fleet.find(volume)
@@ -120,7 +125,7 @@ func (s *server) failover(ctx context.Context, svc Service) error {
 	if _, err := s.db.Exec(ctx, `UPDATE services SET data_volume = $2, node_id = $3, container = '' WHERE id = $1`, svc.ID, volume, n.ID); err != nil {
 		return err
 	}
-	svc, err := s.serviceByID(ctx, svc.ID)
+	svc, err = s.serviceByID(ctx, svc.ID)
 	if err != nil {
 		return err
 	}

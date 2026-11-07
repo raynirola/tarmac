@@ -85,6 +85,7 @@ func (s *server) apiServiceOpsRoutes(rt *router) {
 	rt.HandleFunc("GET "+envRoute+"/logs/search", s.handleSearchEnvLogs)
 	rt.HandleFunc("POST "+serviceRoute+"/runs", s.handleStartRun)
 	rt.HandleFunc("GET "+serviceRoute+"/runs", s.handleListRuns)
+	rt.HandleFunc("GET "+serviceRoute+"/operations", s.handleListOps)
 	rt.HandleFunc("GET "+serviceRoute+"/volumes", s.handleListVolumes)
 	rt.HandleFunc("POST "+serviceRoute+"/volumes", s.handleAddVolume)
 	rt.HandleFunc("DELETE "+serviceRoute+"/volumes", s.handleRemoveVolume)
@@ -126,6 +127,8 @@ func (s *server) apiDeploymentRoutes(rt *router) {
 	rt.HandleFunc("GET "+projectRoute+"/approvals", s.handleListApprovals)
 	rt.HandleFunc("GET /v1/runs/{id}", s.handleGetRun)
 	rt.HandleFunc("GET /v1/runs/{id}/logs", s.handleRunLogs)
+	rt.HandleFunc("GET /v1/operations/{id}", s.handleGetOp)
+	rt.HandleFunc("GET /v1/operations/{id}/logs", s.handleOpLogs)
 }
 
 // apiAccountRoutes adds the routes of accounts, API tokens, workspaces, their members

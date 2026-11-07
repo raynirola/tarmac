@@ -35,6 +35,10 @@ func (s *server) startEngine(ctx context.Context, svc Service) error {
 	if err != nil {
 		return err
 	}
+	opStep(ctx, "starting %s %s (image %s)", l.e.Name(), svc.Version, l.spec.Image)
+	if l.recovering != nil {
+		opNote(ctx, "recovering its data from a backup first, which can take a while")
+	}
 	used, err := s.usedEnginePorts(ctx)
 	if err != nil {
 		return err
@@ -105,6 +109,7 @@ func (s *server) runEngineContainer(ctx context.Context, svc Service, l engineLa
 			CPU:     cpu, MemoryMB: mem, ExtraHosts: l.spec.ExtraHosts}
 		var out bytes.Buffer
 		if runErr = runner.Start(ctx, inst, &out); runErr == nil {
+			opNote(ctx, "container started")
 			if err := s.setServiceContainer(ctx, svc.ID, container, port); err != nil {
 				return err
 			}
@@ -118,15 +123,18 @@ func (s *server) runEngineContainer(ctx context.Context, svc Service, l engineLa
 // setUpStartedEngine waits for a just-started container to accept connections, finishes
 // a point-in-time recovery, runs the engine's init commands, and applies its settings.
 func (s *server) setUpStartedEngine(ctx context.Context, svc Service, l engineLaunch, container string) error {
+	opStep(ctx, "waiting for it to accept connections")
 	if err := waitFor(ctx, container, l.e.ReadyCheck(svc.Credentials), l.ready); err != nil {
 		return err
 	}
 	if l.recovering != nil {
+		opStep(ctx, "finishing the recovery")
 		if err := s.finishRecovery(ctx, svc, container); err != nil {
 			return err
 		}
 	}
 	if init, ok := l.e.(engines.Initializer); ok {
+		opStep(ctx, "setting it up")
 		for _, cmd := range init.InitCommands(svc.Credentials) {
 			if err := waitEngineReady(ctx, container, cmd); err != nil {
 				return fmt.Errorf("initializing: %w", err)
@@ -143,6 +151,7 @@ func applyStartSettings(ctx context.Context, svc Service, l engineLaunch, contai
 	if !ok {
 		return nil
 	}
+	opStep(ctx, "applying its settings")
 	if err := runInContainer(ctx, container, conf.ApplyCommands(svc.Credentials, l.settings)); err != nil {
 		return fmt.Errorf("applying settings: %w", err)
 	}
@@ -152,6 +161,7 @@ func applyStartSettings(ctx context.Context, svc Service, l engineLaunch, contai
 		return nil
 	}
 	if out, err := runner.ExecOutput(ctx, container, r.PendingRestart(svc.Credentials)); err == nil && out == "t" {
+		opStep(ctx, "restarting once for settings it reads at startup")
 		if err := runner.Restart(ctx, container); err != nil {
 			return fmt.Errorf("restarting for settings: %w", err)
 		}

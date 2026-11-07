@@ -17,6 +17,9 @@ document.addEventListener("click", (e) => {
     if (d && open.dataset.key) {
       d.querySelector("[name=key]").value = open.dataset.key;
       for (const el of d.querySelectorAll("[data-key-label]")) el.textContent = open.dataset.key;
+      const v = d.querySelector("[name=value]"), sec = d.querySelector("input[type=checkbox][name=secret]");
+      if (v) { v.value = open.dataset.value || ""; v.required = !("value" in open.dataset); }
+      if (sec) sec.checked = open.dataset.secret === "1";
     }
     open.closest("details.menu")?.removeAttribute("open");
     d?.showModal();

@@ -2,10 +2,13 @@
   {{range .Environments}}<option value="/p/{{$.Svc.Project}}/{{.Name}}{{if and $.AlsoIn (index $.AlsoIn .Name)}}/{{$.Svc.Name}}{{end}}"{{if eq .Name $.Svc.Environment}} selected{{end}}>{{.Name}}</option>{{end}}
   {{if .CanEdit}}<option value="/p/{{.Svc.Project}}#new-environment">+ New environment</option>{{end}}</select></span>
   {{else}}<a class="crumb env" href="/p/{{.Svc.Project}}/{{.Svc.Environment}}">{{.Svc.Environment}}</a>{{end}}<span class="sep">/</span><span>{{.Svc.Name}}</span>{{end}}
-{{define "nav"}}<nav class="tabbar" aria-label="Sections"><a href="#overview">Overview</a>{{if .KVKeys}}<a href="#keys">Data</a>{{end}}{{if or (eq .Svc.Engine "postgres") .KV .KVErr .MY .MYErr}}<a href="#stats">Stats</a>{{end}}{{if not .Svc.Engine}}<a href="#vars">Variables</a>{{end}}{{if or .CanPITR .CanBackup}}<a href="#data">Backups</a>{{end}}<a href="#config">Settings</a><a href="#output">Logs</a></nav>{{end}}
+{{define "nav"}}<nav class="tabbar" aria-label="Sections"><a href="#overview">Overview</a>{{if .KVKeys}}<a href="#keys">Data</a>{{end}}{{if or (eq .Svc.Engine "postgres") .KV .KVErr .MY .MYErr}}<a href="#stats">Stats</a>{{end}}{{if not .Svc.Engine}}<a href="#vars">Variables</a>{{end}}{{if .Svc.Engine}}<a href="#deployments">Deployments</a>{{end}}{{if or .CanPITR .CanBackup}}<a href="#data">Backups</a>{{end}}<a href="#config">Settings</a><a href="#output">Logs</a></nav>{{end}}
 {{define "content"}}{{$svc := printf "/p/%s/%s/%s" .Svc.Project .Svc.Environment .Svc.Name}}
 <h1>{{icon .Svc}}{{.Svc.Name}} <span class="type">{{.Svc.Type}}{{if .Svc.Engine}} · {{.Svc.Engine}} {{.Svc.Version}}{{end}}</span> <span class="badge {{.Svc.Status}}" data-service="{{.Svc.ID}}"{{if .Svc.Engine}} data-reload="1"{{end}}>{{.Svc.Status}}</span></h1>
-{{if .Svc.Error}}<p class="{{if eq .Svc.Status "provisioning"}}muted{{else}}err{{end}}">{{.Svc.Error}}</p>{{end}}
+{{if .Svc.Error}}{{if eq .Svc.Status "provisioning"}}<div class="notice"><span class="spin run"></span><span>{{.Svc.Error}}</span>{{with .LatestOp}}<a class="grow-end" href="{{$.SvcPath}}/{{.ID}}">Follow the log</a>{{end}}</div>
+{{else if eq .Svc.Status "failed"}}{{template "fault" dict "Msg" .Svc.Error "Title" (printf "%s %s" .Svc.Name (or (and .Svc.Engine "couldn't start") "failed to deploy")) "Log" .FaultLog}}
+{{else}}{{template "fault" dict "Msg" .Svc.Error "Warn" true "Log" .FaultLog}}{{end}}
+{{else if and (eq .Svc.Status "provisioning") .LatestOp}}<div class="notice"><span class="spin run"></span><span>Starting {{.Svc.Name}}.</span><a class="grow-end" href="{{.SvcPath}}/{{.LatestOp.ID}}">Follow the log</a></div>{{end}}
 {{range .Svc.Volumes}}{{if ge .UsedPct 90.0}}<p class="flash bad">Volume {{.Name}} is {{printf "%.0f" .UsedPct}}% full ({{dbytes .UsedBytes}} of {{.Size}}). Raise its limit under Settings, or clear some space.</p>{{end}}{{end}}
 {{if and .Svc.Engine (ne .Svc.Status "provisioning")}}<div class="actions"><button type="button" data-modal="connect">Connect</button><form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/restart"><button{{if eq .Svc.Status "failed"}} class="primary"{{end}} title="{{if eq .Svc.Status "failed"}}Starts it again on its data{{else}}Recreates its container on the same data (a few seconds' outage){{end}}">Restart</button></form></div>{{end}}
 {{if not .Svc.Engine}}<div class="actions">
@@ -137,14 +140,15 @@
   {{.Chart}}</div>{{end}}</div>{{end}}
 {{if .Svc.Engine}}{{$ref := printf "${{%s.KEY}}" .Svc.Name}}
 <div class="section-head"><h2 id="links">Used by</h2></div>
-<p class="lead">Services whose variables reference {{.Svc.Name}}. They redeploy with its new values when it becomes ready, and when its password, read replicas or pooling change.</p>
+<p class="lead">Services that reference {{.Svc.Name}}. They redeploy when it changes.</p>
 <div class="dlist uses">{{range .Uses}}<a class="urow" href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{.Service.Name}}">{{icon .Service}}
   <span class="uname">{{.Service.Name}} <span class="kind">{{.Service.Type}}</span></span></a>
-{{else}}<div class="empty-state"><strong>No service references {{.Svc.Name}} yet</strong><p>Add its variables to {{.Svc.Environment}}'s from the list below, or reference one in a service's own variables.</p></div>{{end}}</div>
+{{else}}<div class="empty-state"><strong>Not used yet</strong><p>Reference one of its variables from a service.</p></div>{{end}}</div>
 {{with .Vars}}<div class="section-head"><h2 id="variables-offered">Variables</h2></div>
-<p class="lead">What {{$.Svc.Name}} offers. Reference any of them as <code>{{$ref}}</code> in <a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}#vars">{{$.Svc.Environment}}'s variables</a> (every service gets those) or in one service's own. To use one under another name, set e.g. <code>MY_{{(index . 0).Key}}=${{"{{"}}{{$.Svc.Name}}.{{(index . 0).Key}}}}</code>.</p>
+<p class="lead">Reference as <code>{{$ref}}</code> in a service's variables.</p>
 <div class="card vars-offered"><table class="vtable">{{range .}}<tr><td class="vk"><code>{{.Key}}</code></td>
-    <td class="vr"><code class="muted">${{"{{"}}{{$.Svc.Name}}.{{.Key}}}}</code><button type="button" class="link" data-copy="${{"{{"}}{{$.Svc.Name}}.{{.Key}}}}">Copy</button></td>
+    <td class="vv">{{if $.ShowValues}}<code title="{{.Value}}">{{.Value}}</code><button type="button" class="link" data-copy="{{.Value}}">Copy</button>{{else}}<span class="muted">••••••</span>{{end}}</td>
+    <td class="vr"><button type="button" class="link" data-copy="${{"{{"}}{{$.Svc.Name}}.{{.Key}}}}" title="${{"{{"}}{{$.Svc.Name}}.{{.Key}}}}">Copy reference</button></td>
     <td class="vs">{{if .InEnv}}<span class="badge live" title="{{$.Svc.Environment}} has {{.Key}} referencing {{$.Svc.Name}}">in {{$.Svc.Environment}}</span>{{else}}<span class="muted" title="Not in {{$.Svc.Environment}}'s variables as a reference to {{$.Svc.Name}}">not in environment</span>{{end}}</td></tr>{{end}}</table></div>{{end}}
 {{end}}
 </section>
@@ -265,9 +269,16 @@
 {{end}}
 </section>{{end}}
 {{if not .Svc.Engine}}<section class="tab" data-tab="vars">
-{{template "vars" (dict "Vars" .OwnVars "Edit" .CanEdit "Action" (print $svc "/variables") "Back" $svc "What" "service"
+{{template "vars" (dict "Show" .ShowValues "Vars" .OwnVars "Edit" .CanEdit "Action" (print $svc "/variables") "Back" $svc "What" "service"
   "ID" "service-vars" "Level" "h2" "Title" "Variables" "Inherited" .Inherited "EnvName" .Svc.Environment)}}
 <p class="muted">Databases and caches in {{.Svc.Environment}} reach it through variables that reference them, like <code>DATABASE_URL=${{"{{"}}postgres.DATABASE_URL}}</code>: added to the environment when they're created, or set here. Turn on Inherited to see them.</p>
+</section>{{end}}
+{{if .Svc.Engine}}<section class="tab" data-tab="deployments">
+<div class="section-head"><h2 id="deployments">Deployments</h2></div>
+{{with .Ops}}<div class="dlist">{{range .}}<a class="drow oprow" href="{{$svc}}/{{.ID}}">{{template "ring" .BadgeStatus}}<span class="sha">{{.ID}}</span>
+  <span class="msg"><strong>{{.Title}}</strong>{{with .Reason}}<span class="muted">· {{.}}</span>{{end}}</span>
+  <span class="who">{{if eq .Status "running"}}<span data-op="{{.ID}}">running</span> · started {{ago .StartedAt}}{{else}}{{if eq .Status "failed"}}Failed{{else}}Done{{end}} {{ago .StartedAt}}{{if .FinishedAt}} · took {{duration .StartedAt .FinishedAt}}{{end}}{{end}}</span></a>{{end}}</div>
+{{else}}<div class="empty-state"><strong>Nothing yet</strong><p>Starts, restarts, settings changes and upgrades show up here.</p></div>{{end}}
 </section>{{end}}
 {{if or .CanPITR .CanBackup}}<section class="tab" data-tab="data">
 {{if .CanPITR}}<h2 id="pitr">Point-in-time restore</h2>

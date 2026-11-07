@@ -137,6 +137,9 @@ func (s *server) recoverInterrupted(ctx context.Context) error {
 	if err := s.failInterruptedRuns(ctx); err != nil {
 		return err
 	}
+	if err := s.failInterruptedOps(ctx); err != nil {
+		return err
+	}
 	if err := s.failInterruptedBackups(ctx); err != nil {
 		return err
 	}
@@ -151,7 +154,7 @@ func (s *server) recoverInterrupted(ctx context.Context) error {
 	}
 	for _, id := range resume {
 		slog.Info("resuming a database that was starting when the API stopped", "service", id)
-		go s.provisionEngine(id)
+		go s.provisionEngine(id, opResume, "tarmac restarted while it was starting")
 	}
 	return err
 }

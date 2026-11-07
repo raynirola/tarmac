@@ -84,8 +84,7 @@ func (s *server) applyLimits(ctx context.Context, svc Service) error {
 		nanoCPUs, memory, _ := runner.Limits(ctx, svc.Container)
 		if (cpu == 0 && nanoCPUs > 0) || (mem == 0 && memory > 0) {
 			if svc.Status == svcReady {
-				_, err := s.restartService(ctx, svc)
-				return err
+				return s.reprovisionEngine(ctx, svc, opSettings, "CPU or memory limit removed")
 			}
 			return nil
 		}

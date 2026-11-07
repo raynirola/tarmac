@@ -48,6 +48,9 @@ var apiDocs = map[string]apiDoc{
 	svcDoc("GET", "/{service}/metrics"):       {Summary: "CPU, memory, requests, p95 latency and 5xx per step", Response: []MetricPoint{}, Query: []string{"minutes"}},
 	svcDoc("GET", "/{service}/requests"):      {Summary: "Recent requests through the edge", Response: []RequestLog{}, Query: []string{"limit", "deployment"}},
 	"GET /v1/deployments/{id}":                {Summary: "Get a deployment", Response: Deployment{}},
+	svcDoc("GET", "/{service}/operations"):    {Summary: "List a database's deployments: each start, restart, settings change, upgrade, restore or failover", Response: []ServiceOp{}},
+	"GET /v1/operations/{id}":                 {Summary: "Get one of a database's deployments", Response: ServiceOp{}},
+	"GET /v1/operations/{id}/logs":            {Summary: "A database deployment's log, as plain text"},
 	"POST /v1/deployments/{id}/cancel":        {Summary: "Cancel a deployment in progress"},
 	"POST /v1/deployments/{id}/rollback":      {Summary: "Roll back to a deployment's image and configuration", Response: Deployment{}},
 	"POST /v1/deployments/{id}/approve":       {Summary: "Approve a deployment waiting in a protected environment", Response: Deployment{}},
@@ -115,8 +118,10 @@ type createServiceRequest struct {
 
 // variablesRequest is the body of PATCH .../variables (handleUpdateVariables).
 type variablesRequest struct {
-	Set   map[string]string `json:"set,omitempty"`
-	Unset []string          `json:"unset,omitempty"`
+	Set       map[string]string `json:"set,omitempty"`
+	Secret    []string          `json:"secret,omitempty"`     // keys in Set to keep hidden once saved
+	NotSecret []string          `json:"not_secret,omitempty"` // keys in Set that were secret and can be read back from now on; others already secret stay so
+	Unset     []string          `json:"unset,omitempty"`
 }
 
 // pathParam matches a path's {parameters}.
@@ -220,7 +225,7 @@ func tagOf(path string) string {
 	segs := strings.Split(strings.Trim(path, "/"), "/")
 	for i := len(segs) - 1; i >= 0; i-- {
 		if s := segs[i]; s != "v1" && !strings.HasPrefix(s, "{") && !strings.Contains(s, ".") {
-			if i > 1 && slices.Contains([]string{"variables", "links", "backups", "volumes", "domains", "alerts", "logs", "search", "restore", "cancel", "approve", "rollback", "scale", "redeploy", "rebuild", "restart", "deploy-image", "pitr", "metrics", "requests", "runs"}, s) {
+			if i > 1 && slices.Contains([]string{"variables", "links", "backups", "volumes", "domains", "alerts", "logs", "search", "restore", "cancel", "approve", "rollback", "scale", "redeploy", "rebuild", "restart", "deploy-image", "pitr", "metrics", "requests", "runs", "operations"}, s) {
 				continue // an action or sub-resource: tag by what it's on
 			}
 			return s

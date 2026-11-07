@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -139,12 +140,22 @@ func (s *server) actionVariables(scope string) http.HandlerFunc {
 	h := s.handleUpdateVariables(scope)
 	return func(w http.ResponseWriter, r *http.Request) {
 		back := backTo(r, pathURL(r)) + "#variables"
-		set, err := formVariables(r)
+		set, secret, err := formVariables(r)
 		var res struct {
 			Deployments []Deployment `json:"deployments"`
 		}
 		if err == nil {
-			err = s.viaAPI(r, h, map[string]any{"set": set, "unset": r.Form["unset"]}, &res)
+			body := map[string]any{"set": set, "secret": secret, "unset": r.Form["unset"]}
+			if r.FormValue("secret_explicit") == "1" { // the edit dialog: an unticked Secret makes it readable
+				var readable []string
+				for k := range set {
+					if !slices.Contains(secret, k) {
+						readable = append(readable, k)
+					}
+				}
+				body["not_secret"] = readable
+			}
+			err = s.viaAPI(r, h, body, &res)
 		}
 		msg := "Saved; it applies from the next deploy."
 		if n := len(res.Deployments); n == 1 {
@@ -156,15 +167,17 @@ func (s *server) actionVariables(scope string) http.HandlerFunc {
 	}
 }
 
-// formVariables reads the variables a form sets: rows of key and value fields (the add
-// modal sends several, the update modal one), and a .env text in "set", for scripts.
-// Rows with no name are skipped; a later row wins over an earlier one.
-func formVariables(r *http.Request) (map[string]string, error) {
+// formVariables reads the variables a form sets: rows of key, value and secret fields
+// (the add modal sends several, the update modal one), and a .env text in "set", for
+// scripts. It returns them and the keys to keep secret. Rows with no name are skipped; a
+// later row wins over an earlier one.
+func formVariables(r *http.Request) (map[string]string, []string, error) {
 	set, err := parseDotenv(r.FormValue("set"))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	keys, values := r.Form["key"], r.Form["value"]
+	keys, values, secrets := r.Form["key"], r.Form["value"], r.Form["secret"]
+	secret := map[string]bool{}
 	for i, key := range keys {
 		if key = strings.TrimSpace(key); key == "" {
 			continue
@@ -174,8 +187,15 @@ func formVariables(r *http.Request) (map[string]string, error) {
 			value = values[i] // as typed
 		}
 		set[key] = value
+		secret[key] = i < len(secrets) && secrets[i] == "1"
 	}
-	return set, nil
+	var out []string
+	for _, k := range sortedKeys(set) {
+		if secret[k] {
+			out = append(out, k)
+		}
+	}
+	return set, out, nil
 }
 
 // parseDotenv reads KEY=value lines, skipping blanks, comments and "export ".

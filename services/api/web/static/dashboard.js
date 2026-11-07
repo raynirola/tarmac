@@ -345,7 +345,14 @@
   };
   for (const rows of document.querySelectorAll("[data-kv-rows]")) {
     const proto = rows.querySelector(".kv-row").cloneNode(true);
-    const blank = () => { const r = proto.cloneNode(true); for (const i of r.querySelectorAll("input, textarea")) i.value = ""; return r; };
+    const blank = () => {
+      const r = proto.cloneNode(true);
+      for (const i of r.querySelectorAll("input, textarea")) i.type === "checkbox" ? (i.checked = false) : (i.value = "");
+      return r;
+    };
+    rows.addEventListener("change", (e) => { // a row's Secret box fills its hidden field, so rows stay aligned
+      if (e.target.matches("[data-secret]")) e.target.nextElementSibling.value = e.target.checked ? "1" : "";
+    });
     const add = (after) => { const r = blank(); after ? after.after(r) : rows.append(r); return r; };
     rows.closest("form").querySelector("[data-kv-add]")?.addEventListener("click", () => add().querySelector("input").focus());
     // Enter in a value saves, like an input; Shift+Enter adds a line.
@@ -378,7 +385,7 @@
     });
     rows.closest("dialog")?.addEventListener("close", () => { // start fresh next time
       for (const r of [...rows.querySelectorAll(".kv-row")].slice(1)) r.remove();
-      for (const i of rows.querySelectorAll("input, textarea")) i.value = "";
+      for (const i of rows.querySelectorAll("input, textarea")) i.type === "checkbox" ? (i.checked = false) : (i.value = "");
     });
   }
 
@@ -413,8 +420,9 @@
   const pendingSteps = {
     build: ["Preparing build environment", "Building image", "Pushing application"],
     deploy: ["Preparing deploy environment", "Running deploy commands", "Starting new version", "Routing traffic to new deployment"],
+    op: ["Starting"],
   };
-  const badge = document.querySelector("[data-deployment][data-reload]");
+  const badge = document.querySelector("[data-deployment][data-reload], [data-op][data-reload]");
   const busyStates = ["queued", "building", "deploying", "running", "provisioning", "awaiting_approval"];
   const panels = [...document.querySelectorAll("section.steps")];
   const ringIcon = (st) => st === "done" ? '<span class="ring ok"><svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="m5 8.2 2 2 4-4.2" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>'
@@ -432,7 +440,7 @@
     const lines = linesOf(pre), steps = [];
     for (const t of lines) {
       const m = t.match(/==>\s*(.*)$/);
-      if (m || !steps.length) steps.push({ name: m ? m[1] : "Preparing " + (panel.dataset.steps === "build" ? "build" : "deploy") + " environment", out: [] });
+      if (m || !steps.length) steps.push({ name: m ? m[1] : panel.dataset.steps === "op" ? "Preparing" : "Preparing " + (panel.dataset.steps === "build" ? "build" : "deploy") + " environment", out: [] });
       if (!m) steps.at(-1).out.push(t);
     }
     // The build is over once the deploy phase has lines; a phase is "later" if it hasn't begun.

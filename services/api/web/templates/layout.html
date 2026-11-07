@@ -49,6 +49,9 @@
   <span class="where">{{.Icon}}{{if .Full}}{{.D.Project}} <span class="muted">·</span> {{.D.Environment}} <span class="muted">·</span> {{end}}{{.D.Service}}</span>
   <span class="msg">{{template "i-commit"}}{{with .D.Git}}{{or .Message "no message"}}{{else}}{{.D.Trigger}}{{with .D.Reason}} · {{.}}{{end}}{{end}}</span>
   <span class="who">{{if eq .D.Status "live"}}Deployed{{else if eq .D.Status "failed"}}Failed{{else if eq .D.Status "superseded"}}Deployed{{else}}<span data-deployment="{{.D.ID}}">{{.D.Status}}</span>{{end}}{{with .D.Git}}{{with .Branch}} from <code>{{.}}</code>{{end}}{{end}} {{ago .D.CreatedAt}}{{with .D.Git}}{{with .Author}} by <strong>{{.}}</strong>{{end}}{{end}}</span></a>{{end}}
+{{define "fault"}}<div class="fault{{if .Warn}} warn{{end}}" role="alert"><svg class="fault-ico" width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">{{if .Warn}}<path d="M8 1.8 15 14H1z" fill="currentColor"/><path d="M8 6v3.5M8 11.6v.2" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/>{{else}}<circle cx="8" cy="8" r="7" fill="currentColor"/><path d="M8 4.5v4M8 11v.5" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>{{end}}</svg>
+  <div class="fault-body">{{with .Title}}<strong>{{.}}</strong>{{end}}<p>{{faultText .Msg}}</p>
+    {{if or (faultRef .Msg) .Log}}<div class="fault-meta">{{with faultRef .Msg}}<span class="fault-ref">Reference <code>{{.}}</code><button type="button" class="link" data-copy="{{.}}">Copy</button></span>{{end}}{{with .Log}}<a href="{{.}}">View deployment log{{template "i-chevr"}}</a>{{end}}</div>{{end}}</div></div>{{end}}
 {{define "updown"}}<svg class="updown" width="10" height="14" viewBox="0 0 10 14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="m2.5 5 2.5-2.5L7.5 5M2.5 9l2.5 2.5L7.5 9"/></svg>{{end}}
 {{define "proj-crumb"}}<span class="sep">/</span><a class="crumb" href="/p/{{.}}"><span class="mono-mark" aria-hidden="true">{{slice . 0 1}}</span>{{.}}</a>{{end}}
 {{define "cloud"}}<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 12.5a3 3 0 0 1-.4-6 4 4 0 0 1 7.8-.6 3.3 3.3 0 0 1 .1 6.6"/><path d="M8 13.5V8.5M6 10.5l2-2 2 2"/></svg>{{end}}
@@ -62,26 +65,29 @@
     <input type="checkbox" role="switch" data-remember="vars-inherited"><span class="track" aria-hidden="true"></span>Inherited <span class="count">{{len .}}</span></label>{{end}}
   {{if .Edit}}<button type="button" data-modal="{{.ID}}">Add variable</button>{{end}}</div></div>
 <div class="card">{{if or .Vars .Inherited}}<table class="kv vars">
-{{range .Vars}}<tr><td><code>{{.Key}}</code></td><td class="muted">••••••</td>{{if $.Inherited}}<td class="src"><span class="type">{{$.What}}</span></td>{{end}}
+{{range .Vars}}<tr><td><code>{{.Key}}</code></td><td class="val">{{template "var-value" .}}</td>{{if $.Inherited}}<td class="src"><span class="type">{{$.What}}</span></td>{{end}}
   {{if $.Edit}}<td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions for {{.Key}}">⋯</summary><div class="menu-body">
-    <button type="button" class="link" data-modal="{{$.ID}}-update" data-key="{{.Key}}">Update value</button>
+    <button type="button" class="link" data-modal="{{$.ID}}-update" data-key="{{.Key}}"{{if .Shown}} data-value="{{.Value}}"{{end}}{{if .Secret}} data-secret="1"{{end}}>{{if .Secret}}Replace value{{else}}Edit{{end}}</button>
     <form method="post" action="{{$.Action}}" onsubmit="return confirm('Remove ' + {{.Key}} + '? Live services that use it redeploy.')">
     <input type="hidden" name="unset" value="{{.Key}}"><input type="hidden" name="back" value="{{$.Back}}"><button class="link bad">Remove</button></form></div></details></td>{{end}}</tr>{{end}}
 {{if not .Vars}}<tr class="own-empty"><td colspan="4" class="muted">No {{.What}} variables yet.{{if .Inherited}} Turn on Inherited to see the {{len .Inherited}} it gets from elsewhere.{{end}}</td></tr>{{end}}
-{{range .Inherited}}<tr class="inherited"><td><code>{{.Key}}</code></td><td class="muted">{{if .Problem}}<span class="err">{{.Problem}}</span>{{else}}••••••{{end}}</td>
+{{range .Inherited}}<tr class="inherited"><td><code>{{.Key}}</code></td><td class="val">{{if .Problem}}<span class="err">{{.Problem}}</span>{{else if .Secret}}{{template "var-secret"}}{{else if .Raw}}<code title="{{.Value}}">{{.Raw}}</code>{{else if .Value}}<code title="{{.Value}}">{{.Value}}</code>{{else if $.Show}}<span class="muted">empty</span>{{else}}<span class="muted">••••••</span>{{end}}</td>
   <td class="src"><span class="type">{{varSource .Source $.EnvName}}</span></td>{{if $.Edit}}<td class="end"></td>{{end}}</tr>{{end}}
 </table>{{else}}<p class="pad muted">No {{.What}} variables yet.</p>{{end}}</div></div>
 {{if .Edit}}<dialog class="modal wide" id="{{.ID}}" aria-labelledby="{{.ID}}-title"><form class="form" method="post" action="{{.Action}}"><input type="hidden" name="back" value="{{.Back}}">
   <h2 id="{{.ID}}-title">Add {{.What}} variables</h2>
   <div class="full kv-rows" data-kv-rows>
-    <div class="kv-head" aria-hidden="true"><span>Name</span><span>Value</span><span></span></div>
-    <div class="kv-row"><input name="key" placeholder="e.g. API_KEY" aria-label="Name" autocomplete="off" spellcheck="false"><textarea name="value" rows="1" placeholder="value" aria-label="Value" autocomplete="off" spellcheck="false"></textarea><button type="button" class="kv-remove" aria-label="Remove this variable" title="Remove" data-kv-remove>×</button></div>
+    <div class="kv-head" aria-hidden="true"><span>Name</span><span>Value</span><span>Secret</span><span></span></div>
+    <div class="kv-row"><input name="key" placeholder="e.g. API_KEY" aria-label="Name" autocomplete="off" spellcheck="false"><textarea name="value" rows="1" placeholder="value" aria-label="Value" autocomplete="off" spellcheck="false"></textarea><label class="kv-secret" title="Hide the value once saved"><input type="checkbox" data-secret aria-label="Secret"><input type="hidden" name="secret" value=""></label><button type="button" class="kv-remove" aria-label="Remove this variable" title="Remove" data-kv-remove>×</button></div>
   </div>
   <div class="full kv-more"><button type="button" class="link" data-kv-add>+ Add another</button><span class="hint">Paste a <code>.env</code> file into any field to fill them all in.</span></div>
-  <p class="hint">Values are write-only: once saved they can be replaced, not read back. Live services that use them redeploy.</p>
+  <p class="hint">Secret values are hidden once saved: they can be replaced, not read back.</p>
   {{template "modal-actions" "Save"}}</form></dialog>
 <dialog class="modal wide" id="{{.ID}}-update" aria-labelledby="{{.ID}}-update-title"><form class="form" method="post" action="{{.Action}}"><input type="hidden" name="back" value="{{.Back}}"><input type="hidden" name="key">
-  <h2 id="{{.ID}}-update-title">Update <code data-key-label></code></h2>
-  <label>New value<input name="value" required spellcheck="false" autocomplete="off"></label>
-  <p class="hint">The current value can't be shown. Live services that use it redeploy.</p>
-  {{template "modal-actions" "Update"}}</form></dialog>{{end}}{{end}}
+  <h2 id="{{.ID}}-update-title">Edit <code data-key-label></code></h2>
+  <input type="hidden" name="secret_explicit" value="1">
+  <label>Value<textarea name="value" rows="2" spellcheck="false" autocomplete="off" placeholder="new value"></textarea></label>
+  <label class="check"><input type="checkbox" name="secret" value="1"> Secret <span class="hint">hidden once saved, can't be read back</span></label>
+  {{template "modal-actions" "Save"}}</form></dialog>{{end}}{{end}}
+{{define "var-secret"}}<span class="secret-val"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>secret</span>{{end}}
+{{define "var-value"}}{{if .Secret}}{{template "var-secret"}}{{else if .Shown}}{{if .Value}}<code class="v" title="{{.Value}}">{{.Value}}</code><button type="button" class="link copy" data-copy="{{.Value}}">Copy</button>{{else}}<span class="muted">empty</span>{{end}}{{else}}<span class="muted">••••••</span>{{end}}{{end}}

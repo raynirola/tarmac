@@ -18,7 +18,11 @@ func (s *server) cloneEnvironment(ctx context.Context, src, dst Environment, dat
 	if err != nil {
 		return err
 	}
-	if err := s.updateVariables(ctx, scopeEnvironment, dst.ID, vars, nil); err != nil {
+	secret, err := s.secretVariables(ctx, scopeEnvironment, src.ID)
+	if err != nil {
+		return err
+	}
+	if err := s.updateVariablesSecret(ctx, scopeEnvironment, dst.ID, vars, secret, nil); err != nil {
 		return err
 	}
 	svcs, err := s.listServices(ctx, src)
@@ -44,7 +48,11 @@ func (s *server) cloneEnvironment(ctx context.Context, src, dst Environment, dat
 				return err
 			}
 		}
-		go s.provisionEngine(c.ID)
+		reason := "copied from " + src.Name
+		if data {
+			reason += ", with its data"
+		}
+		go s.provisionEngine(c.ID, opCreate, reason)
 	}
 	return nil
 }
@@ -72,7 +80,11 @@ func (s *server) cloneService(ctx context.Context, dst Environment, svc Service)
 	if err != nil {
 		return c, true, err
 	}
-	if err := s.updateVariables(ctx, scopeService, c.ID, vars, nil); err != nil {
+	secret, err := s.secretVariables(ctx, scopeService, svc.ID)
+	if err != nil {
+		return c, true, err
+	}
+	if err := s.updateVariablesSecret(ctx, scopeService, c.ID, vars, secret, nil); err != nil {
 		return c, true, err
 	}
 	vols, err := s.listVolumes(ctx, svc.ID)

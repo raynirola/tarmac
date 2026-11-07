@@ -69,7 +69,7 @@ func TestManagePagesRender(t *testing.T) {
 	db := Service{Name: "db", Type: "database", Engine: "postgres", Status: svcReady, Project: "shop", Environment: "production",
 		UsedBy: []string{"web"}, ReadReplicas: 1, BackupSchedule: "0 3 * * *", BackupRetention: 7, ConnURL: "postgres://u:secret@127.0.0.1:5432/db",
 		Settings: map[string]string{"max_connections": "100"}, SettingDefs: []engines.Setting{{Key: "max_connections", Default: "100"}, {Key: "mode", Choices: []string{"a", "b"}}}}
-	vars := []kv{{"API_KEY", "it's \"quoted\""}, {"EMPTY", ""}}
+	vars := []kv{{Key: "API_KEY", Value: "it's \"quoted\"", Shown: true}, {Key: "EMPTY", Shown: true}, {Key: "TOKEN", Secret: true}}
 	for _, edit := range []bool{true, false} {
 		pages := map[string]struct {
 			tmpl interface {
@@ -88,7 +88,7 @@ func TestManagePagesRender(t *testing.T) {
 			"database": {servicePage, map[string]any{"Svc": db, "CanBackup": true, "MaskedURL": "postgres://u:••••••@127.0.0.1:5432/db",
 				"Backups": []Backup{{ID: "b1", Status: "completed", StartedAt: now}}, "Environments": p.Environments,
 				"Injects": []string{"DATABASE_URL"}, "Uses": []engineUse{{Service: app, Keys: []string{"DATABASE_URL"}, From: []string{"environment"}}},
-				"Vars": engineVars("db", []string{"DATABASE_URL", "DB_HOST", "PGHOST", "DATABASE_READ_URL"}, map[string]string{"DATABASE_URL": "${{db.DATABASE_URL}}"})}},
+				"Vars": engineVars("db", []string{"DATABASE_URL", "DB_HOST", "PGHOST", "DATABASE_READ_URL"}, map[string]string{"DB_HOST": "db"}, map[string]string{"DATABASE_URL": "${{db.DATABASE_URL}}"}), "ShowValues": true}},
 		}
 		live.Project, live.Environment, live.Service = "shop", "production", "web"
 		live.Git = &GitCommit{Repo: "acme/shop", SHA: "8c78e9f0aa", Branch: "main", Message: "remove route", Author: "ray"}
@@ -125,8 +125,11 @@ func TestManagePagesRender(t *testing.T) {
 
 // TestViewersDontSeeValues checks that variable values are blanked for viewers.
 func TestViewersDontSeeValues(t *testing.T) {
-	if got := visibleVars(map[string]string{"A": "secret"}, false); got[0].Value != "" {
-		t.Errorf("got %q", got[0].Value)
+	if got := visibleVars(map[string]string{"A": "secret"}, nil, false); got[0].Value != "" || got[0].Shown {
+		t.Errorf("a viewer got %q", got[0].Value)
+	}
+	if got := visibleVars(map[string]string{"A": "a", "B": "b"}, map[string]bool{"B": true}, true); got[0].Value != "a" || got[1].Value != "" || !got[1].Secret {
+		t.Errorf("a developer should see A's value and not secret B's: %+v", got)
 	}
 }
 
@@ -164,10 +167,13 @@ func TestViaAPI(t *testing.T) {
 // TestFormVariables checks reading key/value pairs from a form: blank keys skipped, a
 // repeated key's last value wins.
 func TestFormVariables(t *testing.T) {
-	r := httptest.NewRequest("POST", "/", strings.NewReader("key=A&value=1&key=&value=ignored&key=B&value=two+words&key=A&value=3"))
+	r := httptest.NewRequest("POST", "/", strings.NewReader("key=A&value=1&secret=1&key=&value=ignored&secret=&key=B&value=two+words&secret=1&key=A&value=3&secret="))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	got, err := formVariables(r)
+	got, secret, err := formVariables(r)
 	if err != nil || len(got) != 2 || got["A"] != "3" || got["B"] != "two words" {
 		t.Fatalf("formVariables = %v, %v", got, err)
+	}
+	if len(secret) != 1 || secret[0] != "B" { // A's last row isn't secret
+		t.Errorf("secret = %v, want [B]", secret)
 	}
 }

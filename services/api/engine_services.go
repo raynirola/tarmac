@@ -99,7 +99,7 @@ func (s *server) createEngineService(ctx context.Context, env Environment, engin
 			return svc, err
 		}
 	}
-	go s.provisionEngine(svc.ID)
+	go s.provisionEngine(svc.ID, opCreate, "")
 	return svc, nil
 }
 
@@ -134,21 +134,24 @@ func (s *server) sizeNewEngine(ctx context.Context, svc *Service, size serviceSe
 	return nil
 }
 
-// provisionEngine starts an engine-backed service, then redeploys the services linked
-// to it while it was starting. It runs in the background.
-func (s *server) provisionEngine(id string) {
-	ctx := context.Background()
-	svc, started := s.startEngineRetrying(ctx, id)
-	if !started {
+// provisionEngine starts an engine-backed service, then redeploys the services that use
+// it, recorded as one of its deployments: kind says why (create, restart, upgrade,
+// restore, resume), reason adds detail. It runs in the background.
+func (s *server) provisionEngine(id, kind, reason string) {
+	ctx, done := s.beginOp(context.Background(), id, kind, reason)
+	svc, err := s.startEngineRetrying(ctx, id)
+	if err != nil {
+		done(err)
 		return
 	}
 	s.finishEngineProvisioning(ctx, id, svc)
+	done(nil)
 }
 
 // startEngineRetrying starts service id's engine, waiting startRetries between failed
-// tries. It returns the service as last read, and whether it's running: not if the
-// service was deleted meanwhile, or every try failed (it's marked failed then).
-func (s *server) startEngineRetrying(ctx context.Context, id string) (Service, bool) {
+// tries. It returns the service as last read, and why it isn't running, if it isn't: it
+// was deleted meanwhile, or every try failed (it's marked failed then).
+func (s *server) startEngineRetrying(ctx context.Context, id string) (Service, error) {
 	var svc Service
 	var err error
 	// Starting is repeatable (the container is recreated on the same data), so a failure
@@ -156,20 +159,23 @@ func (s *server) startEngineRetrying(ctx context.Context, id string) (Service, b
 	linkWaits := 0
 	for attempt := 1; ; attempt++ {
 		if svc, err = s.serviceByID(ctx, id); errors.Is(err, errNotFound) {
-			return svc, false // deleted meanwhile
+			return svc, errors.New("it was deleted while starting")
 		}
 		if err == nil {
 			runner.Remove(ctx, engineContainer(svc)) // a running one, when restarting
 			err = s.startEngine(ctx, svc)
 		}
 		if err == nil {
-			return svc, true
+			return svc, nil
 		}
 		slog.Error("starting a database", "service", id, "attempt", attempt, "err", err)
 		if isNodeConnError(err.Error()) && linkWaits < 10 {
 			// The platform's link to a node dropped, not the database: wait for the nodes
 			// and try again without counting it against the database's tries.
 			linkWaits++
+			if linkWaits == 1 {
+				opStep(ctx, "lost touch with the server it runs on; waiting for it to come back")
+			}
 			s.setServiceState(ctx, id, svcProvisioning, "waiting for the link to its node to come back")
 			waitForRemoteNodes(ctx, nodeWait)
 			attempt--
@@ -177,14 +183,17 @@ func (s *server) startEngineRetrying(ctx context.Context, id string) (Service, b
 		}
 		runner.Remove(ctx, engineContainer(svc))
 		if attempt > len(startRetries) {
+			err = errors.New(publicError(err)) // its reference is the one the service, the log and the record show
 			s.setServiceState(ctx, id, svcFailed, err.Error())
-			return svc, false
+			return svc, err
 		}
 		if _, restoring := s.recoveries.Load(id); restoring {
 			// A restore fetches its data first: start that over, rather than starting on half of it.
 			runner.RemoveVolumes(ctx, engineVolume(svc))
 		}
 		wait := startRetries[attempt-1]
+		opNote(ctx, "try %d of %d failed: %s", attempt, len(startRetries)+1, opFault(err))
+		opStep(ctx, "trying again in %s", wait)
 		s.setServiceState(ctx, id, svcProvisioning, fmt.Sprintf("starting failed (try %d of %d), trying again in %s: %v", attempt, len(startRetries)+1, wait, err))
 		time.Sleep(wait)
 	}
@@ -211,23 +220,29 @@ func (s *server) finishEngineProvisioning(ctx context.Context, id string, svc Se
 			}
 			handled[u.ID] = true
 			u.env = svc.env
+			opStep(ctx, "redeploying %s, which uses it", u.Name)
 			if _, err := s.release(ctx, u, svc.Name+" is ready"); err != nil {
 				slog.Error("redeploying a service that uses it", "service", u.ID, "err", err)
+				opNote(ctx, "%s didn't redeploy: %s", u.Name, opFault(err))
 			}
 		}
 	}
 	if svc.ReadReplicas > 0 {
+		opStep(ctx, "starting read replicas (%d)", svc.ReadReplicas)
 		if svc, err = s.serviceByID(ctx, id); err == nil {
 			err = s.setReadReplicas(ctx, svc)
 		}
 		if err != nil {
 			slog.Error("starting read replicas", "service", id, "err", err)
+			opNote(ctx, "read replicas didn't start: %s", opFault(err))
 		}
 	}
 	s.copyBranchData(ctx, id) // a clone with data gets it before it's reported ready
 	if svc, err := s.serviceByID(ctx, id); err == nil && poolingOn(svc) {
+		opStep(ctx, "starting the connection pooler")
 		if _, err := s.syncPooler(ctx, svc); err != nil {
 			slog.Error("starting the connection pooler", "service", id, "err", err)
+			opNote(ctx, "the connection pooler didn't start: %s", opFault(err))
 		}
 	}
 	redeployUsers()
@@ -235,6 +250,7 @@ func (s *server) finishEngineProvisioning(ctx context.Context, id string, svc Se
 	if v, ok := s.branchErrors.LoadAndDelete(id); ok {
 		note = v.(string)
 	}
+	opStep(ctx, "ready")
 	if err := s.setServiceState(ctx, id, svcReady, note); err != nil {
 		slog.Error("marking ready", "service", id, "err", err)
 		return
@@ -249,21 +265,28 @@ func (s *server) restartService(ctx context.Context, svc Service) (*Deployment, 
 	if !svc.engineBacked() {
 		return s.redeploy(ctx, svc)
 	}
+	return nil, s.reprovisionEngine(ctx, svc, opRestart, "")
+}
+
+// reprovisionEngine recreates a database's container on its data in the background, as
+// a deployment of kind (restart, upgrade) with reason. It refuses one that's already
+// starting, or whose restore didn't finish.
+func (s *server) reprovisionEngine(ctx context.Context, svc Service, kind, reason string) error {
 	var restoring bool
 	if err := s.db.QueryRow(ctx, `SELECT restoring FROM services WHERE id = $1`, svc.ID).Scan(&restoring); err != nil {
-		return nil, err
+		return err
 	}
 	switch {
 	case svc.Status == svcProvisioning:
-		return nil, conflictf("%s is already starting", svc.Name)
+		return conflictf("%s is already starting", svc.Name)
 	case restoring:
-		return nil, conflictf("%s's restore to a point in time didn't finish, so its data is incomplete: delete it and restore again", svc.Name)
+		return conflictf("%s's restore to a point in time didn't finish, so its data is incomplete: delete it and restore again", svc.Name)
 	}
 	if err := s.setServiceState(ctx, svc.ID, svcProvisioning, ""); err != nil {
-		return nil, err
+		return err
 	}
-	go s.provisionEngine(svc.ID)
-	return nil, nil
+	go s.provisionEngine(svc.ID, kind, reason)
+	return nil
 }
 
 // needRunningEngine refuses, as a conflict, a database that isn't ready or has no

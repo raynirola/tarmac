@@ -130,13 +130,16 @@ func checkReplicaSettings(svc Service, e engines.Engine, set serviceSettings) er
 
 // applyEngineSettings puts a service's settings into effect: live, if the engine can
 // apply them to a running server, otherwise by recreating its container on the same data.
-func (s *server) applyEngineSettings(ctx context.Context, svc Service) error {
+func (s *server) applyEngineSettings(ctx context.Context, svc Service) (err error) {
 	e, _ := engines.Get(svc.Engine)
 	conf, ok := e.(engines.Configurable)
 	if !ok {
 		return nil
 	}
+	ctx, done := s.beginOp(ctx, svc.ID, opSettings, "")
+	defer func() { done(err) }()
 	if cmds := conf.ApplyCommands(svc.Credentials, engines.Effective(e, svc.SettingOverrides)); cmds != nil {
+		opStep(ctx, "applying the settings to the running server")
 		if err := runInContainer(ctx, svc.Container, cmds); err != nil {
 			return err
 		}
@@ -145,8 +148,10 @@ func (s *server) applyEngineSettings(ctx context.Context, svc Service) error {
 				return s.restartForSettings(ctx, svc, e)
 			}
 		}
+		opNote(ctx, "applied without a restart")
 		return nil
 	}
+	opStep(ctx, "recreating its container on the same data, to apply them")
 	slog.Info("recreating to apply settings", "service", svc.Name)
 	if err := s.setServiceState(ctx, svc.ID, svcProvisioning, ""); err != nil {
 		return err
@@ -163,6 +168,7 @@ func (s *server) applyEngineSettings(ctx context.Context, svc Service) error {
 // settings it only reads at startup.
 func (s *server) restartForSettings(ctx context.Context, svc Service, e engines.Engine) error {
 	slog.Info("restarting to apply settings", "service", svc.Name)
+	opStep(ctx, "restarting, for settings it reads at startup")
 	if err := s.setServiceState(ctx, svc.ID, svcProvisioning, "restarting to apply settings"); err != nil {
 		return err
 	}

@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"log/slog"
 	"os"
+	"regexp"
 	"strings"
 )
 
@@ -79,6 +80,21 @@ func publicError(err error) string {
 		return platformFault(err.Error())
 	}
 	return publicMessage(err.Error())
+}
+
+// faultRefPattern finds the reference platformFault puts in a message.
+var faultRefPattern = regexp.MustCompile(`\bref-[0-9a-f]{8}\b`)
+
+// errorRef is the reference in a platform-fault message, or "".
+func errorRef(msg string) string { return faultRefPattern.FindString(msg) }
+
+// faultSummary is a failure message as an alert shows it: the reference taken out (the
+// alert shows it on its own), and the platform's own message shortened.
+func faultSummary(msg string) string {
+	if strings.HasPrefix(msg, "tarmac had a problem on its side") {
+		return "Something went wrong on tarmac's side, not in your app. Try again in a few minutes."
+	}
+	return strings.TrimSpace(msg)
 }
 
 // redactStored hides internal detail in an error recorded before messages were made

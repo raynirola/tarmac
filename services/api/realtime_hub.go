@@ -206,6 +206,14 @@ func (s *server) changed(table, id string) {
 		msg := streamMsg{Type: "state", Data: map[string]any{"kind": "run", "run": run}}
 		s.hub.publish("run:"+id, msg)
 		s.hub.publish("service:"+run.ServiceID, msg)
+	case "service_ops":
+		o, err := s.getOp(ctx, id)
+		if err != nil {
+			return
+		}
+		msg := streamMsg{Type: "state", Data: map[string]any{"kind": "op", "op": o}}
+		s.hub.publish("op:"+id, msg)
+		s.hub.publish("service:"+o.ServiceID, msg)
 	case "backups":
 		b, err := s.getBackup(ctx, id)
 		if err != nil {

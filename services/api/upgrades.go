@@ -65,7 +65,7 @@ func (s *server) updateMinor(ctx context.Context, svc Service) (bool, error) {
 	} else if running == after {
 		return false, nil
 	}
-	_, err := s.restartService(ctx, svc)
+	err := s.reprovisionEngine(ctx, svc, opUpgrade, "to the newest "+svc.Version+" image")
 	return err == nil, err
 }
 
@@ -118,9 +118,9 @@ func (s *server) upgradeInPlace(ctx context.Context, svc Service, to string) err
 	if _, err := s.db.Exec(ctx, `UPDATE services SET version = $2 WHERE id = $1`, svc.ID, to); err != nil {
 		return err
 	}
+	from := svc.Version
 	svc.Version = to
-	_, err := s.restartService(ctx, svc)
-	return err
+	return s.reprovisionEngine(ctx, svc, opUpgrade, "from "+from+" to "+to)
 }
 
 // pgUpgrade is one major upgrade of a Postgres database in progress (upgradeMajor).
@@ -168,6 +168,7 @@ func (s *server) upgradeMajor(ctx context.Context, svc Service, to string) error
 
 // step shows what the upgrade is doing on the service, which stays provisioning.
 func (u *pgUpgrade) step(ctx context.Context, msg string) {
+	opStep(ctx, "%s", msg)
 	u.s.setServiceState(ctx, u.svc.ID, svcProvisioning, "upgrading to PostgreSQL "+u.to+": "+msg)
 }
 
@@ -372,7 +373,10 @@ func (s *server) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 	}
 	s.setServiceState(ctx, svc.ID, svcProvisioning, "upgrading to PostgreSQL "+req.To)
 	go func() {
-		if err := s.upgradeMajor(ctx, svc, req.To); err != nil {
+		ctx, done := s.beginOp(ctx, svc.ID, opUpgrade, "from "+svc.Version+" to "+req.To)
+		err := s.upgradeMajor(ctx, svc, req.To)
+		done(err)
+		if err != nil {
 			slog.Error("major upgrade", "service", svc.Name, "err", err)
 			if cur, e := s.serviceByID(ctx, svc.ID); e == nil && cur.Status == svcReady {
 				s.setServiceState(ctx, svc.ID, svcReady, err.Error()) // still on the old version, saying why

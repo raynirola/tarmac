@@ -28,6 +28,17 @@ func (s *server) pageScoped(w http.ResponseWriter, r *http.Request) {
 		pageErr(w, err)
 		return
 	}
+	if o, err := s.getOp(r.Context(), id); err == nil {
+		if to := opURL(o); to != r.URL.Path {
+			http.Redirect(w, r, to, http.StatusFound)
+			return
+		}
+		s.showOp(w, r, o)
+		return
+	} else if !errors.Is(err, errNotFound) {
+		pageErr(w, err)
+		return
+	}
 	run, err := s.getRun(r.Context(), id)
 	if errors.Is(err, errNotFound) {
 		err = notFoundf("no deployment or run %s", id)
@@ -143,4 +154,15 @@ func (s *server) showRun(w http.ResponseWriter, r *http.Request, run Run) {
 		return
 	}
 	s.render(w, r, runPage, map[string]any{"Title": run.Service + " · run " + run.ID, "Refresh": run.Status == runRunning, "Topics": "run:" + run.ID + " run-logs:" + run.ID, "Run": run, "Log": string(log), "LogText": terminalText(string(log))})
+}
+
+// showOp draws the page of one of a database's deployments, with its log.
+func (s *server) showOp(w http.ResponseWriter, r *http.Request, o ServiceOp) {
+	raw, err := readFrom(s.logPath(o.ID), 0)
+	if err != nil {
+		pageErr(w, err)
+		return
+	}
+	s.render(w, r, opPage, map[string]any{"Title": o.Service + " · " + strings.ToLower(o.Title()), "Topics": "op:" + o.ID + " op-logs:" + o.ID,
+		"Op": o, "Log": redactLog(string(raw)), "Offset": len(raw)})
 }

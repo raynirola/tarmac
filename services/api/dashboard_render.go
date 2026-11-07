@@ -31,6 +31,7 @@ var (
 	servicePage    = page(dashboardFile("templates/service.html"))
 	deploymentPage = page(dashboardFile("templates/deployment.html"))
 	runPage        = page(dashboardFile("templates/run.html"))
+	opPage         = page(dashboardFile("templates/op.html"))
 	newServicePage = page(dashboardFile("templates/new_service.html"))
 	errorPage      = page(dashboardFile("templates/error.html"))
 )
@@ -38,6 +39,7 @@ var (
 // dashboardFuncs are the functions page templates call.
 func dashboardFuncs() template.FuncMap {
 	return template.FuncMap{
+		"faultText": faultSummary, "faultRef": errorRef,
 		"list": func(v ...string) []string { return v }, "icon": serviceIcon, "ago": ago, "inProgress": inProgress,
 		"duration": duration, "num": num, "bytes": humanBytes, "dbytes": decimalBytes, "varSource": varSource,
 		"sleepText": sleepText, "atoi": func(v string) int { n, _ := strconv.Atoi(v); return n },

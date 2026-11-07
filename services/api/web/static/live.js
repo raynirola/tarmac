@@ -56,6 +56,11 @@
       each('[data-service="' + d.service.id + '"]', (el) => setBadge(el, d.service.status));
     } else if (d.kind === "run") {
       each('[data-run="' + d.run.id + '"]', (el) => setBadge(el, d.run.status));
+    } else if (d.kind === "op") { // a database's deployment
+      const status = { running: "deploying", succeeded: "live", failed: "failed" }[d.op.status] || d.op.status;
+      const known = document.querySelector('[data-op="' + d.op.id + '"]');
+      each('[data-op="' + d.op.id + '"]', (el) => setBadge(el, status));
+      if (!known && m.topic.startsWith("service:") && document.querySelector('[data-tab="deployments"]')) reloadSoon(300);
     }
   };
 })();

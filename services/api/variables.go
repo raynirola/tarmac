@@ -51,10 +51,11 @@ func (s *server) resolveEnv(ctx context.Context, svc Service, depth int) ([]EnvV
 			v.Raw = v.Value
 			v.Value = refPattern.ReplaceAllStringFunc(v.Raw, func(ref string) string {
 				m := refPattern.FindStringSubmatch(ref)
-				val, problem := s.refValue(ctx, svc, m[1], m[2], depth)
+				val, problem, secret := s.refValue(ctx, svc, m[1], m[2], depth)
 				if problem != "" && v.Problem == "" {
 					v.Problem = ref + ": " + problem
 				}
+				v.Secret = v.Secret || secret // what references a secret is hidden with it
 				return val
 			})
 		}
@@ -68,28 +69,38 @@ func (s *server) resolveEnv(ctx context.Context, svc Service, depth int) ([]EnvV
 // are left as they are.
 func (s *server) envSources(ctx context.Context, svc Service) (map[string]EnvVar, error) {
 	byKey := map[string]EnvVar{}
-	add := func(vars map[string]string, source string) {
+	add := func(vars map[string]string, secret map[string]bool, source string) {
 		for k, v := range vars {
-			byKey[k] = EnvVar{Key: k, Value: v, Source: source}
+			byKey[k] = EnvVar{Key: k, Value: v, Source: source, Secret: secret[k]}
 		}
 	}
 	for _, scope := range []struct{ col, id, source string }{
 		{scopeProject, svc.env.project.ID, "project"},
 		{scopeEnvironment, svc.env.ID, "environment"},
+		{scopeService, svc.ID, "service"},
 	} {
 		vars, err := s.variables(ctx, scope.col, scope.id)
 		if err != nil {
 			return nil, err
 		}
-		add(vars, scope.source)
+		secret, err := s.secretVariables(ctx, scope.col, scope.id)
+		if err != nil {
+			return nil, err
+		}
+		add(vars, secret, scope.source)
 	}
-	own, err := s.variables(ctx, scopeService, svc.ID)
-	if err != nil {
-		return nil, err
-	}
-	add(own, "service")
-	add(s.platformEnv(svc), "platform")
+	add(s.platformEnv(svc), nil, "platform")
 	return byKey, nil
+}
+
+// hideSecrets blanks the values of secret variables, for showing them.
+func hideSecrets(env []EnvVar) []EnvVar {
+	for i := range env {
+		if env[i].Secret {
+			env[i].Value, env[i].Raw = "", ""
+		}
+	}
+	return env
 }
 
 // platformEnv is what the platform sets for every service: its port, names, private
@@ -111,46 +122,52 @@ func (s *server) platformEnv(svc Service) map[string]string {
 // refValue resolves ${{name.key}} for svc: a project-wide variable for "shared", else a
 // variable of the service called name in svc's environment. Engine-backed services
 // offer the variables they'd inject when linked, so no link is needed to reference them.
-func (s *server) refValue(ctx context.Context, svc Service, name, key string, depth int) (string, string) {
+// It returns the value, what's wrong if it can't be resolved, and whether the value is
+// secret (so what references it is hidden too).
+func (s *server) refValue(ctx context.Context, svc Service, name, key string, depth int) (string, string, bool) {
 	if name == "shared" {
 		vars, err := s.variables(ctx, scopeProject, svc.env.project.ID)
 		if err != nil {
-			return "", err.Error()
+			return "", err.Error(), false
+		}
+		secret, err := s.secretVariables(ctx, scopeProject, svc.env.project.ID)
+		if err != nil {
+			return "", err.Error(), false
 		}
 		if v, ok := vars[key]; ok {
-			return v, ""
+			return v, "", secret[key]
 		}
-		return "", "no shared variable " + key
+		return "", "no shared variable " + key, false
 	}
 	if name == svc.Name {
-		return "", "a service can't reference its own variables"
+		return "", "a service can't reference its own variables", false
 	}
 	target, err := s.getService(ctx, svc.env, name)
 	if err != nil {
-		return "", fmt.Sprintf("no service named %s in %s", name, svc.env.Name)
+		return "", fmt.Sprintf("no service named %s in %s", name, svc.env.Name), false
 	}
 	if target.engineBacked() {
 		if v, ok := engineEnv(target)[key]; ok {
-			return v, ""
+			return v, "", false
 		}
-		return "", fmt.Sprintf("%s doesn't provide %s", name, key)
+		return "", fmt.Sprintf("%s doesn't provide %s", name, key), false
 	}
 	if depth >= maxRefDepth {
-		return "", "references nest too deeply (or form a cycle)"
+		return "", "references nest too deeply (or form a cycle)", false
 	}
 	env, err := s.resolveEnv(ctx, target, depth+1)
 	if err != nil {
-		return "", err.Error()
+		return "", err.Error(), false
 	}
 	for _, v := range env {
 		if v.Key == key {
 			if v.Problem != "" {
-				return "", v.Problem
+				return "", v.Problem, v.Secret
 			}
-			return v.Value, ""
+			return v.Value, "", v.Secret
 		}
 	}
-	return "", fmt.Sprintf("%s has no variable %s", name, key)
+	return "", fmt.Sprintf("%s has no variable %s", name, key), false
 }
 
 // engineEnv is what an engine-backed service offers for reference: its connection
@@ -191,7 +208,7 @@ func (s *server) handleGetVariables(scope string) http.HandlerFunc {
 				writeErr(w, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, env)
+			writeJSON(w, http.StatusOK, hideSecrets(env))
 			return
 		}
 		id, source, err := s.pathScope(r, scope)
@@ -200,15 +217,19 @@ func (s *server) handleGetVariables(scope string) http.HandlerFunc {
 			return
 		}
 		vars, err := s.variables(r.Context(), scope, id)
+		var secret map[string]bool
+		if err == nil {
+			secret, err = s.secretVariables(r.Context(), scope, id)
+		}
 		if err != nil {
 			writeErr(w, err)
 			return
 		}
 		env := []EnvVar{}
 		for _, k := range slices.Sorted(maps.Keys(vars)) {
-			env = append(env, EnvVar{Key: k, Value: vars[k], Source: source})
+			env = append(env, EnvVar{Key: k, Value: vars[k], Source: source, Secret: secret[k]})
 		}
-		writeJSON(w, http.StatusOK, env)
+		writeJSON(w, http.StatusOK, hideSecrets(env))
 	}
 }
 
@@ -235,10 +256,15 @@ func (s *server) handleUpdateVariables(scope string) http.HandlerFunc {
 			writeErr(w, err)
 			return
 		}
+
 		ctx := context.WithoutCancel(r.Context())
 		id, affected, err := s.variablesTarget(ctx, r, scope)
+		var secret map[string]bool
 		if err == nil {
-			err = s.updateVariables(ctx, scope, id, req.Set, req.Unset)
+			secret, err = s.secretFlags(ctx, scope, id, req)
+		}
+		if err == nil {
+			err = s.updateVariablesSecret(ctx, scope, id, req.Set, secret, req.Unset)
 		}
 		if err != nil {
 			writeErr(w, err)
@@ -254,6 +280,36 @@ func (s *server) handleUpdateVariables(scope string) http.HandlerFunc {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"deployments": deployments})
 	}
+}
+
+// secretFlags decides which of the variables a request sets are secret: those it names in
+// Secret, and those already secret that it doesn't name in NotSecret, so setting a secret
+// again (a rotated key) keeps it hidden unless asked otherwise.
+func (s *server) secretFlags(ctx context.Context, scope, id string, req variablesRequest) (map[string]bool, error) {
+	secret := map[string]bool{}
+	for _, k := range append(slices.Clone(req.Secret), req.NotSecret...) {
+		if _, ok := req.Set[k]; !ok {
+			return nil, badRequestf("%s isn't among the variables set", k)
+		}
+	}
+	for _, k := range req.Secret {
+		if slices.Contains(req.NotSecret, k) {
+			return nil, badRequestf("%s can't be both secret and not", k)
+		}
+		secret[k] = true
+	}
+	if len(req.Set) > len(req.Secret) {
+		was, err := s.secretVariables(ctx, scope, id)
+		if err != nil {
+			return nil, err
+		}
+		for k := range req.Set {
+			if was[k] && !slices.Contains(req.NotSecret, k) {
+				secret[k] = true
+			}
+		}
+	}
+	return secret, nil
 }
 
 // variablesTarget resolves the scope a variables request changes: the ID of its project,

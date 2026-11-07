@@ -43,12 +43,16 @@ func (s *server) setPITR(ctx context.Context, svc Service, on bool) error {
 // can't start, it turns it back off. It runs in the background; failures are logged.
 func (s *server) applyPITRChange(svc Service, on bool) {
 	ctx := context.Background()
-	err := s.restartEngine(ctx, svc.ID)
+	why := "turning point-in-time restore off"
+	if on {
+		why = "turning point-in-time restore on"
+	}
+	err := s.restartEngine(ctx, svc.ID, why)
 	if err != nil && on {
 		// Couldn't archive (no network to build the image, say): put it back as it was.
 		slog.Error("turning on point-in-time restore; turning it back off", "service", svc.Name, "err", err)
 		s.db.Exec(ctx, `UPDATE services SET pitr = false, pitr_since = NULL WHERE id = $1`, svc.ID)
-		if rerr := s.restartEngine(ctx, svc.ID); rerr == nil {
+		if rerr := s.restartEngine(ctx, svc.ID, "point-in-time restore couldn't be turned on: turning it back off"); rerr == nil {
 			s.setServiceState(ctx, svc.ID, svcReady, "point-in-time restore couldn't be turned on: "+err.Error())
 		}
 		return
@@ -69,8 +73,11 @@ func (s *server) applyPITRChange(svc Service, on bool) {
 	}
 }
 
-// restartEngine recreates a database's container on its data, with its current settings.
-func (s *server) restartEngine(ctx context.Context, id string) error {
+// restartEngine recreates a database's container on its data, with its current settings,
+// recorded as one of its deployments with reason.
+func (s *server) restartEngine(ctx context.Context, id, reason string) (err error) {
+	ctx, done := s.beginOp(ctx, id, opRestart, reason)
+	defer func() { done(err) }()
 	svc, err := s.serviceByID(ctx, id)
 	if err != nil {
 		return err
@@ -80,6 +87,7 @@ func (s *server) restartEngine(ctx context.Context, id string) error {
 		s.setServiceState(ctx, id, svcFailed, err.Error())
 		return err
 	}
+	opStep(ctx, "ready")
 	return s.setServiceState(ctx, id, svcReady, "")
 }
 

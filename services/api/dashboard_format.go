@@ -7,6 +7,7 @@ package main
 import (
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -138,17 +139,26 @@ func percent(part, whole int) string {
 }
 
 // kv is a variable as the dashboard shows it; Value is empty for viewers.
-type kv struct{ Key, Value string }
+type kv struct {
+	Key, Value string
+	Secret     bool // hidden from everyone once set
+	Shown      bool // Value is filled in: not secret, and the viewer may read values
+}
 
-// visibleVars lists vars in key order, with their values only when show is set.
-func visibleVars(vars map[string]string, show bool) []kv {
+// visibleVars lists vars in key order, with their values only when show is set (the
+// viewer is a developer or above) and they aren't secret.
+func visibleVars(vars map[string]string, secret map[string]bool, show bool) []kv {
 	var out []kv
 	for _, k := range sortedKeys(vars) {
-		v := ""
-		if show {
-			v = vars[k]
+		row := kv{Key: k, Secret: secret[k]}
+		if show && !row.Secret {
+			row.Value, row.Shown = vars[k], true
 		}
-		out = append(out, kv{k, v})
+		out = append(out, row)
 	}
 	return out
 }
+
+// canReadValues reports whether the request's user may read variable values: developers
+// and above, as the API allows.
+func canReadValues(r *http.Request) bool { return need(r.Context(), roleDeveloper) == nil }

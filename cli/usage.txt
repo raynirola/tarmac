@@ -65,6 +65,7 @@ variables (values can reference others: ${{postgres.DATABASE_URL}}, ${{shared.KE
   tarmac vars set [--shared | --env-wide] KEY=value ...    set and redeploy what it affects
   tarmac vars set KEY                        the value from a hidden prompt, or stdin (< key.pem): not in the arguments
   tarmac vars set --file .env                every KEY=value in a file (- for stdin)
+  tarmac vars set --secret KEY               keep its value hidden once saved, everywhere
   tarmac vars unset [--shared | --env-wide] KEY ...
 
 databases, caches, queues and storage
