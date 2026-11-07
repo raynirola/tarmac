@@ -86,6 +86,12 @@ func (p egressPolicy) body() string {
 func (p egressPolicy) rules(w func(string, ...any)) {
 	w("echo '*mangle'")
 	w("echo ':TARMAC-MARK - [0:0]'")
+	// A container never sends from one of the node's own addresses: one that does is
+	// forging it (to plant a "reply" for a sibling container's connection), so it's
+	// dropped before anything is marked, bridged between containers or not.
+	for _, i := range containerIfaces {
+		w("echo '-A TARMAC-MARK -i %s -m addrtype --src-type LOCAL -j DROP'", i)
+	}
 	w("echo '-A TARMAC-MARK -m conntrack ! --ctstate NEW -j RETURN'")
 	for _, i := range containerIfaces {
 		w("echo '-A TARMAC-MARK -i %s -j CONNMARK --set-xmark %s'", i, policyConnMark)

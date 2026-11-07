@@ -192,9 +192,12 @@ func (s *server) confirmEmail(ctx context.Context, token string, c confirmation)
 // tokens, and its workspaces (leaveWorkspaces). It moves u's credentials epoch on, so a
 // sign-in already under way can't add a credential after, and sets u.Epoch to the new one.
 func recoverAccount(ctx context.Context, tx querier, u *User, hash string) error {
-	if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2 WHERE id = $1`, u.ID, hash); err != nil {
+	// The name too: whoever made the account chose it.
+	name, _, _ := strings.Cut(u.Email, "@")
+	if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2, name = $3 WHERE id = $1`, u.ID, hash, name); err != nil {
 		return err
 	}
+	u.Name = name
 	if _, err := tx.Exec(ctx, `UPDATE password_resets SET used_at = now() WHERE user_id = $1 AND used_at IS NULL`, u.ID); err != nil {
 		return err
 	}
@@ -232,22 +235,16 @@ const leaveWorkspacesSQL = `WITH left_ws AS (
 	SELECT (SELECT count(*) FROM suspended), (SELECT creates_workspaces OR operator FROM users WHERE id = $1)`
 
 // leaveWorkspaces takes account u, being recovered, out of every workspace it's in
-// (leaveWorkspacesSQL), and gives it a new, empty workspace if it had one of its own or
-// may create them. Whoever made the account built those workspaces or was invited into
-// them: an account with an unconfirmed address can't accept invitations (needVerified),
-// so none of its memberships came from an invitation its owner accepted. The owner
-// accepts their invitations again themselves.
+// (leaveWorkspacesSQL). Whoever made the account built those workspaces or was invited
+// into them: an account with an unconfirmed address can't accept invitations
+// (needVerified), so none of its memberships came from an invitation its owner
+// accepted. The owner accepts their invitations again themselves, and makes a new
+// workspace when they next sign in (the dashboard asks them to): not here, where a
+// request of whoever made the account, already under way, could still reach it.
 func leaveWorkspaces(ctx context.Context, tx querier, u User) error {
 	var suspended int
 	var creates bool
-	if err := tx.QueryRow(ctx, leaveWorkspacesSQL, u.ID).Scan(&suspended, &creates); err != nil {
-		return err
-	}
-	if suspended == 0 && !creates {
-		return nil
-	}
-	_, err := insertWorkspace(ctx, tx, u, u.Name+"'s workspace")
-	return err
+	return tx.QueryRow(ctx, leaveWorkspacesSQL, u.ID).Scan(&suspended, &creates)
 }
 
 // markVerified confirms u's address in tx and retires its outstanding confirmation

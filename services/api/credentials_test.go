@@ -169,29 +169,30 @@ func TestCredentialWritten(t *testing.T) {
 // when it had or may have one of its own, and signed out everywhere last, at a new epoch.
 func TestRecoverAccount(t *testing.T) {
 	for _, c := range []struct {
-		name         string
-		suspended    int
-		creates      bool
-		newWorkspace bool
+		name      string
+		suspended int
+		creates   bool
 	}{
-		{"built its own workspace", 1, true, true},
-		{"its workspace, no longer allowed to create", 1, false, true},
-		{"only in shared workspaces, may create", 0, true, true},
-		{"only invited, invite-only install", 0, false, false},
+		{"built its own workspace", 1, true},
+		{"its workspace, no longer allowed to create", 1, false},
+		{"only in shared workspaces, may create", 0, true},
+		{"only invited, invite-only install", 0, false},
 	} {
 		db := &fakeAccountDB{epoch: 2, suspended: c.suspended, creates: c.creates}
-		u := User{ID: "usr_1", Name: "Ann", Epoch: 2}
+		u := User{ID: "usr_1", Name: "a name its maker chose", Email: "ann@example.com", Epoch: 2}
 		if err := recoverAccount(context.Background(), db, &u, "bcrypt"); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		if u.Epoch != 3 {
 			t.Errorf("%s: epoch %d, want 3", c.name, u.Epoch)
 		}
-		want := []string{"UPDATE users SET password_hash", "UPDATE password_resets", "DELETE FROM user_identities", "WITH left_ws"}
-		if c.newWorkspace {
-			want = append(want, "INSERT INTO workspaces", "INSERT INTO memberships")
+		if u.Name != "ann" {
+			t.Errorf("%s: name %q, want it reset to ann", c.name, u.Name)
 		}
-		want = append(want, "UPDATE users SET credentials_epoch", "DELETE FROM sessions", "DELETE FROM api_tokens")
+		// No workspace is made here, where a request already under way could reach it:
+		// the owner makes one when they next sign in.
+		want := []string{"UPDATE users SET password_hash", "UPDATE password_resets", "DELETE FROM user_identities", "WITH left_ws",
+			"UPDATE users SET credentials_epoch", "DELETE FROM sessions", "DELETE FROM api_tokens"}
 		if len(db.sql) != len(want) {
 			t.Errorf("%s: statements %q, want %q", c.name, db.sql, want)
 			continue

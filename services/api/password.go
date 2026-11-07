@@ -85,6 +85,15 @@ func (s *server) resetPassword(ctx context.Context, token, password string) (Use
 		if err != nil {
 			return err
 		}
+		if !u.EmailVerified {
+			// Resetting proves the address, as confirming it does: for an account whose
+			// address was never confirmed, whoever made it may not be its owner, so it's
+			// recovered (recoverAccount), not just given a new password.
+			if err := recoverAccount(ctx, tx, &u, string(hash)); err != nil {
+				return err
+			}
+			return markVerified(ctx, tx, &u)
+		}
 		if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2 WHERE id = $1`, u.ID, string(hash)); err != nil {
 			return err
 		}

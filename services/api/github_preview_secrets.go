@@ -15,6 +15,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -229,6 +230,14 @@ func (s *server) releaseScrubbed(ctx context.Context, svcID string, scrub secret
 	svc, err := s.serviceByID(ctx, svcID)
 	if err != nil || svc.engineBacked() {
 		return err
+	}
+	// Its containers hold the secrets in their environment: stop them before the
+	// redeploy, so they don't keep running with them if it fails. A preview is down
+	// for the moment that takes; stopped, they aren't started again on their own.
+	for _, in := range live.Instances {
+		if err := runner.Stop(withNode(ctx, fleet.node(in.Node)), stopGrace*time.Second, in.Container); err != nil {
+			slog.Warn("stopping a preview's containers before removing its secrets", "service", svc.Name, "err", err)
+		}
 	}
 	_, err = s.startDeployment(ctx, svc, triggerSecretCleanup, "",
 		deployPlan{Scrub: &scrub, Reason: "secret variables of the protected environment it previews were removed"})

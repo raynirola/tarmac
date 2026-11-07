@@ -65,6 +65,8 @@ func TestEgressScript(t *testing.T) {
 		"-A TARMAC-FORWARD-CTR -m conntrack --ctdir REPLY -m connmark --mark " + policyConnMark + " -j RETURN",
 		"-A TARMAC-INPUT-CTR -m conntrack --ctdir REPLY -m connmark --mark " + policyConnMark + " -j RETURN",
 		"-A TARMAC-MARK -p tcp ! --syn -j RETURN",
+		"-A TARMAC-MARK -i br-+ -m addrtype --src-type LOCAL -j DROP", // no forged node addresses
+		"-A TARMAC-MARK -i docker0 -m addrtype --src-type LOCAL -j DROP",
 		`iptables -w -t mangle -C PREROUTING -j TARMAC-MARK 2>/dev/null || iptables -w -t mangle -I PREROUTING 1 -j TARMAC-MARK`,
 		`iptables -w -t mangle -C OUTPUT -j TARMAC-MARK 2>/dev/null || iptables -w -t mangle -I OUTPUT 1 -j TARMAC-MARK`,
 		"-A TARMAC-FORWARD-CTR -o br-+ -j RETURN",
@@ -146,6 +148,7 @@ type packet struct {
 	dir                 string   // conntrack direction: ORIGINAL or REPLY
 	states              []string // conntrack states: NEW, ESTABLISHED, DNAT...
 	syn                 bool     // a TCP SYN
+	srcLocal            bool     // its source is one of the node's own addresses
 	marked              bool     // its connection has policyConnMark
 }
 
@@ -214,6 +217,8 @@ func verdict(t *testing.T, rules []string, chain string, pkt *packet) string {
 				m = v == pkt.proto
 			case "--syn":
 				m = pkt.proto == "tcp" && pkt.syn
+			case "--src-type":
+				m = v == "LOCAL" && pkt.srcLocal
 			case "--dport", "--ctorigdstport":
 				m = v == strconv.Itoa(pkt.dport)
 			case "--ctdir":
@@ -235,8 +240,8 @@ func verdict(t *testing.T, rules []string, chain string, pkt *packet) string {
 		switch target {
 		case "RETURN":
 			return ""
-		case "REJECT":
-			return "REJECT"
+		case "REJECT", "DROP":
+			return target
 		case "CONNMARK":
 			pkt.marked = true
 		default:
@@ -288,6 +293,9 @@ func TestEgressRules(t *testing.T) {
 		{"a reply on a connection to the node's sshd, picked up", "TARMAC-INPUT", packet{in: "br-a1", dst: "192.168.5.15", proto: "tcp", dport: 51000, dir: "REPLY", states: est}, "REJECT", nodePicked},
 		{"a reply on one to the bridge's gateway, picked up", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "tcp", dport: 51000, dir: "REPLY", states: est}, "REJECT", nodePicked},
 		{"a reply on one to the relay host, picked up", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "192.168.64.1", proto: "tcp", dport: 15050, dir: "REPLY", states: est}, "REJECT", outsidePicked},
+		// A sibling container forges the first packet "from" the node's address on the
+		// shared bridge, to plant a marked entry the victim's replies would ride.
+		{"a reply on a connection forged from the node's address", "TARMAC-INPUT", packet{in: "br-a1", dst: "192.168.5.15", proto: "tcp", dport: 51000, dir: "REPLY", states: est}, "REJECT", &packet{in: "br-a1", proto: "tcp", srcLocal: true}},
 		{"a reply to the node's own UDP query", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "udp", dport: 41000, dir: "REPLY", states: est}, "", &packet{proto: "udp"}},
 		{"a mirror's reply to a builder", "TARMAC-FORWARD", packet{in: "br-m1", out: "docker0", dst: "172.17.0.9", proto: "tcp", dport: 41000, dir: "REPLY", states: []string{"ESTABLISHED", "DNAT"}}, "", &packet{in: "docker0", proto: "tcp", syn: true}},
 		{"a container's own connection to the node, picked up", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "tcp", dport: 22, dir: "ORIGINAL", states: est}, "REJECT", &packet{in: "br-a1", proto: "tcp"}},
@@ -315,6 +323,11 @@ func TestEgressRules(t *testing.T) {
 		if got := verdict(t, rules, c.chain, &c.pkt); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
+	}
+	// A container's packet forging one of the node's addresses is dropped outright.
+	forged := packet{in: "br-a1", proto: "udp", srcLocal: true, states: nw}
+	if got := verdict(t, rules, "TARMAC-MARK", &forged); got != "DROP" || forged.marked {
+		t.Errorf("a forged packet: %q (marked %v), want it dropped unmarked", got, forged.marked)
 	}
 	// Only a connection's first packet marks it.
 	late := packet{proto: "tcp", syn: true, states: est}
