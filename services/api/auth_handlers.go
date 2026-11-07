@@ -183,7 +183,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 // respondWithToken makes an API token named tokenName for u and responds with it, u and
 // u's workspaces.
 func (s *server) respondWithToken(w http.ResponseWriter, r *http.Request, u User, tokenName string, status int) {
-	_, token, err := s.createAPIToken(r.Context(), u.ID, tokenName)
+	_, token, err := s.createAPIToken(r.Context(), u, tokenName)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -260,7 +260,7 @@ func (s *server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, _ := principalFrom(r.Context())
-	id, token, err := s.createAPIToken(r.Context(), p.User.ID, req.Name)
+	id, token, err := s.createAPIToken(r.Context(), p.User, req.Name)
 	if err != nil {
 		writeErr(w, err)
 		return

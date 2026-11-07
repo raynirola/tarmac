@@ -67,13 +67,15 @@ const (
 )
 
 // User is an account. EmailVerified is whether its owner has proved they control Email
-// (a confirmation link, a password reset, or GitHub's verified primary email).
+// (a confirmation link, a password reset, or GitHub's verified primary email). Epoch is
+// its credentials epoch when it was read (credentials.go).
 type User struct {
 	ID            string    `json:"id"`
 	Email         string    `json:"email"`
 	Name          string    `json:"name"`
 	EmailVerified bool      `json:"email_verified"`
 	CreatedAt     time.Time `json:"created_at"`
+	Epoch         int64     `json:"-"`
 }
 
 // needVerified refuses what an account with an unconfirmed email may not do: accepting

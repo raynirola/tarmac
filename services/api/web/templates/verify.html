@@ -1,7 +1,7 @@
 {{define "content"}}<div class="auth">
 {{if .Done}}<h1>Email confirmed</h1>
 <p class="flash">{{.Done}} is confirmed.</p>
-{{if .Recovered}}<p>Your new password is set, and this account was signed out everywhere else. If you didn't create it yourself, check its workspace's members, projects and notifications before you use it.</p>{{end}}
+{{if .Recovered}}<p>Your new password is set, and this account was signed out everywhere else. It's no longer in the workspaces it was in before you confirmed, so nothing someone else set up comes with it; you start with an empty workspace.</p>{{end}}
 <p class="muted">Invited to a workspace? Open the invitation link again to join it.</p>
 <p><a href="/">Continue</a></p>
 {{else if .Pending}}<h1>Confirm your email</h1>
@@ -10,7 +10,7 @@
 {{else if .Mine}}<h1>Confirm your email</h1>
 <form method="post" action="/verify/{{.Token}}"><button class="primary">Confirm my email</button></form>
 {{else}}<h1>Confirm your email</h1>
-<p class="muted">To confirm {{.Email}}, <a href="{{.SignIn}}">sign in to its account</a>, or choose a new password for it here. Choosing one signs the account out everywhere else and revokes its API tokens.</p>
+<p class="muted">To confirm {{.Email}}, <a href="{{.SignIn}}">sign in to its account</a>, or choose a new password for it here. Choosing one signs the account out everywhere else, revokes its API tokens, and takes it out of the workspaces it's in.</p>
 {{if .Err}}<p class="err">{{.Err}}</p>{{end}}
 <form method="post" action="/verify/{{.Token}}">
   <label>New password (10+ characters)<input name="password" type="password" autocomplete="new-password" minlength="10" required autofocus></label>

@@ -35,13 +35,15 @@ func (s *server) hasPassword(ctx context.Context, userID string) (bool, error) {
 // changePassword checks the current password (unless the account has none, like one made
 // with GitHub), and signs the user out everywhere but the request making the change:
 // every dashboard session other than keepSession (a session's secret) ends, and every
-// API token other than keepToken (a token's ID) is revoked. Empty keeps none.
-func (s *server) changePassword(ctx context.Context, userID, current, password, keepSession, keepToken string) error {
+// API token other than keepToken (a token's ID) is revoked. Empty keeps none. u is the
+// account as the request was authenticated: if it was signed out everywhere since, the
+// change is refused (errCredentialsChanged).
+func (s *server) changePassword(ctx context.Context, u User, current, password, keepSession, keepToken string) error {
 	if len(password) < minPasswordLen {
 		return badRequestf("passwords are at least %d characters", minPasswordLen)
 	}
 	var hash string
-	if err := s.db.QueryRow(ctx, `SELECT COALESCE(password_hash, '') FROM users WHERE id = $1`, userID).Scan(&hash); err != nil {
+	if err := s.db.QueryRow(ctx, `SELECT COALESCE(password_hash, '') FROM users WHERE id = $1`, u.ID).Scan(&hash); err != nil {
 		return err
 	}
 	if hash != "" && bcrypt.CompareHashAndPassword([]byte(hash), []byte(current)) != nil {
@@ -52,10 +54,11 @@ func (s *server) changePassword(ctx context.Context, userID, current, password, 
 		return err
 	}
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2 WHERE id = $1`, userID, string(newHash)); err != nil {
+		if err := setPassword(ctx, tx, u, string(newHash)); err != nil {
 			return err
 		}
-		return signOutEverywhere(ctx, tx, userID, keepSession, keepToken)
+		_, err := signOutEverywhere(ctx, tx, u.ID, keepSession, keepToken)
+		return err
 	})
 }
 
@@ -98,7 +101,7 @@ func (s *server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	if p.TokenID == "" {
 		keepSession = requestSession(r)
 	}
-	if err := s.changePassword(r.Context(), p.User.ID, req.Current, req.Password, keepSession, p.TokenID); err != nil {
+	if err := s.changePassword(r.Context(), p.User, req.Current, req.Password, keepSession, p.TokenID); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -147,7 +150,7 @@ func (s *server) actionUpdateProfile(w http.ResponseWriter, r *http.Request) {
 // the current dashboard session and signing out the others.
 func (s *server) actionChangePassword(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
-	err := s.changePassword(r.Context(), p.User.ID, r.FormValue("current"), r.FormValue("password"), requestSession(r), "")
+	err := s.changePassword(r.Context(), p.User, r.FormValue("current"), r.FormValue("password"), requestSession(r), "")
 	if err == nil {
 		s.auditAs(r, p.User, "", "account.password_changed", p.User.Email, http.StatusOK, nil)
 	}

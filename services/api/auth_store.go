@@ -52,7 +52,7 @@ func (s *server) authenticateUser(ctx context.Context, email, password string) (
 	var u User
 	var hash string
 	err := s.db.QueryRow(ctx, `SELECT `+userColumns+`, COALESCE(password_hash, '') FROM users WHERE email = $1`,
-		strings.ToLower(strings.TrimSpace(email))).Scan(&u.ID, &u.Email, &u.Name, &u.EmailVerified, &u.CreatedAt, &hash)
+		strings.ToLower(strings.TrimSpace(email))).Scan(append(scanUser(&u), &hash)...)
 	if errors.Is(err, pgx.ErrNoRows) || hash == "" { // no account, or one without a password
 		bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
 		return User{}, errBadLogin
@@ -73,22 +73,21 @@ func (s *server) authenticateUser(ctx context.Context, email, password string) (
 // errBadLogin is the one answer to a failed sign-in, whatever failed.
 var errBadLogin = &apiError{http.StatusUnauthorized, "wrong email or password"}
 
-// createSession starts a dashboard session for a user, lasting sessionLifetime, and
-// returns its secret token (only its hash is stored).
-func (s *server) createSession(ctx context.Context, userID string) (string, error) {
+// createSession starts a dashboard session for u, lasting sessionLifetime, and returns
+// its secret token (only its hash is stored). It's refused (errCredentialsChanged) if u
+// was signed out everywhere since it was read.
+func (s *server) createSession(ctx context.Context, u User) (string, error) {
 	token, hash := newSecret("tms_")
-	_, err := s.db.Exec(ctx, `INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)`,
-		hash, userID, time.Now().Add(sessionLifetime))
-	return token, err
+	return token, insertSession(ctx, s.db, u, hash, time.Now().Add(sessionLifetime))
 }
 
-// createAPIToken makes a named API token for a user and returns its ID and secret
-// (only its hash is stored).
-func (s *server) createAPIToken(ctx context.Context, userID, name string) (id, token string, err error) {
+// createAPIToken makes a named API token for u and returns its ID and secret (only its
+// hash is stored). It's refused (errCredentialsChanged) if u was signed out everywhere
+// since it was read.
+func (s *server) createAPIToken(ctx context.Context, u User, name string) (id, token string, err error) {
 	token, hash := newSecret("tarmac_")
 	id = "tok_" + newID()
-	_, err = s.db.Exec(ctx, `INSERT INTO api_tokens (id, user_id, name, token_hash) VALUES ($1, $2, $3, $4)`, id, userID, name, hash)
-	return id, token, err
+	return id, token, insertAPIToken(ctx, s.db, u, id, name, hash)
 }
 
 // userForRequest finds the user behind a bearer token or session cookie, and says how
@@ -101,7 +100,7 @@ func (s *server) userForRequest(r *http.Request) (User, string, string, error) {
 		err := s.db.QueryRow(r.Context(),
 			`UPDATE api_tokens t SET last_used_at = now() FROM users u
 			 WHERE t.token_hash = $1 AND u.id = t.user_id RETURNING `+userColumnsU+`, t.id`,
-			hashSecret(strings.TrimPrefix(auth, "Bearer "))).Scan(&u.ID, &u.Email, &u.Name, &u.EmailVerified, &u.CreatedAt, &tokenID)
+			hashSecret(strings.TrimPrefix(auth, "Bearer "))).Scan(append(scanUser(&u), &tokenID)...)
 		via := "api"
 		if strings.HasPrefix(r.UserAgent(), "tarmac-cli") {
 			via = "cli"
@@ -121,13 +120,13 @@ func (s *server) userForRequest(r *http.Request) (User, string, string, error) {
 // The columns a User is read from, in scanUser's order: from users, and from users
 // aliased u.
 const (
-	userColumns  = `id, email, name, email_verified, created_at`
-	userColumnsU = `u.id, u.email, u.name, u.email_verified, u.created_at`
+	userColumns  = `id, email, name, email_verified, created_at, credentials_epoch`
+	userColumnsU = `u.id, u.email, u.name, u.email_verified, u.created_at, u.credentials_epoch`
 )
 
 // scanUser is where to scan userColumns into.
 func scanUser(u *User) []any {
-	return []any{&u.ID, &u.Email, &u.Name, &u.EmailVerified, &u.CreatedAt}
+	return []any{&u.ID, &u.Email, &u.Name, &u.EmailVerified, &u.CreatedAt, &u.Epoch}
 }
 
 // workspacesFor lists the workspaces a user is a member of, oldest first, with their

@@ -67,7 +67,7 @@ func safeNext(next string) string {
 
 // startSession signs u in: it creates a session and sets its cookie on w.
 func (s *server) startSession(w http.ResponseWriter, r *http.Request, u User) error {
-	token, err := s.createSession(r.Context(), u.ID)
+	token, err := s.createSession(r.Context(), u)
 	if err != nil {
 		return err
 	}
@@ -390,7 +390,7 @@ func (s *server) actionCreateToken(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = "token " + time.Now().UTC().Format("2006-01-02")
 	}
-	_, token, err := s.createAPIToken(r.Context(), p.User.ID, name)
+	_, token, err := s.createAPIToken(r.Context(), p.User, name)
 	if err != nil {
 		pageErr(w, err)
 		return
