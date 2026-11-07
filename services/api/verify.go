@@ -12,8 +12,10 @@
 // with another person's email before they do. So a link confirms plainly only for
 // someone signed in as its account. Anyone else who opens it (the address's owner) must
 // choose a new password, and confirming then signs the account out everywhere, so a
-// stranger who made it loses it (confirmRule). Confirming never joins workspaces; the
-// owner accepts invitations themselves.
+// stranger who made it loses it (confirmRule). It also takes the account out of every
+// workspace it's in, since whoever made it built or joined them, and gives the owner an
+// empty workspace of their own instead (leaveWorkspaces). Confirming never joins
+// workspaces; the owner accepts invitations themselves.
 //
 // The confirmation page asks for a click rather than confirming on GET, so a mail
 // scanner that opens links can't confirm an address for someone else. How many
@@ -46,7 +48,7 @@ var errBadVerification = notFoundf("that confirmation link doesn't exist, was us
 // errConfirmNeedsPassword asks someone who isn't signed in as a link's account for the
 // new password that confirming without signing in takes.
 var errConfirmNeedsPassword = &apiError{http.StatusForbidden,
-	"sign in as the account this link is for to confirm it, or choose a new password for that account (which signs it out everywhere else)"}
+	"sign in as the account this link is for to confirm it, or choose a new password for that account (which signs it out everywhere else and takes it out of its workspaces)"}
 
 // verification is a stored confirmation link, read when someone uses it.
 type verification struct {
@@ -146,8 +148,8 @@ func (s *server) linkAccount(ctx context.Context, token string) (User, error) {
 }
 
 // confirmEmail uses a confirmation token as c may (confirmRule): it confirms the
-// account's address and retires its links. When recovered, it has also set c's new
-// password, retired the account's reset links, and signed it out everywhere.
+// account's address and retires its links. When recovered, it has also recovered the
+// account for c (recoverAccount).
 func (s *server) confirmEmail(ctx context.Context, token string, c confirmation) (u User, recovered bool, err error) {
 	var hash []byte
 	if c.NewPassword != "" && len(c.NewPassword) >= minPasswordLen {
@@ -180,21 +182,72 @@ func (s *server) confirmEmail(ctx context.Context, token string, c confirmation)
 		if !recovered {
 			return nil
 		}
-		return recoverAccount(ctx, tx, u.ID, string(hash))
+		return recoverAccount(ctx, tx, &u, string(hash))
 	})
 	return u, recovered, err
 }
 
-// recoverAccount gives account userID a new password (its bcrypt hash), in tx, and
-// takes away every other way into it: its reset links, sessions and API tokens.
-func recoverAccount(ctx context.Context, tx pgx.Tx, userID, hash string) error {
-	if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2 WHERE id = $1`, userID, hash); err != nil {
+// recoverAccount gives account u a new password (its bcrypt hash), in tx, and takes away
+// everything whoever made it kept: its reset links, GitHub sign-in, sessions and API
+// tokens, and its workspaces (leaveWorkspaces). It moves u's credentials epoch on, so a
+// sign-in already under way can't add a credential after, and sets u.Epoch to the new one.
+func recoverAccount(ctx context.Context, tx querier, u *User, hash string) error {
+	if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2 WHERE id = $1`, u.ID, hash); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE password_resets SET used_at = now() WHERE user_id = $1 AND used_at IS NULL`, userID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE password_resets SET used_at = now() WHERE user_id = $1 AND used_at IS NULL`, u.ID); err != nil {
 		return err
 	}
-	return signOutEverywhere(ctx, tx, userID, "", "")
+	if _, err := tx.Exec(ctx, `DELETE FROM user_identities WHERE user_id = $1`, u.ID); err != nil {
+		return err
+	}
+	if err := leaveWorkspaces(ctx, tx, *u); err != nil {
+		return err
+	}
+	var err error
+	u.Epoch, err = signOutEverywhere(ctx, tx, u.ID, "", "")
+	return err
+}
+
+// leaveWorkspacesSQL takes account $1 out of every workspace it's in. Those it leaves
+// with no members are suspended: nobody sees them any more, and their GitHub
+// installations, notification channels and pending invitations go, so nothing more
+// is deployed or sent from them. It answers how many were suspended, and whether the
+// account may have a workspace of its own (it's allowed to create them, or is an
+// operator).
+const leaveWorkspacesSQL = `WITH left_ws AS (
+		DELETE FROM memberships WHERE user_id = $1 RETURNING workspace_id
+	), suspended AS (
+		UPDATE workspaces w SET suspended_at = now()
+		WHERE w.id IN (SELECT workspace_id FROM left_ws)
+		  AND NOT EXISTS (SELECT 1 FROM memberships m WHERE m.workspace_id = w.id AND m.user_id <> $1)
+		RETURNING w.id
+	), gh AS (
+		DELETE FROM github_installations WHERE workspace_id IN (SELECT id FROM suspended)
+	), channels AS (
+		DELETE FROM notification_channels WHERE workspace_id IN (SELECT id FROM suspended)
+	), invites AS (
+		DELETE FROM invitations WHERE workspace_id IN (SELECT id FROM suspended) AND accepted_at IS NULL
+	)
+	SELECT (SELECT count(*) FROM suspended), (SELECT creates_workspaces OR operator FROM users WHERE id = $1)`
+
+// leaveWorkspaces takes account u, being recovered, out of every workspace it's in
+// (leaveWorkspacesSQL), and gives it a new, empty workspace if it had one of its own or
+// may create them. Whoever made the account built those workspaces or was invited into
+// them: an account with an unconfirmed address can't accept invitations (needVerified),
+// so none of its memberships came from an invitation its owner accepted. The owner
+// accepts their invitations again themselves.
+func leaveWorkspaces(ctx context.Context, tx querier, u User) error {
+	var suspended int
+	var creates bool
+	if err := tx.QueryRow(ctx, leaveWorkspacesSQL, u.ID).Scan(&suspended, &creates); err != nil {
+		return err
+	}
+	if suspended == 0 && !creates {
+		return nil
+	}
+	_, err := insertWorkspace(ctx, tx, u, u.Name+"'s workspace")
+	return err
 }
 
 // markVerified confirms u's address in tx and retires its outstanding confirmation

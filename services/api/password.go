@@ -94,28 +94,10 @@ func (s *server) resetPassword(ctx context.Context, token, password string) (Use
 		if err := markVerified(ctx, tx, &u); err != nil {
 			return err
 		}
-		return signOutEverywhere(ctx, tx, u.ID, "", "")
+		u.Epoch, err = signOutEverywhere(ctx, tx, u.ID, "", "")
+		return err
 	})
 	return u, err
-}
-
-// signOutEverywhere ends a user's dashboard sessions and revokes their API tokens, all
-// but keepSession (a session's secret) and keepToken (a token's ID), when given.
-func signOutEverywhere(ctx context.Context, tx pgx.Tx, userID, keepSession, keepToken string) error {
-	if _, err := tx.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2`, userID, keepHash(keepSession)); err != nil {
-		return err
-	}
-	_, err := tx.Exec(ctx, `DELETE FROM api_tokens WHERE user_id = $1 AND id <> $2`, userID, keepToken)
-	return err
-}
-
-// keepHash is the stored hash of a session to keep, or "" (which no session has) to
-// keep none.
-func keepHash(session string) string {
-	if session == "" {
-		return ""
-	}
-	return hashSecret(session)
 }
 
 // handleForgotPassword takes {"email"} and always answers 202.

@@ -38,30 +38,36 @@ type Invitation struct {
 }
 
 // createWorkspace makes a workspace owned by u, with a slug derived from its name.
-func (s *server) createWorkspace(ctx context.Context, u User, name string) (Workspace, error) {
+func (s *server) createWorkspace(ctx context.Context, u User, name string) (w Workspace, err error) {
+	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		w, err = insertWorkspace(ctx, tx, u, name)
+		return err
+	})
+	return w, err
+}
+
+// insertWorkspace makes a workspace owned by u in tx, with a slug derived from its name.
+func insertWorkspace(ctx context.Context, tx querier, u User, name string) (Workspace, error) {
 	name = strings.TrimSpace(name)
 	base := slugify(name)
 	if base == "" {
 		base = "workspace"
 	}
 	w := Workspace{ID: "ws_" + newID(), Name: name, Role: "owner"}
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		for attempt := 0; ; attempt++ {
-			w.Slug = base
-			if attempt > 0 {
-				w.Slug = base + "-" + newID()[:4]
-			}
-			tag, err := tx.Exec(ctx, `INSERT INTO workspaces (id, slug, name) VALUES ($1, $2, $3) ON CONFLICT (slug) DO NOTHING`, w.ID, w.Slug, w.Name)
-			if err != nil {
-				return err
-			}
-			if tag.RowsAffected() == 1 {
-				break
-			}
+	for attempt := 0; ; attempt++ {
+		w.Slug = base
+		if attempt > 0 {
+			w.Slug = base + "-" + newID()[:4]
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO memberships (workspace_id, user_id, role) VALUES ($1, $2, 'owner')`, w.ID, u.ID)
-		return err
-	})
+		tag, err := tx.Exec(ctx, `INSERT INTO workspaces (id, slug, name) VALUES ($1, $2, $3) ON CONFLICT (slug) DO NOTHING`, w.ID, w.Slug, w.Name)
+		if err != nil {
+			return w, err
+		}
+		if tag.RowsAffected() == 1 {
+			break
+		}
+	}
+	_, err := tx.Exec(ctx, `INSERT INTO memberships (workspace_id, user_id, role) VALUES ($1, $2, 'owner')`, w.ID, u.ID)
 	return w, err
 }
 
