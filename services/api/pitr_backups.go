@@ -8,10 +8,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 )
@@ -29,7 +29,7 @@ func (s *server) baseBackups(ctx context.Context, svc Service, archive map[strin
 	pit, _ := pointInTime(svc)
 	out, err := s.withArchiver(ctx, svc, archive, pit.ListBackups())
 	if err != nil {
-		if strings.Contains(err.Error(), "No backups found") {
+		if errors.Is(err, errNoBaseBackups) {
 			return nil, nil
 		}
 		return nil, err

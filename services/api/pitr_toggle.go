@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 )
@@ -53,7 +54,7 @@ func (s *server) applyPITRChange(svc Service, on bool) {
 		slog.Error("turning on point-in-time restore; turning it back off", "service", svc.Name, "err", err)
 		s.db.Exec(ctx, `UPDATE services SET pitr = false, pitr_since = NULL WHERE id = $1`, svc.ID)
 		if rerr := s.restartEngine(ctx, svc.ID, "point-in-time restore couldn't be turned on: turning it back off"); rerr == nil {
-			s.setServiceState(ctx, svc.ID, svcReady, "point-in-time restore couldn't be turned on: "+err.Error())
+			s.setServiceState(ctx, svc.ID, svcReady, "point-in-time restore couldn't be turned on; try again in a few minutes")
 		}
 		return
 	}
@@ -84,6 +85,7 @@ func (s *server) restartEngine(ctx context.Context, id, reason string) (err erro
 	}
 	runner.Remove(ctx, engineContainer(svc))
 	if err := s.startEngine(ctx, svc); err != nil {
+		err = errors.New(publicError(err)) // one reference for the service, the log and the record
 		s.setServiceState(ctx, id, svcFailed, err.Error())
 		return err
 	}

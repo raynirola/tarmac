@@ -109,7 +109,7 @@ func (s *server) releasePendingCommit(ctx context.Context, id, sha string, ok bo
 		details["deployment"] = d.ID
 	}
 	if err != nil {
-		details["error"] = err.Error()
+		details["error"] = publicError(err)
 	}
 	s.auditSystem(svc.env.project.WorkspaceID, "github.push", target, details)
 	return nil

@@ -93,7 +93,7 @@ func (s *server) handleShell(w http.ResponseWriter, r *http.Request) {
 	if !tty {
 		cmd.Stdout, cmd.Stderr = conn, conn
 		if err := cmd.Run(); err != nil {
-			fmt.Fprintf(conn, "\r\n[tarmac] %v\r\n", err)
+			fmt.Fprintf(conn, "\r\n[tarmac] %s\r\n", shellError(err))
 		}
 		return
 	}
@@ -101,7 +101,7 @@ func (s *server) handleShell(w http.ResponseWriter, r *http.Request) {
 	cols, _ := strconv.Atoi(r.URL.Query().Get("cols"))
 	f, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: uint16(max(rows, 24)), Cols: uint16(max(cols, 80))})
 	if err != nil {
-		fmt.Fprintf(conn, "[tarmac] %v\r\n", err)
+		fmt.Fprintf(conn, "[tarmac] %s\r\n", platformFault("starting a shell: "+err.Error()))
 		return
 	}
 	defer f.Close()
@@ -138,13 +138,25 @@ func (s *server) execCommand(ctx context.Context, svc Service, command string) (
 	case ctx.Err() != nil:
 		return string(out), -1, fmt.Errorf("timed out after %s", execTimeout)
 	}
-	return string(out), 0, err
+	if err != nil {
+		return string(out), 0, errors.New(platformFault("running a console command: " + err.Error()))
+	}
+	return string(out), 0, nil
+}
+
+// shellError is how a finished shell's error reads in the user's terminal: the
+// command's own exit status, or the plain platform message for anything else.
+func shellError(err error) string {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return err.Error()
+	}
+	return platformFault("running a shell: " + err.Error())
 }
 
 // handleCA serves the edge router's local CA certificate, for trusting its HTTPS.
 func (s *server) handleCA(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/x-pem-file")
-	w.Header().Set("X-CA-File", s.caFile)
 	http.ServeFile(w, r, s.caFile)
 }
 
@@ -154,7 +166,7 @@ func (s *server) handleCA(w http.ResponseWriter, r *http.Request) {
 func guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if host := requestHost(r); host != "localhost" && host != "127.0.0.1" && host != "::1" && !dashboardHosts[host] {
-			http.Error(w, "tarmac API: open it as localhost, or as one of DASHBOARD_HOSTS", http.StatusForbidden)
+			http.Error(w, "tarmac: this address isn't served here", http.StatusForbidden)
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {

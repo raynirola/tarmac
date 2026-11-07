@@ -49,7 +49,7 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 	if err := s.setStatus(ctx, d.ID, statusDeploying, ""); err != nil {
 		return err
 	}
-	log.step("deploying %s", image) // where the dashboard splits the build log from the deploy log
+	log.step("deploying image %s", shownImage(image)) // where the dashboard splits the build log from the deploy log
 	envFile, cleanup, err := writeEnvFile(cfg.Variables)
 	if err != nil {
 		return err
@@ -67,6 +67,18 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 		return s.readyScheduledJob(ctx, d, ro, log)
 	}
 	return s.rollOut(ctx, d, ro, log)
+}
+
+// shownImage names an image in a deployment's log: one tarmac built by the deployment
+// that built it, one from a registry by its own name.
+func shownImage(image string) string {
+	if builtHere(image) {
+		if _, deployment, ok := strings.Cut(image, ":"); ok {
+			return "built by deployment " + deployment
+		}
+		return "built from your source"
+	}
+	return image
 }
 
 // resolveDeployConfig is the config deployment d runs with, saved on it: the plan's
@@ -118,7 +130,7 @@ func (s *server) deployImage(ctx context.Context, d Deployment, svc Service, pla
 		image, err = s.reuseLiveImage(ctx, d, svc, log)
 	case plan.Pull: // the reason line says which image
 	default:
-		log.step("restoring image %s and the configuration of deployment %s", image, d.RollbackOf)
+		log.step("restoring image %s and the configuration of deployment %s", shownImage(image), d.RollbackOf)
 	}
 	if err != nil {
 		return "", err
@@ -155,7 +167,7 @@ func (s *server) reuseLiveImage(ctx context.Context, d Deployment, svc Service, 
 	if err != nil {
 		return "", fmt.Errorf("finding the live image to redeploy: %w", err)
 	}
-	log.step("reusing image %s", live.Image)
+	log.step("reusing image %s", shownImage(live.Image))
 	// The image came from the live deployment's source, so this one can be rebuilt
 	// or promoted from it too.
 	if _, err := s.db.Exec(ctx, `UPDATE deployments SET source_key = $2 WHERE id = $1 AND source_key = ''`, d.ID, live.SourceKey); err != nil {
@@ -169,16 +181,16 @@ func (s *server) reuseLiveImage(ctx context.Context, d Deployment, svc Service, 
 // live deployment they replace.
 func (s *server) prepareRollout(ctx context.Context, svc Service, image, container, envFile string, cfg *DeployConfig, log deployLog) (*deployRollout, error) {
 	if err := ensureEnvNetwork(ctx, svc.env); err != nil {
-		return nil, fmt.Errorf("creating environment network: %w", err)
+		return nil, infra(fmt.Errorf("creating environment network: %w", err))
 	}
 	replicas := max(svc.Replicas, 1)
 	placement, err := s.placeReplicas(ctx, svc, replicas)
 	if err != nil {
-		return nil, err
+		return nil, infra(err)
 	}
 	vols, err := s.prepareVolumes(withNode(ctx, placement[0]), svc)
 	if err != nil {
-		return nil, fmt.Errorf("preparing volumes: %w", err)
+		return nil, infra(fmt.Errorf("preparing volumes: %w", err))
 	}
 	if err := ensureImageOnNodes(ctx, placement, image, log); err != nil {
 		return nil, err
@@ -295,7 +307,7 @@ func (s *server) startRolloutReplicas(ctx context.Context, d Deployment, ro *dep
 		case <-time.After(time.Duration(attempt) * 3 * time.Second):
 		}
 		if ro.placement, err = s.placeReplicas(ctx, ro.svc, ro.replicas); err != nil {
-			return nil, err
+			return nil, infra(err)
 		}
 		if err := ensureImageOnNodes(ctx, ro.placement, ro.image, log); err != nil {
 			return nil, err

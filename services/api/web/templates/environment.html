@@ -69,7 +69,7 @@
 {{range .Volumes}}<tr><td><strong>{{.Name}}</strong>{{if not .SizeMB}} <span class="type">managed</span>{{end}}<code class="mount-sub">{{.Path}}</code></td>
   <td><a class="svc-name" href="/p/{{$.Project.Name}}/{{$.Env.Name}}/{{.Service}}{{if .SizeMB}}#volumes{{end}}">{{.Service}}</a></td>
   <td class="mount"><code>{{.Path}}</code></td><td class="usage-cell">{{template "meter" .}}</td></tr>{{end}}</table></div>
-<p class="muted">Apps, workers and jobs get volumes from their Settings, or when they're created; databases, caches and queues keep their data on volumes their engine manages. Usage is measured every few minutes, and on every pass once a volume is 75% full.</p>
+<p class="muted">Apps, workers and jobs get volumes from their Settings, or when they're created; databases, caches and queues keep their data on volumes their engine manages. Usage is measured every few minutes.</p>
 {{else}}<div class="card empty"><p class="muted">No volumes in {{.Env.Name}}. Add one to a service for files that should outlive a deploy, like uploads or SQLite databases.</p></div>{{end}}
 </section>
 <section class="tab" data-tab="vars">

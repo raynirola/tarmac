@@ -82,13 +82,9 @@ func pullImage(ctx context.Context, n *node, image string, log io.Writer) error 
 		return fmt.Errorf("image %s wasn't found (is it public, and is the tag right?)", image)
 	}
 	if err != nil {
-		return infra(fmt.Errorf("pulling %s on %s: %w", image, n.ID, err))
+		return infra(fmt.Errorf("pulling %s: %w", image, err))
 	}
-	where := ""
-	if n.remote() {
-		where = " on " + n.ID
-	}
-	fmt.Fprintf(log, "==> pulled %s%s in %s\n", image, where, time.Since(start).Round(100*time.Millisecond))
+	fmt.Fprintf(log, "==> pulled %s in %s\n", image, time.Since(start).Round(100*time.Millisecond))
 	return nil
 }
 

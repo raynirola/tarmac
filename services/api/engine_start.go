@@ -35,7 +35,7 @@ func (s *server) startEngine(ctx context.Context, svc Service) error {
 	if err != nil {
 		return err
 	}
-	opStep(ctx, "starting %s %s (image %s)", l.e.Name(), svc.Version, l.spec.Image)
+	opStep(ctx, "starting %s %s", l.e.Name(), svc.Version)
 	if l.recovering != nil {
 		opNote(ctx, "recovering its data from a backup first, which can take a while")
 	}
@@ -59,7 +59,7 @@ func (s *server) startEngine(ctx context.Context, svc Service) error {
 	ctx = withNode(ctx, n)
 	if strings.HasPrefix(l.spec.Image, "tarmac/") { // built here (the point-in-time archiver); a node pulls public images itself
 		if err := ensureImage(ctx, n, l.spec.Image, io.Discard); err != nil {
-			return err
+			return infra(err) // tarmac's own image, not the user's
 		}
 	}
 	return s.runEngineContainer(ctx, svc, l, n, envFile, used)
@@ -109,7 +109,7 @@ func (s *server) runEngineContainer(ctx context.Context, svc Service, l engineLa
 			CPU:     cpu, MemoryMB: mem, ExtraHosts: l.spec.ExtraHosts}
 		var out bytes.Buffer
 		if runErr = runner.Start(ctx, inst, &out); runErr == nil {
-			opNote(ctx, "container started")
+			opNote(ctx, "started")
 			if err := s.setServiceContainer(ctx, svc.ID, container, port); err != nil {
 				return err
 			}
@@ -117,7 +117,7 @@ func (s *server) runEngineContainer(ctx context.Context, svc Service, l engineLa
 		}
 		runErr = fmt.Errorf("%w: %s", runErr, bytes.TrimSpace(out.Bytes()))
 	}
-	return fmt.Errorf("starting container: %w", runErr)
+	return infra(fmt.Errorf("starting container: %w", runErr))
 }
 
 // setUpStartedEngine waits for a just-started container to accept connections, finishes
@@ -163,7 +163,7 @@ func applyStartSettings(ctx context.Context, svc Service, l engineLaunch, contai
 	if out, err := runner.ExecOutput(ctx, container, r.PendingRestart(svc.Credentials)); err == nil && out == "t" {
 		opStep(ctx, "restarting once for settings it reads at startup")
 		if err := runner.Restart(ctx, container); err != nil {
-			return fmt.Errorf("restarting for settings: %w", err)
+			return infra(fmt.Errorf("restarting for settings: %w", err))
 		}
 		if err := waitFor(ctx, container, l.e.ReadyCheck(svc.Credentials), l.ready); err != nil {
 			return err
@@ -187,7 +187,7 @@ func waitFor(ctx context.Context, container string, check []string, timeout time
 		}
 		st, err := runner.State(ctx, container)
 		if err != nil {
-			return err
+			return infra(err)
 		}
 		if st.Status == "exited" || st.Status == "dead" {
 			var logs bytes.Buffer

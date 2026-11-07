@@ -139,7 +139,7 @@ func (s *server) applyEngineSettings(ctx context.Context, svc Service) (err erro
 	ctx, done := s.beginOp(ctx, svc.ID, opSettings, "")
 	defer func() { done(err) }()
 	if cmds := conf.ApplyCommands(svc.Credentials, engines.Effective(e, svc.SettingOverrides)); cmds != nil {
-		opStep(ctx, "applying the settings to the running server")
+		opStep(ctx, "applying the settings to the running database")
 		if err := runInContainer(ctx, svc.Container, cmds); err != nil {
 			return err
 		}
@@ -151,13 +151,14 @@ func (s *server) applyEngineSettings(ctx context.Context, svc Service) (err erro
 		opNote(ctx, "applied without a restart")
 		return nil
 	}
-	opStep(ctx, "recreating its container on the same data, to apply them")
+	opStep(ctx, "restarting it on the same data, to apply them")
 	slog.Info("recreating to apply settings", "service", svc.Name)
 	if err := s.setServiceState(ctx, svc.ID, svcProvisioning, ""); err != nil {
 		return err
 	}
 	runner.Remove(ctx, engineContainer(svc))
 	if err := s.startEngine(ctx, svc); err != nil {
+		err = errors.New(publicError(err)) // one reference for the service, the log and the record
 		s.setServiceState(ctx, svc.ID, svcFailed, err.Error())
 		return err
 	}
@@ -172,12 +173,13 @@ func (s *server) restartForSettings(ctx context.Context, svc Service, e engines.
 	if err := s.setServiceState(ctx, svc.ID, svcProvisioning, "restarting to apply settings"); err != nil {
 		return err
 	}
-	err := runner.Restart(ctx, svc.Container)
+	err := infra(runner.Restart(ctx, svc.Container))
 	if err == nil {
 		err = waitFor(ctx, svc.Container, e.ReadyCheck(svc.Credentials), engineReadyTimeout)
 	}
 	if err != nil {
-		s.setServiceState(ctx, svc.ID, svcFailed, "restarting to apply settings: "+err.Error())
+		err = errors.New(publicError(err)) // one reference for the service, the log and the record
+		s.setServiceState(ctx, svc.ID, svcFailed, "couldn't restart to apply the settings: "+err.Error())
 		return err
 	}
 	return s.setServiceState(ctx, svc.ID, svcReady, "")
@@ -188,7 +190,8 @@ func runInContainer(ctx context.Context, container string, cmds [][]string) erro
 	for _, cmd := range cmds {
 		var out bytes.Buffer
 		if err := runner.Exec(ctx, container, cmd, &out); err != nil {
-			return fmt.Errorf("%s: %w: %s", strings.Join(engines.Redact(cmd), " "), err, strings.TrimSpace(out.String()))
+			// The command and its output are tarmac's own: the server log has them, the user a reference.
+			return infra(fmt.Errorf("%s: %w: %s", strings.Join(engines.Redact(cmd), " "), err, strings.TrimSpace(out.String())))
 		}
 	}
 	return nil
@@ -285,14 +288,14 @@ func (s *server) startReplica(ctx context.Context, svc Service, rep engines.Repl
 	if !ok {
 		nodes, err := fleet.placeOn(svc.env.Cluster, 1)
 		if err != nil {
-			return err
+			return infra(err)
 		}
 		n = nodes[0]
 	}
 	ctx = withNode(ctx, n)
 	labels := []string{"tarmac.service=" + svc.ID, "tarmac.replica-of=" + svc.ID, "tarmac.replica=" + strconv.Itoa(i)}
 	if err := runner.CreateVolume(ctx, volume, labels...); err != nil {
-		return err
+		return infra(err)
 	}
 	cpu, mem := svc.limits()
 	inst := InstanceSpec{Name: name, Image: spec.Image, Entrypoint: spec.Entrypoint, Command: spec.Args, EnvFile: envFile,
@@ -300,7 +303,7 @@ func (s *server) startReplica(ctx context.Context, svc Service, rep engines.Repl
 		Mounts: []Mount{{Volume: volume, Path: spec.DataDir}}, CPU: cpu, MemoryMB: mem}
 	var out bytes.Buffer
 	if err := runner.Start(ctx, inst, &out); err != nil {
-		return fmt.Errorf("%w: %s", err, strings.TrimSpace(out.String()))
+		return infra(fmt.Errorf("%w: %s", err, strings.TrimSpace(out.String())))
 	}
 	deadline, cancel := context.WithTimeout(ctx, replicaReadyTimeout)
 	defer cancel()

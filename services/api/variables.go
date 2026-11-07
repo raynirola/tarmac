@@ -28,6 +28,9 @@ var (
 	refPattern = regexp.MustCompile(`\$\{\{\s*([a-z0-9-]+)\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}`)
 )
 
+// errUnreadable is a reference's problem when the variables it reads couldn't be read.
+const errUnreadable = "couldn't be read right now; try again in a moment"
+
 // maxRefDepth bounds chains of references between services, which also stops cycles.
 const maxRefDepth = 3
 
@@ -128,11 +131,11 @@ func (s *server) refValue(ctx context.Context, svc Service, name, key string, de
 	if name == "shared" {
 		vars, err := s.variables(ctx, scopeProject, svc.env.project.ID)
 		if err != nil {
-			return "", err.Error(), false
+			return "", errUnreadable, false
 		}
 		secret, err := s.secretVariables(ctx, scopeProject, svc.env.project.ID)
 		if err != nil {
-			return "", err.Error(), false
+			return "", errUnreadable, false
 		}
 		if v, ok := vars[key]; ok {
 			return v, "", secret[key]
@@ -157,7 +160,7 @@ func (s *server) refValue(ctx context.Context, svc Service, name, key string, de
 	}
 	env, err := s.resolveEnv(ctx, target, depth+1)
 	if err != nil {
-		return "", err.Error(), false
+		return "", errUnreadable, false
 	}
 	for _, v := range env {
 		if v.Key == key {

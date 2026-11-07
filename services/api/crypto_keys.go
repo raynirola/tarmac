@@ -126,21 +126,21 @@ func (k *keyring) wrap(ctx context.Context, wsID string, key []byte) ([]byte, er
 func (k *keyring) unwrap(ctx context.Context, wsID, masterID string, wrapped []byte) ([]byte, error) {
 	if masterID == kmsMasterID {
 		if k.kms == nil {
-			return nil, fmt.Errorf("encryption: workspace %s's key is in the KMS; set TARMAC_KMS_ADDR", wsID)
+			return nil, infra(fmt.Errorf("encryption: workspace %s's key is in the KMS; set TARMAC_KMS_ADDR", wsID))
 		}
 		key, err := k.kms.unwrap(ctx, wrapped, workspaceKeyContext(wsID))
 		if err != nil {
-			return nil, fmt.Errorf("encryption: unwrapping workspace %s's key: %w", wsID, err)
+			return nil, infra(fmt.Errorf("encryption: unwrapping workspace %s's key: %w", wsID, err))
 		}
 		return key, nil
 	}
 	master, ok := k.masters[masterID]
 	if !ok {
-		return nil, fmt.Errorf("encryption: workspace %s's key is wrapped by master key %q, which isn't configured", wsID, masterID)
+		return nil, infra(fmt.Errorf("encryption: workspace %s's key is wrapped by master key %q, which isn't configured", wsID, masterID))
 	}
 	key, err := openWith(master, wrapped, workspaceKeyContext(wsID))
 	if err != nil {
-		return nil, fmt.Errorf("encryption: unwrapping workspace %s's key: %w", wsID, err)
+		return nil, infra(fmt.Errorf("encryption: unwrapping workspace %s's key: %w", wsID, err))
 	}
 	return key, nil
 }

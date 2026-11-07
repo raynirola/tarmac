@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"strconv"
 	"time"
@@ -29,14 +30,16 @@ func socksDial(ctx context.Context, proxy, target string) (net.Conn, error) {
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "tcp", proxy)
 	if err != nil {
-		return nil, fmt.Errorf("SOCKS proxy %s: %w", proxy, err)
+		slog.Warn("dialing the SOCKS proxy", "proxy", proxy, "target", target, "err", err)
+		return nil, errors.New("couldn't connect; try again in a moment")
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		conn.SetDeadline(deadline)
 	}
 	if err := socksConnect(conn, target, host, port); err != nil {
 		conn.Close()
-		return nil, err
+		slog.Warn("connecting through the SOCKS proxy", "proxy", proxy, "target", target, "err", err)
+		return nil, errors.New("couldn't connect; try again in a moment")
 	}
 	conn.SetDeadline(time.Time{})
 	return conn, nil

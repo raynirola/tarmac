@@ -42,7 +42,7 @@ func withDashboard(hosts map[string]bool, upstream string, apps http.Handler) ht
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			slog.Warn("dashboard upstream error", "host", r.Host, "err", err)
-			http.Error(w, "tarmac edge: the dashboard isn't responding", http.StatusBadGateway)
+			http.Error(w, "The dashboard isn't responding right now. Try again in a moment.", http.StatusBadGateway)
 		},
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

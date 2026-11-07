@@ -36,7 +36,8 @@ func (s *server) updateMinor(ctx context.Context, svc Service) (bool, error) {
 	nctx := withNode(ctx, n)
 	before := runner.ImageID(nctx, base)
 	if err := runner.PullImage(nctx, base); err != nil {
-		return false, fmt.Errorf("pulling %s: %w", base, err)
+		slog.Warn("pulling a database's newest image", "service", svc.Name, "image", base, "err", err)
+		return false, errUpdateCheck(e, svc)
 	}
 	after := runner.ImageID(nctx, base)
 	slog.Info("pulled", "image", base, "id", after)
@@ -49,7 +50,8 @@ func (s *server) updateMinor(ctx context.Context, svc Service) (bool, error) {
 			if n.remote() {
 				before = runner.ImageID(local, base)
 				if err := runner.PullImage(local, base); err != nil {
-					return false, fmt.Errorf("pulling %s: %w", base, err)
+					slog.Warn("pulling a database's newest image", "service", svc.Name, "image", base, "err", err)
+					return false, errUpdateCheck(e, svc)
 				}
 				after = runner.ImageID(local, base)
 			}
@@ -65,8 +67,14 @@ func (s *server) updateMinor(ctx context.Context, svc Service) (bool, error) {
 	} else if running == after {
 		return false, nil
 	}
-	err := s.reprovisionEngine(ctx, svc, opUpgrade, "to the newest "+svc.Version+" image")
+	err := s.reprovisionEngine(ctx, svc, opUpgrade, "to the newest "+svc.Version+" release")
 	return err == nil, err
+}
+
+// errUpdateCheck is what users see when the newest release of a database's version
+// couldn't be fetched; the cause is in the server log.
+func errUpdateCheck(e engines.Engine, svc Service) error {
+	return fmt.Errorf("couldn't get the newest %s %s; try again in a few minutes", e.Name(), svc.Version)
 }
 
 // copyUpgradeEngines are the engines whose major upgrades copy the data into a server of
@@ -180,7 +188,7 @@ func (u *pgUpgrade) undo(ctx context.Context, cause error) error {
 	psql(ctx, u.svc, u.old, "ALTER SYSTEM RESET default_transaction_read_only")
 	psql(ctx, u.svc, u.old, "SELECT pg_reload_conf()")
 	u.s.setServiceState(ctx, u.svc.ID, svcReady, "")
-	return fmt.Errorf("upgrading to PostgreSQL %s: %w (still on %s)", u.to, cause, u.from)
+	return fmt.Errorf("upgrading to PostgreSQL %s: %s (still on %s)", u.to, publicError(cause), u.from)
 }
 
 // pauseWrites makes the old version read-only and ends its client connections, so
@@ -276,7 +284,7 @@ func (u *pgUpgrade) switchOver(ctx context.Context) error {
 		return err
 	}
 	if err := s.startEngine(ctx, svc); err != nil {
-		s.setServiceState(ctx, svc.ID, svcFailed, fmt.Sprintf("upgraded to PostgreSQL %s but it didn't start: %v; the %s data is in volume tarmac-%s-data", u.to, err, u.from, svc.ID))
+		s.setServiceState(ctx, svc.ID, svcFailed, fmt.Sprintf("upgraded to PostgreSQL %s but it didn't start: %s; the PostgreSQL %s data is still kept", u.to, publicError(err), u.from))
 		return err
 	}
 	if svc, err = s.serviceByID(ctx, svc.ID); err != nil { // with its new container
@@ -375,9 +383,12 @@ func (s *server) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		ctx, done := s.beginOp(ctx, svc.ID, opUpgrade, "from "+svc.Version+" to "+req.To)
 		err := s.upgradeMajor(ctx, svc, req.To)
-		done(err)
 		if err != nil {
 			slog.Error("major upgrade", "service", svc.Name, "err", err)
+			err = errors.New(publicError(err)) // one reference for the log, the record and the service
+		}
+		done(err)
+		if err != nil {
 			if cur, e := s.serviceByID(ctx, svc.ID); e == nil && cur.Status == svcReady {
 				s.setServiceState(ctx, svc.ID, svcReady, err.Error()) // still on the old version, saying why
 			}
@@ -399,7 +410,8 @@ func (s *server) handleDeleteOldData(w http.ResponseWriter, r *http.Request) {
 	}
 	for v, n := range oldVolumesByNode(r.Context(), svc) {
 		if err := runner.RemoveVolumes(withNode(r.Context(), n), v); err != nil {
-			writeErr(w, fmt.Errorf("deleting %s: %w", v, err))
+			slog.Warn("deleting old data", "service", svc.Name, "volume", v, "node", n.ID, "err", err)
+			writeErr(w, &apiError{http.StatusServiceUnavailable, "couldn't delete the old data; try again in a few minutes"})
 			return
 		}
 	}
@@ -424,7 +436,7 @@ func (s *server) actionUpgrade(w http.ResponseWriter, r *http.Request) {
 			msg = "Upgrading to PostgreSQL " + to + ". Writes pause while the data is copied; this page updates when it's done."
 		}
 	case res.Updated:
-		msg = "Updated and restarted on the newest image."
+		msg = "Updated and restarted on the newest release."
 	}
 	done(w, r, pathURL(r)+"#config", err, msg)
 }

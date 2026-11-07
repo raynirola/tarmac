@@ -217,7 +217,7 @@ func (s *server) setExtension(ctx context.Context, svc Service, name string, ins
 		found = found || x.Name == name
 	}
 	if !extensionName.MatchString(name) || !found {
-		return notFoundf("no extension %q in this image; see the list of available ones", name)
+		return notFoundf("no extension %q for this database; see the list of available ones", name)
 	}
 	if !install && name == "plpgsql" {
 		return badRequestf("plpgsql is Postgres's own procedural language; it stays")

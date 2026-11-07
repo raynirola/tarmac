@@ -58,7 +58,7 @@ func shell(args []string) error {
 	}
 	conn, ok := resp.Body.(io.ReadWriteCloser)
 	if !ok {
-		return errors.New("the API didn't open a shell stream")
+		return errors.New("couldn't open a shell; try again in a moment")
 	}
 	defer conn.Close()
 	if tty {
@@ -102,7 +102,7 @@ func domainCmd(args []string) error {
 		}
 		fmt.Printf("Added %s to %s: %s and %s\n", pos[1], t, d.URL, d.HTTPSURL)
 		if !strings.HasSuffix(pos[1], ".localhost") {
-			fmt.Printf("Point its DNS at this machine first (locally: add \"127.0.0.1 %s\" to /etc/hosts).\n", pos[1])
+			fmt.Println("Point its DNS at the same address as the service's generated domain before it serves traffic.")
 		}
 		return nil
 	case pos[0] == "rm" && len(pos) == 2:
@@ -267,14 +267,14 @@ func requests(args []string) error {
 		return nil
 	}
 	tw := table()
-	fmt.Fprintln(tw, "TIME (UTC)\tSTATUS\tDURATION\tREQUEST\tHOST\tREPLICA")
+	fmt.Fprintln(tw, "TIME (UTC)\tSTATUS\tDURATION\tREQUEST\tHOST")
 	for i := len(logs) - 1; i >= 0; i-- {
 		l := logs[i]
 		scheme := "http"
 		if l.TLS {
 			scheme = "https"
 		}
-		fmt.Fprintf(tw, "%s\t%d\t%.1fms\t%s %s\t%s://%s\t%s\n", l.TS, l.Status, l.DurationMS, l.Method, l.Path, scheme, l.Host, l.Upstream)
+		fmt.Fprintf(tw, "%s\t%d\t%.1fms\t%s %s\t%s://%s\n", l.TS, l.Status, l.DurationMS, l.Method, l.Path, scheme, l.Host)
 	}
 	return tw.Flush()
 }
@@ -371,7 +371,7 @@ func caCmd([]string) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return errors.New("the edge router hasn't created its CA yet; start it with `just dev`")
+		return errors.New("the HTTPS certificate isn't ready yet; try again in a minute")
 	}
 	pem, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -386,7 +386,7 @@ func caCmd([]string) error {
 		return err
 	}
 	fmt.Printf("Saved the local CA certificate to %s\n\n", file)
-	fmt.Println("Every app is also served over HTTPS (e.g. https://web-shop.localhost). To get padlocks")
+	fmt.Println("Every app is also served over HTTPS. To get padlocks")
 	fmt.Println("instead of warnings, trust this CA. On macOS (asks for your password):")
 	fmt.Printf("\n  sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain %s\n\n", file)
 	fmt.Printf("Or per command: curl --cacert %s https://...\n", file)

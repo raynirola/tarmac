@@ -174,9 +174,9 @@ func (s *server) startEngineRetrying(ctx context.Context, id string) (Service, e
 			// and try again without counting it against the database's tries.
 			linkWaits++
 			if linkWaits == 1 {
-				opStep(ctx, "lost touch with the server it runs on; waiting for it to come back")
+				opStep(ctx, "waiting to start")
 			}
-			s.setServiceState(ctx, id, svcProvisioning, "waiting for the link to its node to come back")
+			s.setServiceState(ctx, id, svcProvisioning, "waiting to start")
 			waitForRemoteNodes(ctx, nodeWait)
 			attempt--
 			continue
@@ -192,9 +192,10 @@ func (s *server) startEngineRetrying(ctx context.Context, id string) (Service, e
 			runner.RemoveVolumes(ctx, engineVolume(svc))
 		}
 		wait := startRetries[attempt-1]
-		opNote(ctx, "try %d of %d failed: %s", attempt, len(startRetries)+1, opFault(err))
+		fault := opFault(err) // one reference for the log and the service
+		opNote(ctx, "try %d of %d failed: %s", attempt, len(startRetries)+1, fault)
 		opStep(ctx, "trying again in %s", wait)
-		s.setServiceState(ctx, id, svcProvisioning, fmt.Sprintf("starting failed (try %d of %d), trying again in %s: %v", attempt, len(startRetries)+1, wait, err))
+		s.setServiceState(ctx, id, svcProvisioning, fmt.Sprintf("starting failed (try %d of %d), trying again in %s: %s", attempt, len(startRetries)+1, wait, fault))
 		time.Sleep(wait)
 	}
 }

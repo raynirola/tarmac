@@ -56,7 +56,7 @@ func envCmd(args []string) error {
 	tf := addTargetFlags(flags)
 	from := flags.String("from", "", "environment to clone services, variables and links from")
 	makeDefault := flags.Bool("default", false, "make the new environment the project's default")
-	clusterFlag := flags.String("cluster", "", "the nodes it runs on (default: the platform's default cluster; see tarmac nodes)")
+	clusterFlag := flags.String("cluster", "", "platform operators only")
 	ttl := flags.String("ttl", "", "make it a preview environment, deleted after this long (e.g. 48h, 7d)")
 	data := flags.Bool("data", false, "clone: copy the databases' data too (Postgres, MySQL), not just empty ones")
 	yes := flags.Bool("yes", false, "don't ask for confirmation")
@@ -73,7 +73,7 @@ func envList(a envArgs) error {
 		return err
 	}
 	tw := table()
-	fmt.Fprintln(tw, "ENVIRONMENT\tDEFAULT\tPROTECTED\tEXPIRES\tCLUSTER\tSERVICES")
+	fmt.Fprintln(tw, "ENVIRONMENT\tDEFAULT\tPROTECTED\tEXPIRES\tSERVICES")
 	for _, e := range p.Environments {
 		def, prot := "", ""
 		if e.Default {
@@ -82,7 +82,7 @@ func envList(a envArgs) error {
 		if e.Protected {
 			prot = "🔒"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\n", e.Name, def, prot, orDash(e.ExpiresAt), e.Cluster, len(e.Services))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\n", e.Name, def, prot, orDash(e.ExpiresAt), len(e.Services))
 	}
 	return tw.Flush()
 }

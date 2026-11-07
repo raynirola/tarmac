@@ -42,7 +42,7 @@ func (s *server) startReplicas(ctx context.Context, d Deployment, ro *deployRoll
 		return nil, err
 	}
 	for i, in := range instances {
-		if err = waitReplicaHealthy(ctx, svc, in, log); err != nil {
+		if err = waitReplicaHealthy(ctx, svc, in, i, replicas, log); err != nil {
 			return nil, err
 		}
 		if rolling && i < replicas-1 {
@@ -68,11 +68,7 @@ func (s *server) startReplicaContainers(ctx context.Context, d Deployment, ro *d
 			name = fmt.Sprintf("%s-%d", ro.container, i)
 		}
 		n := ro.placement[i]
-		where := ""
-		if n.remote() || svc.env.Cluster != localNode {
-			where = " on " + n.ID
-		}
-		log.step("starting %s %s (replica %d of %d)%s with %d variables", svc.Type, name, i+1, replicas, where, len(ro.cfg.Variables))
+		log.step("starting %s replica %d of %d with %d variables", svc.Type, i+1, replicas, len(ro.cfg.Variables))
 		port, err := s.start(withNode(ctx, n), d, svc, ro.image, name, ro.envFile, ro.vols, ro.cfg.StartCommand, log)
 		if err != nil {
 			return nil, err
@@ -86,18 +82,19 @@ func (s *server) startReplicaContainers(ctx context.Context, d Deployment, ro *d
 }
 
 // waitReplicaHealthy waits until a new replica is healthy: an app answers HTTP (on its
-// healthcheck path, if set), a worker stays up for workerSettle.
-func waitReplicaHealthy(ctx context.Context, svc Service, in Instance, log deployLog) error {
+// healthcheck path, if set), a worker stays up for workerSettle. i and of number the
+// replica for the log.
+func waitReplicaHealthy(ctx context.Context, svc Service, in Instance, i, of int, log deployLog) error {
 	n := fleet.node(in.Node)
 	if svc.Type == typeApp {
 		check := "any HTTP response on /"
 		if svc.HealthcheckPath != "" {
 			check = "a 2xx or 3xx from " + svc.HealthcheckPath
 		}
-		log.step("waiting for %s to answer HTTP on port %d: %s", in.Container, svc.listenPort(), check)
+		log.step("waiting for replica %d of %d to answer HTTP on port %d: %s", i+1, of, svc.listenPort(), check)
 		return waitHealthy(withNode(ctx, n), in.Container, hostPortAddr(n, in.HostPort), svc.HealthcheckPath)
 	}
-	log.step("checking %s stays up for %s", in.Container, workerSettle)
+	log.step("checking replica %d of %d stays up for %s", i+1, of, workerSettle)
 	return waitRunning(withNode(ctx, n), in.Container)
 }
 

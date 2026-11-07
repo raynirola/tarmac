@@ -94,7 +94,7 @@ type Service struct {
 	ReadReplicas     int                 `json:"read_replicas,omitempty"`
 	SettingOverrides map[string]string   `json:"-"` // engine settings changed from their defaults
 	HealthcheckPath  string              `json:"healthcheck_path,omitempty"`
-	NodeID           string              `json:"node,omitempty"`                // the node holding its data (databases, apps with volumes)
+	NodeID           string              `json:"-"`                             // the node holding its data (databases, apps with volumes); never shown to users
 	PITR             bool                `json:"pitr,omitempty"`                // point-in-time restore: the log is archived continuously
 	PITRSince        *time.Time          `json:"pitr_since,omitempty"`          // archiving started
 	PITRBaseBackupAt *time.Time          `json:"pitr_base_backup_at,omitempty"` // the latest base backup
@@ -135,7 +135,7 @@ type Service struct {
 	Settings    map[string]string `json:"settings,omitempty"`     // engine settings in effect
 	SettingDefs []engines.Setting `json:"setting_defs,omitempty"` // what each engine setting is
 	Repo        *RepoLink         `json:"github,omitempty"`       // deploys on pushes to this repository
-	RunsOn      []string          `json:"runs_on,omitempty"`      // the nodes its containers are on
+	RunsOn      []string          `json:"-"`                      // the nodes its containers are on; never shown to users
 
 	env Environment
 }

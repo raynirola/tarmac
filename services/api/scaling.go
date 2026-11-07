@@ -102,6 +102,9 @@ func (s *server) resize(ctx context.Context, svc Service, n int, reason string, 
 		err = s.removeReplicas(ctx, svc, d, from-n)
 	}
 	if err != nil {
+		if ae := (*apiError)(nil); !errors.As(err, &ae) {
+			err = errors.New(publicError(err)) // the app's own failure as is; a platform one plainly, logged under a reference
+		}
 		s.appendLog(d.ID, fmt.Sprintf("==> scaling from %d to %d replicas failed: %v\n", from, n, err))
 		return err
 	}

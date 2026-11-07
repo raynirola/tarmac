@@ -67,12 +67,12 @@ func (s *server) chExec(ctx context.Context, query string, params map[string]str
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, infra(err)
 	}
 	defer resp.Body.Close()
 	out, err := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("clickhouse: %s", bytes.TrimSpace(out))
+		return nil, infra(fmt.Errorf("clickhouse: %s", bytes.TrimSpace(out)))
 	}
 	return out, err
 }

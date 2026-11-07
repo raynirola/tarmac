@@ -23,7 +23,7 @@ type deviceSession struct {
 // at GitHub; the device code itself never leaves the server.
 func (s *server) handleStartDevice(w http.ResponseWriter, r *http.Request) {
 	if s.github == nil {
-		writeErr(w, notFoundf("GitHub isn't configured on this platform"))
+		writeErr(w, notFoundf("GitHub isn't available"))
 		return
 	}
 	dc, err := s.github.startDevice(r.Context())

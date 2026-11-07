@@ -43,7 +43,16 @@ func (s *server) describe(ctx context.Context, svc Service, single bool) (Servic
 		return svc, err
 	}
 	svc.Repo, err = s.repoLink(ctx, svc.ID)
-	return svc, err
+	return s.hidePlacement(ctx, svc), err
+}
+
+// hidePlacement drops which machines a service runs on unless the caller operates the
+// platform: users see their services, not the servers under them.
+func (s *server) hidePlacement(ctx context.Context, svc Service) Service {
+	if len(svc.RunsOn) > 0 && s.needOperator(ctx) != nil {
+		svc.RunsOn = nil
+	}
+	return svc
 }
 
 // describeEngine fills in an engine-backed service's derived fields: its node, the
@@ -68,7 +77,7 @@ func (s *server) describeEngine(ctx context.Context, svc Service, single bool) (
 			svc.Settings, svc.SettingDefs = engines.Effective(e, svc.SettingOverrides), conf.Settings()
 		}
 	}
-	return svc, nil
+	return s.hidePlacement(ctx, svc), nil
 }
 
 // describeLive fills in an app, worker or job's live deployment and the nodes its

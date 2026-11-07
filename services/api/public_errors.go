@@ -20,7 +20,7 @@ import (
 // internalMarkers are pieces of text only an error from tarmac's own machinery has.
 var internalMarkers = []string{
 	"dial unix", "error during connect", ".sock:", ".sock ", "http://docker/", "Cannot connect to the Docker daemon",
-	"has been unreachable for", "/var/nodes/", "the tunnel", "ssh: ", "node node-",
+	"has been unreachable for", "/var/nodes/", "the tunnel", "ssh: ", "node node-", "KMS: ", "Error response from daemon",
 }
 
 // platformHome is the home directory of the account running the API, whose paths

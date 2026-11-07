@@ -45,6 +45,7 @@ func (s *server) requestLogs(ctx context.Context, serviceID, deploymentID string
 	err := s.chQuery(ctx, query+` ORDER BY ts DESC LIMIT {limit:UInt32}`, params, func(line []byte) error {
 		var l RequestLog
 		err := json.Unmarshal(line, &l)
+		l.Upstream = "" // the address inside tarmac the request went to: not the user's to see
 		logs = append(logs, l)
 		return err
 	})

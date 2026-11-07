@@ -65,7 +65,7 @@
 <td class="num">{{printf "%.3f" .CPUCoreHours}}</td><td class="num">{{printf "%.3f" .MemoryGBHours}}</td><td class="num">{{printf "%.4f" .EgressGB}}</td><td class="num">{{.Requests}}</td><td class="num">{{printf "%.4f" .BackupStorageGB}}</td></tr>{{end}}
 <tr class="total"><td>Total</td><td class="num">{{printf "%.3f" .Total.CPUCoreHours}}</td><td class="num">{{printf "%.3f" .Total.MemoryGBHours}}</td>
 <td class="num">{{printf "%.4f" .Total.EgressGB}}</td><td class="num">{{.Total.Requests}}</td><td class="num">{{printf "%.4f" .Total.BackupStorageGB}}</td></tr>
-</table></div>{{else}}<p class="muted">Usage needs ClickHouse, which isn't reachable.</p>{{end}}
+</table></div>{{else}}<p class="muted">Usage isn't available right now. Try again in a few minutes.</p>{{end}}
 
 </section>
 <section class="tab" data-tab="activity"><div class="stitle"><h2>Activity <span class="muted" style="font-weight:400">· the latest 50 changes</span></h2></div>

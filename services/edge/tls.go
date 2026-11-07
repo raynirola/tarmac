@@ -51,10 +51,10 @@ func newCertIssuer(dir string, routable func(string) bool) (*certIssuer, error) 
 func (c *certIssuer) get(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	host := strings.ToLower(strings.TrimSuffix(hello.ServerName, "."))
 	if host == "" {
-		return nil, errors.New("tarmac edge: HTTPS needs a hostname (SNI)")
+		return nil, errors.New("HTTPS needs a hostname (SNI)")
 	}
 	if !c.routable(host) {
-		return nil, fmt.Errorf("tarmac edge: no live app at %s", host)
+		return nil, fmt.Errorf("no app at %s", host)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

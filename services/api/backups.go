@@ -120,7 +120,7 @@ func (s *server) runBackup(id string, svc Service) {
 	size, err := s.dumpTo(ctx, svc, b, key)
 	status, msg := backupCompleted, ""
 	if err != nil {
-		status, msg, key = backupFailed, err.Error(), ""
+		status, msg, key = backupFailed, publicError(infra(err)), ""
 		slog.Warn("backup failed", "service", svc.Name, "err", err)
 	}
 	if _, err := s.db.Exec(context.Background(),
@@ -188,14 +188,14 @@ func (s *server) restoreBackup(ctx context.Context, b Backup, target Service) er
 	defer cancel()
 	rc, err := s.getOpened(ctx, src.env.project.WorkspaceID, backupsBucket, b.ObjectKey)
 	if err != nil {
-		return err
+		return &apiError{http.StatusInternalServerError, platformFault("opening backup " + b.ID + ": " + err.Error())}
 	}
 	defer rc.Close()
 	var out bytes.Buffer
 	cmd := runner.ExecCommand(ctx, target.Container, eng.RestoreCommand(target.Credentials), ExecOpts{Stdin: true})
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = rc, io.Discard, &out
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("restoring: %w: %s", err, strings.TrimSpace(out.String()))
+		return &apiError{http.StatusInternalServerError, platformFault(fmt.Sprintf("restoring backup %s into %s: %v: %s", b.ID, target.ID, err, strings.TrimSpace(out.String())))}
 	}
 	slog.Info("restored backup", "backup", b.ID, "into", target.ID)
 	return nil
@@ -251,7 +251,7 @@ func (s *server) startDueBackups(ctx context.Context, at time.Time) {
 
 // failInterruptedBackups marks backups left running by a previous API process failed.
 func (s *server) failInterruptedBackups(ctx context.Context) error {
-	_, err := s.db.Exec(ctx, `UPDATE backups SET status = 'failed', error = 'interrupted: the API restarted mid-backup', finished_at = now()
+	_, err := s.db.Exec(ctx, `UPDATE backups SET status = 'failed', error = 'interrupted before it finished; take another backup', finished_at = now()
 		WHERE status = 'running'`)
 	return err
 }

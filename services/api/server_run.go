@@ -154,7 +154,7 @@ func (s *server) recoverInterrupted(ctx context.Context) error {
 	}
 	for _, id := range resume {
 		slog.Info("resuming a database that was starting when the API stopped", "service", id)
-		go s.provisionEngine(id, opResume, "tarmac restarted while it was starting")
+		go s.provisionEngine(id, opResume, "starting again: it was interrupted before it finished")
 	}
 	return err
 }

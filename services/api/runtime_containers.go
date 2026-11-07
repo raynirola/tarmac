@@ -32,7 +32,7 @@ func createContainer(ctx context.Context, n *node, spec InstanceSpec, log io.Wri
 		return c.Call(ctx, http.MethodPost, "/containers/create", q, body, &created)
 	})
 	if isEngineStatus(err, http.StatusNotFound) && strings.Contains(err.Error(), "No such image") {
-		fmt.Fprintf(log, "pulling %s\n", spec.Image)
+		fmt.Fprintln(log, "pulling the image")
 		if err := (dockerRuntime{}).PullImage(withNode(ctx, n), spec.Image); err != nil {
 			return "", err
 		}

@@ -48,7 +48,7 @@ func (s *server) rebindPorts() {
 			continue
 		}
 		if err := s.setServiceState(ctx, id, svcProvisioning, ""); err == nil {
-			err = s.restartEngine(ctx, id, "maintenance: publishing its port on loopback only")
+			err = s.restartEngine(ctx, id, "maintenance: a platform update")
 		}
 		if err != nil {
 			slog.Error("rebinding a database's port", "service", svc.Name, "err", err)
@@ -64,7 +64,7 @@ func (s *server) rebindPorts() {
 		if _, err := s.liveDeployment(ctx, svc.ID); err != nil {
 			continue
 		}
-		d, err := s.startDeployment(ctx, svc, triggerMaintenance, "", deployPlan{Reason: "maintenance: rebinding its port to loopback"})
+		d, err := s.startDeployment(ctx, svc, triggerMaintenance, "", deployPlan{Reason: "maintenance: a platform update"})
 		if err != nil {
 			slog.Error("rebinding an app's port", "service", svc.Name, "err", err)
 			continue
@@ -101,7 +101,7 @@ func (s *server) recreateArgvPasswords() {
 			}
 			slog.Info("recreating a server whose password was in its arguments", "service", svc.Name, "node", n.ID)
 			if err := s.setServiceState(ctx, id, svcProvisioning, ""); err == nil {
-				err = s.restartEngine(ctx, id, "maintenance: its password was visible in its process list")
+				err = s.restartEngine(ctx, id, "maintenance: a security update")
 			}
 			if err != nil {
 				slog.Error("recreating a server whose password was in its arguments", "service", svc.Name, "err", err)

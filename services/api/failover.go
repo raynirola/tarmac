@@ -13,6 +13,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -116,6 +117,7 @@ func (s *server) failover(ctx context.Context, svc Service) (err error) {
 		slog.Warn("the old primary's node didn't answer; it's removed when it does", "service", svc.Name, "node", old.ID)
 	}
 	if _, err := psql(ctx, svc, replica, "SELECT pg_promote(true, 60)"); err != nil {
+		err = errors.New(publicError(err)) // one reference for the service, the log and the record
 		s.setServiceState(ctx, svc.ID, svcFailed, "failing over: promoting the replica: "+err.Error())
 		return err
 	}
@@ -130,6 +132,7 @@ func (s *server) failover(ctx context.Context, svc Service) (err error) {
 		return err
 	}
 	if err := s.startEngine(ctx, svc); err != nil {
+		err = errors.New(publicError(err)) // one reference for the service, the log and the record
 		s.setServiceState(ctx, svc.ID, svcFailed, "failing over: starting the new primary: "+err.Error())
 		return err
 	}
@@ -137,8 +140,8 @@ func (s *server) failover(ctx context.Context, svc Service) (err error) {
 	if svc, err = s.serviceByID(ctx, svc.ID); err != nil { // with its new container
 		return err
 	}
-	s.emit(s.serviceEvent(svc, "database.failover", fmt.Sprintf("the primary stopped answering; read replica %d took over on %s", pick+1, n.ID),
-		fmt.Sprintf("/p/%s/%s/%s", svc.env.project.Name, svc.env.Name, svc.Name), map[string]any{"replica": pick + 1, "node": n.ID}))
+	s.emit(s.serviceEvent(svc, "database.failover", fmt.Sprintf("the primary stopped answering; read replica %d took over", pick+1),
+		fmt.Sprintf("/p/%s/%s/%s", svc.env.project.Name, svc.env.Name, svc.Name), map[string]any{"replica": pick + 1}))
 	if err := s.setReadReplicas(ctx, svc); err != nil { // replace the one promoted
 		slog.Warn("replacing the promoted replica", "service", svc.Name, "err", err)
 	}

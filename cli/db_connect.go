@@ -6,7 +6,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -38,7 +37,7 @@ func dbConnect(t target, tunnelOnly bool, port int) error {
 
 	client := databaseClient(info.Engine, info.URL)
 	if tunnelOnly || client == nil {
-		fmt.Printf("Tunnel to %s open on 127.0.0.1:%d. Connect to:\n\n  %s\n\nCtrl-C closes it.\n", t.Service, port, info.URL)
+		fmt.Printf("%s is reachable on 127.0.0.1:%d. Connect to:\n\n  %s\n\nCtrl-C closes it.\n", t.Service, port, info.URL)
 		stop := make(chan os.Signal, 1)
 		signal.Notify(stop, os.Interrupt)
 		<-stop
@@ -132,16 +131,16 @@ func tunnelConn(t target, local net.Conn) {
 	req.Header.Set("Upgrade", "tarmac-tunnel")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tunnel:", err)
+		fmt.Fprintf(os.Stderr, "couldn't connect to %s: %v\n", t.Service, err)
 		return
 	}
 	if resp.StatusCode != http.StatusSwitchingProtocols {
-		fmt.Fprintln(os.Stderr, "tunnel:", decode(resp, nil))
+		fmt.Fprintf(os.Stderr, "couldn't connect to %s: %v\n", t.Service, decode(resp, nil))
 		return
 	}
 	remote, ok := resp.Body.(io.ReadWriteCloser)
 	if !ok {
-		fmt.Fprintln(os.Stderr, "tunnel:", errors.New("the API didn't open a stream"))
+		fmt.Fprintf(os.Stderr, "couldn't connect to %s; try again in a moment\n", t.Service)
 		return
 	}
 	defer remote.Close()

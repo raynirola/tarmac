@@ -280,10 +280,21 @@ func (s *server) searchLogs(ctx context.Context, svcs []Service, q logQuery) ([]
 		t, _ := time.Parse("2006-01-02 15:04:05.999999999", r.TS)
 		svc := byID[r.Service]
 		out = append(out, LogEntry{TS: t.UTC(), Service: svc.Name, Environment: svc.env.Name, Deployment: r.Deployment, Run: r.Run,
-			Container: r.Container, Stream: r.Stream, Line: r.Line})
+			Container: logSource(svc, r.Container), Stream: r.Stream, Line: r.Line})
 		return nil
 	})
 	return out, err
+}
+
+// logSource names where a line came from as the user knows it: the service, or one of
+// its read replicas, never the platform's own container name.
+func logSource(svc Service, container string) string {
+	if n, ok := strings.CutPrefix(container, "tarmac-"+svc.ID+"-r"); ok {
+		if i, err := strconv.Atoi(n); err == nil {
+			return fmt.Sprintf("%s replica %d", svc.Name, i+1)
+		}
+	}
+	return svc.Name
 }
 
 // parseLogQuery reads ?q=&since=1h&stream=&deployment=&limit= with sane bounds.
@@ -364,11 +375,13 @@ func (s *server) handleSearchEnvLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, entries)
 }
 
-// logsErr explains ClickHouse being down; other errors pass through.
+// logsErr says log search is unavailable (its store is down, say), logging why; API
+// errors pass through.
 func logsErr(err error) error {
 	var ae *apiError
 	if errors.As(err, &ae) || errors.Is(err, errNotFound) {
 		return err
 	}
-	return &apiError{http.StatusServiceUnavailable, fmt.Sprintf("log search needs ClickHouse: %v", err)}
+	slog.Warn("searching logs", "err", err)
+	return &apiError{http.StatusServiceUnavailable, "log search isn't available right now; try again in a few minutes"}
 }

@@ -167,7 +167,7 @@ func (s *server) onPush(ctx context.Context, body []byte) error {
 		}
 		if links[i].WaitForCI {
 			if err := s.awaitCI(ctx, svc, c, reason); err != nil {
-				details["error"] = err.Error()
+				details["error"] = publicError(err)
 			}
 			s.auditSystem(svc.env.project.WorkspaceID, "github.push_waiting_for_ci", target, details)
 			continue
@@ -177,7 +177,7 @@ func (s *server) onPush(ctx context.Context, body []byte) error {
 			details["deployment"] = d.ID
 		}
 		if err != nil {
-			details["error"] = err.Error()
+			details["error"] = publicError(err)
 		}
 		s.auditSystem(svc.env.project.WorkspaceID, "github.push", target, details)
 	}

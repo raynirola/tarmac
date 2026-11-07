@@ -162,7 +162,7 @@ func newProxy(target string) *httputil.ReverseProxy {
 			if next, ok := r.Context().Value(retryKey{}).(func() bool); ok && retryable(r, err) && next() {
 				return
 			}
-			http.Error(w, "tarmac edge: the app isn't responding", http.StatusBadGateway)
+			http.Error(w, "This app isn't responding right now. Try again in a moment.", http.StatusBadGateway)
 		},
 	}
 }
@@ -212,7 +212,7 @@ type waker struct {
 // wakeTimeout is how long a request waits for a sleeping app to wake.
 const wakeTimeout = 90 * time.Second
 
-// wake returns the route of a woken app, or nil with a message for the client.
+// wake returns the route of a woken app, or nil with the problem, for the log.
 func (wk *waker) wake(rt *liveRoute) (*liveRoute, string) {
 	msg, err := wk.nc.Request("tarmac.wake", []byte(rt.Service), wakeTimeout)
 	if err != nil {
@@ -336,7 +336,7 @@ func newHandler(t *routeTable, wk *waker, nc *nats.Conn, domain string) http.Han
 		}
 		rt := t.get(host)
 		if rt == nil {
-			http.Error(w, fmt.Sprintf("tarmac edge: no live app at %s (apps are served at <app>.%s and their custom domains; the dashboard is at http://localhost:8080)", host, domain), http.StatusNotFound)
+			http.Error(w, fmt.Sprintf("There's no app at %s.", host), http.StatusNotFound)
 			return
 		}
 		start := time.Now()
@@ -344,7 +344,8 @@ func newHandler(t *routeTable, wk *waker, nc *nats.Conn, domain string) http.Han
 			woken, problem := wk.wake(rt)
 			if woken == nil {
 				slog.Warn("waking an app", "host", host, "problem", problem)
-				http.Error(w, "tarmac edge: the app is asleep and couldn't be woken: "+problem, http.StatusServiceUnavailable)
+				// The problem is for operators (it's logged above), not the app's visitors.
+				http.Error(w, "This app is asleep and couldn't be started. Try again in a moment.", http.StatusServiceUnavailable)
 				return
 			}
 			slog.Info("woke an app", "host", host, "in", time.Since(start).Round(time.Millisecond))

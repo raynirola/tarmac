@@ -219,7 +219,7 @@ func restorePointInTime(t target, when, name, toEnv string) error {
 			return fmt.Errorf("restoring failed: %s", errMsg)
 		}
 		fmt.Printf("\n✓ %s is ready, with %s's data as of %s. %s keeps running unchanged.\n", svc.Name, t.Service, when, t.Service)
-		fmt.Printf("  Point a service at it: tarmac db unlink %s --from <service> && tarmac db link %s --to <service>\n", t.Service, svc.Name)
+		fmt.Printf("  Point a service at it: tarmac vars set -s <service> 'DATABASE_URL=${{%s.DATABASE_URL}}'\n", svc.Name)
 		return nil
 	}
 	for { // the stream isn't available: poll
@@ -230,7 +230,7 @@ func restorePointInTime(t target, when, name, toEnv string) error {
 		switch svc.Status {
 		case "ready":
 			fmt.Printf("\n✓ %s is ready, with %s's data as of %s. %s keeps running unchanged.\n", svc.Name, t.Service, when, t.Service)
-			fmt.Printf("  Point a service at it: tarmac db unlink %s --from <service> && tarmac db link %s --to <service>\n", t.Service, svc.Name)
+			fmt.Printf("  Point a service at it: tarmac vars set -s <service> 'DATABASE_URL=${{%s.DATABASE_URL}}'\n", svc.Name)
 			return nil
 		case "failed":
 			fmt.Println()

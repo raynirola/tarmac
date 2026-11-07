@@ -55,7 +55,7 @@ func (s *server) newEnvironment(ctx context.Context, p Project, req createEnvReq
 		return Environment{}, badRequestf("a preview environment (with a lifetime) can't be the default")
 	}
 	if req.Cluster != "" && fleet.clusters[req.Cluster] == nil {
-		return Environment{}, badRequestf("no cluster %q; see tarmac nodes", req.Cluster)
+		return Environment{}, badRequestf("unknown cluster %q", req.Cluster)
 	}
 	e, err := s.createEnvironment(ctx, p, req.Name)
 	if errors.Is(err, errExists) {

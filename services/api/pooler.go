@@ -10,6 +10,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -84,7 +85,8 @@ func (s *server) removePoolers(ctx context.Context, svc Service, label string) (
 		had = true
 		for _, in := range left {
 			if err := runner.Remove(hctx, in.Name); err != nil {
-				return false, fmt.Errorf("removing the old pooler: %w", err)
+				slog.Error("removing an old connection pooler", "service", svc.ID, "container", in.Name, "err", err)
+				return false, fmt.Errorf("couldn't replace %s's connection pooler; try again in a few minutes", svc.Name)
 			}
 		}
 	}
@@ -106,12 +108,13 @@ func (s *server) startPooler(ctx context.Context, svc Service, pool engines.Pool
 	}
 	nctx := withNode(ctx, n)
 	if err := pullImage(nctx, n, spec.Image, io.Discard); err != nil {
-		return err
+		return infra(err) // the pooler's image is tarmac's, not the user's
 	}
 	var started bytes.Buffer
 	if err := runner.Start(nctx, InstanceSpec{Name: name, Image: spec.Image, EnvFile: envFile, Network: envNetwork(svc.env),
 		Aliases: []string{poolerHost(svc)}, MemoryMB: 128, Labels: []string{"tarmac.service=" + svc.ID, "tarmac.pooler-of=" + svc.ID}}, &started); err != nil {
-		return fmt.Errorf("starting the pooler: %w: %s", err, lastLine(started.String()))
+		slog.Error("starting a connection pooler", "service", svc.ID, "err", err, "output", lastLine(started.String()))
+		return fmt.Errorf("couldn't start %s's connection pooler; try again in a few minutes", svc.Name)
 	}
 	return waitForPooler(ctx, nctx, svc, pool, name)
 }
@@ -135,7 +138,12 @@ func waitForPooler(ctx, nctx context.Context, svc Service, pool engines.Poolable
 		if time.Now().After(deadline) {
 			var logs bytes.Buffer
 			runner.Logs(nctx, name, 10, false, &logs)
-			return fmt.Errorf("the pooler isn't answering: %s %s", strings.TrimSpace(out), strings.TrimSpace(logs.String()))
+			slog.Error("connection pooler isn't answering", "service", svc.ID, "check", strings.TrimSpace(out))
+			msg := svc.Name + "'s connection pooler isn't answering"
+			if tail := strings.TrimSpace(logs.String()); tail != "" {
+				msg += ": " + tail
+			}
+			return infra(errors.New(msg)) // its logs name tarmac's own setup: the server log has them
 		}
 		time.Sleep(time.Second)
 	}

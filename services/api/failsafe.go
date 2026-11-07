@@ -119,7 +119,7 @@ func (s *server) resumeInterrupted(ctx context.Context) error {
 		removeDeploymentContainers(ctx, p.id)
 		if err := s.resumeOne(ctx, p.id, p.plan); err != nil {
 			slog.Warn("couldn't resume an interrupted deployment", "id", p.id, "err", err)
-			msg := publicMessage("interrupted: the API restarted mid-deploy, and it couldn't be resumed: " + err.Error())
+			msg := "interrupted before it finished and couldn't be picked up again; deploy again"
 			s.appendLog(p.id, "==> deploy failed: "+msg+"\n")
 			if err := s.setStatus(ctx, p.id, statusFailed, msg); err != nil {
 				return err
@@ -166,7 +166,7 @@ func (s *server) resumeOne(ctx context.Context, id string, raw []byte) error {
 	if err := s.setStatus(ctx, id, statusQueued, ""); err != nil {
 		return err
 	}
-	s.appendLog(id, fmt.Sprintf("==> the platform restarted mid-deploy: resuming (attempt %d)\n", plan.Resumes+1))
+	s.appendLog(id, fmt.Sprintf("==> the deploy was interrupted: picking it up again (attempt %d)\n", plan.Resumes+1))
 	slog.Info("resuming an interrupted deployment", "id", id, "service", d.ServiceID)
 	s.launch(d, d.ServiceID, plan)
 	return nil
@@ -222,7 +222,7 @@ func (s *server) restoreSource(ctx context.Context, wsID, key string) (string, e
 }
 
 // errContainerGone: a container the deploy started isn't on its node any more.
-var errContainerGone = errors.New("the container disappeared from its node")
+var errContainerGone = errors.New("an instance stopped unexpectedly")
 
 // infraError is a failure of the platform, not the app: worth another try.
 type infraError struct{ err error }

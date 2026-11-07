@@ -7,6 +7,8 @@ package main
 
 import (
 	"context"
+	"log/slog"
+	"net/http"
 	"strconv"
 )
 
@@ -98,7 +100,11 @@ func (s *server) applyLimits(ctx context.Context, svc Service) error {
 		}
 	}
 	cpu, mem := svc.limits()
-	return runner.SetLimits(ctx, cpu, mem, containers...)
+	if err := runner.SetLimits(ctx, cpu, mem, containers...); err != nil {
+		slog.Warn("applying limits", "service", svc.ID, "err", err)
+		return &apiError{http.StatusServiceUnavailable, "saved, but couldn't apply the new limits to " + svc.Name + " right now; they take effect on its next restart or deploy"}
+	}
+	return nil
 }
 
 // SizeText is LimitsText for a resource card: "0.5 vCPU · 512 MB", or "Shared" for a

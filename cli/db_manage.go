@@ -93,7 +93,7 @@ func dbFailover(a dbArgs) error {
 		return err
 	}
 	if pos[1] == "on" {
-		fmt.Printf("✓ automatic failover is on: if %s's node goes down, its read replica takes over\n", pos[0])
+		fmt.Printf("✓ automatic failover is on: if %s goes down, its read replica takes over\n", pos[0])
 	} else {
 		fmt.Printf("✓ automatic failover is off for %s\n", pos[0])
 	}
@@ -109,7 +109,7 @@ func dbUpgrade(a dbArgs) error {
 		a.to = pos[1]
 	}
 	if len(pos) < 1 || len(pos) > 2 {
-		return errors.New("usage: tarmac db upgrade <name> [--to version]   (without --to: the newest image of its version)")
+		return errors.New("usage: tarmac db upgrade <name> [--to version]   (without --to: the newest release of its version)")
 	}
 	dt := a.db(pos[0])
 	var svc service
@@ -117,7 +117,7 @@ func dbUpgrade(a dbArgs) error {
 		return err
 	}
 	if a.to == "" || a.to == svc.Version {
-		fmt.Printf("Checking for a newer %s %s image...\n", svc.Engine, svc.Version)
+		fmt.Printf("Checking for a newer %s %s release...\n", svc.Engine, svc.Version)
 		var res struct{ Updated bool }
 		if err := sendJSON(http.MethodPost, dt.servicePath()+"/upgrade", nil, &res); err != nil {
 			return err
@@ -126,7 +126,7 @@ func dbUpgrade(a dbArgs) error {
 			fmt.Printf("✓ %s is up to date\n", pos[0])
 			return nil
 		}
-		fmt.Printf("✓ %s restarted on the newest %s %s image\n", pos[0], svc.Engine, svc.Version)
+		fmt.Printf("✓ %s restarted on the newest %s %s release\n", pos[0], svc.Engine, svc.Version)
 		return nil
 	}
 	if err := confirm(fmt.Sprintf("Upgrade %s from %s %s to %s? It's down while it restarts (a Postgres major copies its data first).", pos[0], svc.Engine, svc.Version, a.to), pos[0], a.yes); err != nil {

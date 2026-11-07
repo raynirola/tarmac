@@ -7,6 +7,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -137,7 +139,8 @@ func (s *server) handleUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	u, err := s.usage(r.Context(), wsFrom(r.Context()), min(max(days, 1), 365))
 	if err != nil {
-		writeErr(w, err)
+		slog.Warn("reading usage", "workspace", wsFrom(r.Context()), "err", err)
+		writeErr(w, errors.New("usage isn't available right now; try again in a few minutes"))
 		return
 	}
 	writeJSON(w, http.StatusOK, u)

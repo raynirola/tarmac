@@ -10,8 +10,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -49,15 +51,31 @@ func (o objectStore) do(ctx context.Context, method, url string, body io.Reader,
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("object storage: %w", err)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		slog.Warn("object storage unreachable", "method", method, "url", url, "err", err)
+		return nil, fmt.Errorf("storage isn't reachable right now; try again in a few minutes")
 	}
 	if resp.StatusCode >= 300 {
 		defer resp.Body.Close()
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("object storage: %s %s: %s %s", method, url, resp.Status, bytes.TrimSpace(msg))
+		if resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusConflict {
+			slog.Warn("object storage request failed", "method", method, "url", url, "status", resp.Status, "body", string(bytes.TrimSpace(msg)))
+		}
+		// The store's error code (e.g. BucketAlreadyExists) stays in the message, for
+		// callers that look for it; its URL, bucket and key don't.
+		code := ""
+		if m := s3ErrorCode.FindSubmatch(msg); m != nil {
+			code = " " + string(m[1])
+		}
+		return nil, fmt.Errorf("storage request failed: %s%s", resp.Status, code)
 	}
 	return resp, nil
 }
+
+// s3ErrorCode finds the code in an S3 error response, e.g. NoSuchKey.
+var s3ErrorCode = regexp.MustCompile(`<Code>([A-Za-z]+)</Code>`)
 
 // ensureBuckets creates the platform's buckets if they don't exist.
 func (o objectStore) ensureBuckets(ctx context.Context) error {

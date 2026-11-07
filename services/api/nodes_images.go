@@ -56,6 +56,6 @@ func ensureImage(ctx context.Context, n *node, image string, log io.Writer) erro
 	if err != nil {
 		return infra(err)
 	}
-	fmt.Fprintf(log, "==> copied the image to %s in %s\n", n.ID, time.Since(start).Round(100*time.Millisecond))
+	fmt.Fprintf(log, "==> copied the image in %s\n", time.Since(start).Round(100*time.Millisecond))
 	return nil
 }

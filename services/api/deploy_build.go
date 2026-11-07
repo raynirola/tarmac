@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -81,7 +82,9 @@ func (s *server) build(ctx context.Context, image, src string, config []string, 
 func buildWithDockerfile(ctx context.Context, builder, image, src string, log deployLog) (string, error) {
 	log.step("building with Dockerfile")
 	counter := newCacheCounter()
-	err := docker(ctx, deployLog{io.MultiWriter(log, counter)}, "buildx", "build", "--builder", builder, "--progress=plain", "--load", "-t", image, src)
+	out := newBuildOutput(log)
+	err := docker(ctx, deployLog{io.MultiWriter(out, counter)}, "buildx", "build", "--builder", builder, "--progress=plain", "--load", "-t", image, src)
+	out.Flush()
 	if line := cacheLine(counter); line != "" && err == nil {
 		log.step("%s", line)
 	}
@@ -139,11 +142,55 @@ func railpackBuild(ctx context.Context, builder, image, src, plan string, config
 	}
 	build.Args = append(build.Args, src)
 	counter := newCacheCounter()
-	out := io.MultiWriter(log, counter)
+	shown := newBuildOutput(log)
+	out := io.MultiWriter(shown, counter)
 	build.Stdout, build.Stderr = out, out
 	err := build.Run()
+	shown.Flush()
 	if line := cacheLine(counter); line != "" && err == nil {
 		log.step("%s", line)
 	}
 	return err
+}
+
+// buildOutput passes a build's output on to the deployment's log line by line, leaving
+// out the lines that only describe tarmac's own builder (which instance and driver ran
+// the build): they mean nothing to the user.
+type buildOutput struct {
+	w       io.Writer
+	partial []byte
+}
+
+// newBuildOutput is a buildOutput writing to w.
+func newBuildOutput(w io.Writer) *buildOutput { return &buildOutput{w: w} }
+
+// builderLine is BuildKit's note of the builder it runs on, e.g.
+// `#0 building with "tarmac-ws1" instance using docker-container driver`.
+func builderLine(line []byte) bool {
+	return bytes.Contains(line, []byte(" building with \"")) && bytes.Contains(line, []byte(" instance using "))
+}
+
+// Write passes on p's complete lines, except builder lines, and keeps the rest of the
+// last one until it's complete. It never fails.
+func (b *buildOutput) Write(p []byte) (int, error) {
+	b.partial = append(b.partial, p...)
+	for {
+		i := bytes.IndexByte(b.partial, '\n')
+		if i < 0 {
+			break
+		}
+		if line := b.partial[:i+1]; !builderLine(line) {
+			b.w.Write(bytes.Clone(line))
+		}
+		b.partial = b.partial[i+1:]
+	}
+	return len(p), nil
+}
+
+// Flush passes on what's left of an unfinished last line.
+func (b *buildOutput) Flush() {
+	if len(b.partial) > 0 && !builderLine(b.partial) {
+		b.w.Write(b.partial)
+	}
+	b.partial = nil
 }

@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 )
@@ -35,7 +36,8 @@ func (f *nodeFleet) placeOn(clusterID string, count int) ([]*node, error) {
 		}
 	}
 	if len(candidates) == 0 {
-		return nil, fmt.Errorf("no node of cluster %s is reachable", clusterID)
+		slog.Error("no node of the cluster is reachable", "cluster", clusterID)
+		return nil, fmt.Errorf("there's no room to run this right now; try again in a few minutes")
 	}
 	free := map[string]int{}
 	for _, n := range candidates {
@@ -70,7 +72,8 @@ func (s *server) pinnedNode(ctx context.Context, svc Service) (*node, error) {
 	if svc.NodeID != "" {
 		n := fleet.node(svc.NodeID)
 		if !n.up.Load() && !waitForNode(ctx, n, nodeWait) { // its link may be reconnecting
-			return nil, fmt.Errorf("%s's data is on node %s, which isn't reachable", svc.Name, n.ID)
+			slog.Error("the node holding a service's data isn't reachable", "service", svc.ID, "node", n.ID)
+			return nil, fmt.Errorf("%s is temporarily unavailable; try again in a few minutes", svc.Name)
 		}
 		return n, nil
 	}

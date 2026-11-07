@@ -461,9 +461,6 @@
             "format": "date-time",
             "type": "string"
           },
-          "node": {
-            "type": "string"
-          },
           "pitr": {
             "type": "boolean"
           },
@@ -492,12 +489,6 @@
           },
           "replicas": {
             "type": "integer"
-          },
-          "runs_on": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
           },
           "runtime": {
             "type": "string"
@@ -5752,7 +5743,7 @@
   ],
   "servers": [
     {
-      "url": "http://localhost:8080"
+      "url": "/"
     }
   ]
 }

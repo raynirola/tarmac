@@ -6,7 +6,6 @@
 package main
 
 import (
-	"errors"
 	"html/template"
 	"net/http"
 	"strconv"
@@ -40,7 +39,10 @@ var (
 func dashboardFuncs() template.FuncMap {
 	return template.FuncMap{
 		"faultText": faultSummary, "faultRef": errorRef,
-		"pureRef": func(v string) bool { m := refPattern.FindStringIndex(v); return m != nil && m[0] == 0 && m[1] == len(v) },
+		"pureRef": func(v string) bool {
+			m := refPattern.FindStringIndex(v)
+			return m != nil && m[0] == 0 && m[1] == len(v)
+		},
 		"list": func(v ...string) []string { return v }, "icon": serviceIcon, "ago": ago, "inProgress": inProgress,
 		"duration": duration, "num": num, "bytes": humanBytes, "dbytes": decimalBytes, "varSource": varSource,
 		"sleepText": sleepText, "atoi": func(v string) int { n, _ := strconv.Atoi(v); return n },
@@ -66,18 +68,11 @@ func page(content string) *template.Template {
 	return template.Must(layout.Parse(content))
 }
 
-// pageErr draws the error page with err's status: an API error's own, 404 for
-// errNotFound, otherwise 500.
+// pageErr draws the error page with err's status (errStatus) and its message as a user
+// may see it (userMessage).
 func pageErr(w http.ResponseWriter, err error) {
-	var ae *apiError
-	status := http.StatusInternalServerError
-	if errors.As(err, &ae) {
-		status = ae.status
-	} else if errors.Is(err, errNotFound) {
-		status = http.StatusNotFound
-	}
-	w.WriteHeader(status)
-	render(w, errorPage, map[string]any{"Title": "Error", "Err": err.Error()})
+	w.WriteHeader(errStatus(err))
+	render(w, errorPage, map[string]any{"Title": "Error", "Err": userMessage(err)})
 }
 
 // render draws a page with the signed-in user's header: who they are, the workspace
@@ -94,10 +89,10 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, t *template.Temp
 }
 
 // render draws page t with data and nothing added, for pages shown signed out. A
-// template error becomes a 500 with its message.
+// template error becomes a 500 with the plain platform message.
 func render(w http.ResponseWriter, t *template.Template, data map[string]any) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := t.ExecuteTemplate(w, "layout", data); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, platformFault(err.Error()), http.StatusInternalServerError)
 	}
 }

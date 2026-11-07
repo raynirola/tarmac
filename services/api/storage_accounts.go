@@ -29,6 +29,10 @@ import (
 // kindStorage is what sealed workspace storage secrets are bound to.
 const kindStorage = "storage-credentials"
 
+// errStorageUnavailable is what users see when their workspace's storage can't be set
+// up; the cause is in the server log.
+var errStorageUnavailable = errors.New("storage for this workspace isn't available right now; try again in a few minutes")
+
 // storageSetup serializes account changes: one at a time.
 var storageSetup sync.Mutex
 
@@ -92,19 +96,22 @@ func (s *server) workspaceStorage(ctx context.Context, wsID string) (string, s3C
 		return "", s3Credentials{}, err
 	}
 	if s.store.creds == nil {
-		return "", s3Credentials{}, errors.New("per-workspace storage needs S3_ACCESS_KEY and S3_SECRET_KEY")
+		slog.Warn("per-workspace storage needs S3_ACCESS_KEY and S3_SECRET_KEY", "workspace", wsID)
+		return "", s3Credentials{}, errStorageUnavailable
 	}
 	bucket = bucketName(wsID)
 	c := s3Credentials{AccessKey: "TMWS" + randomKey(16, true), SecretKey: randomKey(30, false)}
 	if err := s.store.ensureBucket(ctx, bucket); err != nil {
-		return "", c, err
+		slog.Warn("making a workspace's storage bucket", "workspace", wsID, "bucket", bucket, "err", err)
+		return "", c, errStorageUnavailable
 	}
 	storageSetup.Lock()
 	err = weedShell(ctx, fmt.Sprintf("s3.configure -user=%s -access_key=%s -secret_key=%s -buckets=%s -actions=Read,Write,List,Tagging -apply",
 		bucket, c.AccessKey, c.SecretKey, bucket))
 	storageSetup.Unlock()
 	if err != nil {
-		return "", c, err
+		slog.Warn("making a workspace's storage account", "workspace", wsID, "bucket", bucket, "err", err)
+		return "", c, errStorageUnavailable
 	}
 	if sealed, err = s.keys.sealString(ctx, wsID, kindStorage, c.SecretKey); err != nil {
 		return "", c, err

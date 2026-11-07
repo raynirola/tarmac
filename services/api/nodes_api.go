@@ -49,7 +49,7 @@ func (s *server) needOperator(ctx context.Context) error {
 	var operator bool
 	s.db.QueryRow(ctx, `SELECT operator FROM users WHERE id = $1`, p.User.ID).Scan(&operator)
 	if !operator {
-		return &apiError{http.StatusForbidden, "this is for the platform's operators"}
+		return &apiError{http.StatusForbidden, "you don't have access to this"}
 	}
 	return nil
 }

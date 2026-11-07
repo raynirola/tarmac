@@ -56,12 +56,12 @@ func ensureBuilder(ctx context.Context, wsID string) (string, error) {
 	}
 	config, err := builderConfig(ctx)
 	if err != nil {
-		return "", err
+		return "", infra(err)
 	}
 	var out strings.Builder
 	if err := docker(ctx, &out, "buildx", "create", "--name", name, "--driver", "docker-container",
 		"--driver-opt", "image="+buildkitImage, "--buildkitd-config", config, "--bootstrap"); err != nil {
-		return "", fmt.Errorf("creating the workspace's builder: %w: %s", err, lastLine(out.String()))
+		return "", infra(fmt.Errorf("creating the workspace's builder: %w: %s", err, lastLine(out.String())))
 	}
 	os.MkdirAll(filepath.Dir(marker), 0o755)
 	os.WriteFile(marker, []byte(builderVersion), 0o644)
@@ -77,7 +77,7 @@ var dataDir = "var"
 func builderConfig(ctx context.Context) (string, error) {
 	gw, err := dockerOutput(ctx, "network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}")
 	if err != nil {
-		return "", fmt.Errorf("finding the Docker gateway for the image mirrors: %w", err)
+		return "", infra(fmt.Errorf("finding the Docker gateway for the image mirrors: %w", err))
 	}
 	ghcr, hub := gw+":"+env("MIRROR_GHCR_PORT", "5051"), gw+":"+env("MIRROR_HUB_PORT", "5052")
 	config := fmt.Sprintf(`[registry."ghcr.io"]

@@ -137,7 +137,7 @@ func (g *githubApp) startDevice(ctx context.Context) (deviceCode, error) {
 	var dc deviceCode
 	err := g.oauthPost(ctx, "/login/device/code", url.Values{"client_id": {g.clientID}}, &dc)
 	if err == nil && dc.DeviceCode == "" {
-		err = badRequestf("GitHub didn't start a device sign-in; is Device Flow enabled in the app's settings?")
+		err = badRequestf("GitHub didn't start the sign-in; try again in a few minutes, or sign in from the dashboard")
 	}
 	return dc, err
 }
@@ -190,7 +190,7 @@ func (g *githubApp) oauthPost(ctx context.Context, path string, form url.Values,
 	}
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if json.Unmarshal(b, &e) == nil && e.Error == "device_flow_disabled" {
-		return badRequestf("Device Flow isn't enabled for the GitHub app; tick \"Enable Device Flow\" in its settings")
+		return badRequestf("signing in with GitHub from the CLI isn't available right now; sign in from the dashboard instead")
 	}
 	return json.Unmarshal(b, out)
 }

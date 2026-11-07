@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -38,7 +39,8 @@ func (s *server) rebuildFrom(ctx context.Context, d Deployment, svc Service, tri
 	src := filepath.Join(s.dataDir, "builds", newID())
 	if err := extractTarGz(rc, src); err != nil {
 		os.RemoveAll(src)
-		return nil, fmt.Errorf("unpacking source: %w", err)
+		slog.Error("unpacking a saved source archive", "deployment", d.ID, "err", err)
+		return nil, fmt.Errorf("couldn't unpack the saved source of deployment %s; try again in a few minutes", d.ID)
 	}
 	nd, err := s.startDeployment(ctx, svc, trigger, "", deployPlan{Src: src, SourceKey: d.SourceKey, PromotedFrom: d.ID, Reason: reason})
 	if err != nil {

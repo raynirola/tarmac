@@ -147,7 +147,7 @@ func openAPISpec(patterns []string) map[string]any {
 		"openapi": "3.1.0",
 		"info": map[string]any{"title": "tarmac API", "version": "1",
 			"description": "Deploy apps, databases and environments. Authenticate with an API token (`tarmac tokens create <name>`) as a Bearer token; act in a workspace other than your first with the X-Tarmac-Workspace header."},
-		"servers":    []any{map[string]string{"url": "http://localhost:8080"}},
+		"servers":    []any{map[string]string{"url": "/"}},
 		"security":   []any{map[string]any{"token": []string{}}},
 		"paths":      paths,
 		"components": map[string]any{"schemas": schemas, "securitySchemes": map[string]any{"token": map[string]string{"type": "http", "scheme": "bearer"}}},

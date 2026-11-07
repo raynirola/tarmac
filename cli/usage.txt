@@ -36,7 +36,7 @@ projects and environments (name environments whatever you like)
   tarmac project create <name> [--env first-env]
   tarmac project delete <name> [--yes]
   tarmac env                                 list the project's environments (★ = default)
-  tarmac env create <name> [--from env] [--default] [--cluster c]   the cluster: which nodes it runs on
+  tarmac env create <name> [--from env] [--default]
   tarmac env clone <from> <name> [--default] [--data]   copy services and variables; fresh
                                           databases, or with --data a copy of their data
   tarmac env rename <name> <new-name>        its apps' URLs follow
@@ -74,7 +74,7 @@ databases, caches, queues and storage
                                           same as tarmac db create: its variables go in the
                                           environment as ${{name.KEY}} references (--no-env: not)
   tarmac db info <name>                      connection details
-  tarmac db connect <name> [--tunnel]        open psql (or the engine's client) through a tunnel;
+  tarmac db connect <name> [--tunnel]        open psql (or the engine's client) on it;
                                           --tunnel keeps a local port open for GUI clients
   tarmac db backup <name>                    back up now (Postgres, MySQL)
   tarmac db backups <name>                   list backups
@@ -84,8 +84,8 @@ databases, caches, queues and storage
   tarmac db set <name> key=value ...         change them (e.g. maxmemory-policy=allkeys-lru)
   tarmac db replicas <name> <count>          Postgres read replicas, at <name>-replica
   tarmac db restart <name>                   start a database again on its data (e.g. after it failed)
-  tarmac db failover <name> on|off           promote the read replica if the primary's node goes down (Postgres)
-  tarmac db upgrade <name> [--to 18]         the newest image of its version, or a newer major one
+  tarmac db failover <name> on|off           promote the read replica if the primary goes down (Postgres)
+  tarmac db upgrade <name> [--to 18]         the newest release of its version, or a newer major one
   tarmac db password <name>                  a new password; the services that use it redeploy
   tarmac db pitr <name> [on | off]           point-in-time restore: archive the log continuously (Postgres)
   tarmac db restore <name> --to-time "2026-11-04 08:39:09" [--into name] [--to-env env]
@@ -93,12 +93,12 @@ databases, caches, queues and storage
 
 operations
   tarmac shell [--replica n] [-- command]    a shell (or one command) inside the service
-  tarmac scale <replicas>                    run N replicas behind the edge router (in place, no restart)
+  tarmac scale <replicas>                    run N replicas, load-balanced (in place, no restart)
   tarmac autoscale --min 1 --max 5 [--cpu 70] [--rps 50]   follow load between bounds (off: tarmac autoscale off)
   tarmac limits [service] [--cpu 1.5] [--memory 1024]   CPU and memory; 0 is the default (apps 1 vCPU, 512 MB; databases none)
-  tarmac domain [add <host> | rm <host>]     custom domains, e.g. shop.localhost or www.example.com
+  tarmac domain [add <host> | rm <host>]     custom domains, e.g. www.example.com
   tarmac ca                                  save the local HTTPS CA and show how to trust it
-  tarmac requests [-n 30] [--deployment id]  network logs: recent requests through the edge
+  tarmac requests [-n 30] [--deployment id]  network logs: recent requests to the service
   tarmac metrics [--minutes 15]              CPU, memory, requests, p95 latency, 5xx per minute
   tarmac alert add <cpu|memory|error_rate|latency_p95> <threshold> [--for 5] [--webhook url]
   tarmac alerts / tarmac alert rm <id>
@@ -115,5 +115,4 @@ deployments
   tarmac promote <deployment> --to <env>     rebuild its source in another environment
   tarmac approvals / tarmac approve <deployment> / tarmac reject <deployment>
 
-  tarmac nodes                               the hosts apps run on, by cluster (platform operators)
   tarmac health                              platform health

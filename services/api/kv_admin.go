@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -117,7 +118,8 @@ func kvCommand(ctx context.Context, svc Service, args ...string) (string, error)
 	auth := []string{engines.ExecEnv("REDISCLI_AUTH", svc.Credentials["password"]), engines.ExecEnv("VALKEYCLI_AUTH", svc.Credentials["password"])}
 	out, err := runner.ExecOutput(ctx, svc.Container, append(append(auth, cli, "--raw"), args...))
 	if err != nil {
-		return "", err
+		slog.Warn("running a key-value command", "service", svc.ID, "err", err)
+		return "", &apiError{http.StatusServiceUnavailable, svc.Name + " didn't answer; try again in a moment"}
 	}
 	if strings.HasPrefix(out, "ERR ") || strings.HasPrefix(out, "WRONGTYPE") || strings.HasPrefix(out, "NOSCRIPT") {
 		return "", badRequestf("%s", out)

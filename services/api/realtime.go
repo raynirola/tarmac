@@ -171,8 +171,7 @@ func (s *server) followFile(c *streamClient, topic, subject, path string, offset
 		if ch.Offset < sent { // partly read: just the rest
 			ch.Text, ch.Offset = ch.Text[sent-ch.Offset:], sent
 		}
-		o := ch.Offset
-		c.send(streamMsg{Topic: topic, Type: "log", Offset: &o, Text: ch.Text})
+		sendLog(c, topic, ch.Offset, ch.Text)
 		sent = end
 	}
 	sub, err := s.nc.Subscribe(subject, func(m *nats.Msg) {
@@ -200,13 +199,23 @@ func (s *server) followFile(c *streamClient, topic, subject, path string, offset
 	defer mu.Unlock()
 	o := max(offset, 0)
 	if len(b) > 0 {
-		c.send(streamMsg{Topic: topic, Type: "log", Offset: &o, Text: string(b)})
+		sendLog(c, topic, o, string(b))
 	}
 	sent = o + int64(len(b))
 	for _, ch := range held {
 		forward(ch)
 	}
 	return nil
+}
+
+// sendLog sends a piece of a log file that starts at offset, with internal detail hidden
+// as the dashboard hides it (redactLog). The offset sent is moved by however much that
+// changed the text's length, so offset plus length is still where the piece ends in the
+// file, which is where a client resumes from.
+func sendLog(c *streamClient, topic string, offset int64, text string) {
+	shown := redactLog(text)
+	o := offset + int64(len(text)) - int64(len(shown))
+	c.send(streamMsg{Topic: topic, Type: "log", Offset: &o, Text: shown})
 }
 
 // streamRequest is a message from a stream client: a topic to subscribe to (from a log

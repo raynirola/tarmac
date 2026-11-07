@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
@@ -56,7 +57,8 @@ func (s *server) putRoutes(ctx context.Context, svc Service, d Deployment) error
 	value := routeValue(svc, d)
 	for _, h := range hosts {
 		if _, err := s.routes.Put(ctx, h, value); err != nil {
-			return fmt.Errorf("updating route %s: %w", h, err)
+			slog.Error("updating a route", "host", h, "err", err)
+			return fmt.Errorf("couldn't point %s at the new deployment; try again in a few minutes", h)
 		}
 	}
 	return nil
@@ -122,7 +124,7 @@ var hostnamePattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.
 func (s *server) checkHostname(ctx context.Context, host string) (string, error) {
 	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	if len(host) > 253 || !hostnamePattern.MatchString(host) || !strings.Contains(host, ".") {
-		return "", badRequestf("%q isn't a hostname like shop.localhost or www.example.com", host)
+		return "", badRequestf("%q isn't a hostname like www.example.com", host)
 	}
 	if label, ok := strings.CutSuffix(host, "."+s.appsDomain); ok && !strings.Contains(label, ".") {
 		var taken bool
@@ -160,7 +162,10 @@ func (s *server) handleAddDomain(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil {
 		if live, lerr := s.liveDeployment(ctx, svc.ID); lerr == nil {
-			_, err = s.routes.Put(ctx, host, routeValue(svc, live))
+			if _, perr := s.routes.Put(ctx, host, routeValue(svc, live)); perr != nil {
+				slog.Error("adding a route", "host", host, "err", perr)
+				err = fmt.Errorf("%s was added but couldn't be pointed at the live deployment yet; redeploy %s to retry", host, svc.Name)
+			}
 		}
 	}
 	if err != nil {
@@ -182,7 +187,10 @@ func (s *server) handleRemoveDomain(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err == nil {
-		err = s.routes.Delete(ctx, host)
+		if derr := s.routes.Delete(ctx, host); derr != nil {
+			slog.Error("removing a route", "host", host, "err", derr)
+			err = fmt.Errorf("%s was removed, but may keep being served for a while", host)
+		}
 	}
 	if err != nil {
 		writeErr(w, err)

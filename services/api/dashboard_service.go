@@ -9,6 +9,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -164,7 +166,7 @@ func (s *server) servicePagePITR(r *http.Request, svc Service, data map[string]a
 		if st, err := s.pitrStatus(ctx, svc); err == nil {
 			d["PITR"] = st
 		} else {
-			d["PITRErr"] = err.Error()
+			d["PITRErr"] = lookupErr(err, "how far back it can restore")
 		}
 	})
 	data["RestoreDefault"] = time.Now().UTC().Add(-10 * time.Minute).Format("2006-01-02T15:04")
@@ -186,7 +188,7 @@ func (s *server) servicePageKV(r *http.Request, svc Service, data map[string]any
 		if st, err := s.keyValueStats(ctx, svc); err == nil {
 			d["KV"] = st
 		} else {
-			d["KVErr"] = err.Error()
+			d["KVErr"] = lookupErr(err, "its stats")
 		}
 	})
 	data["KVEngine"] = true
@@ -205,7 +207,7 @@ func (s *server) servicePageKV(r *http.Request, svc Service, data map[string]any
 			if v, err := s.readKey(ctx, svc, key); err == nil {
 				d["KVValue"] = v
 			} else {
-				d["FormErr"] = err.Error()
+				d["FormErr"] = lookupErr(err, "that key")
 			}
 		})
 	}
@@ -221,7 +223,7 @@ func (s *server) servicePageSQLStats(r *http.Request, svc Service, look *lookups
 			if st, err := s.mysqlStats(ctx, svc); err == nil {
 				d["MY"] = st
 			} else {
-				d["MYErr"] = err.Error()
+				d["MYErr"] = lookupErr(err, "its stats")
 			}
 		})
 	}
@@ -231,7 +233,7 @@ func (s *server) servicePageSQLStats(r *http.Request, svc Service, look *lookups
 			if st, err := s.postgresStats(ctx, svc); err == nil {
 				d["PG"] = st
 			} else {
-				d["PGErr"] = err.Error()
+				d["PGErr"] = lookupErr(err, "its stats")
 			}
 		})
 		look.Go(func(d map[string]any) {
@@ -395,6 +397,18 @@ func (s *server) servicePageLogSearch(r *http.Request, svc Service, data map[str
 	}
 	data["LogQuery"], data["LogSince"], data["LogStream"], data["Searched"] = q.Text, r.URL.Query().Get("since"), q.Stream, true
 	if err != nil {
-		data["LogErr"] = logsErr(err).Error()
+		data["LogErr"] = userMessage(logsErr(err))
 	}
+}
+
+// lookupErr is a failed lookup for the service page, as a user may see it: an API
+// error's own message, otherwise (the database didn't answer, or something on tarmac's
+// side failed) a plain note that what couldn't be loaded, with the error logged.
+func lookupErr(err error, what string) string {
+	var ae *apiError
+	if errors.As(err, &ae) || errors.Is(err, errNotFound) {
+		return userMessage(err)
+	}
+	slog.Warn("a service page lookup failed", "what", what, "err", err)
+	return "Couldn't load " + what + " right now; try again in a moment."
 }

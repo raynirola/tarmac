@@ -61,12 +61,12 @@ func transferViaRegistry(ctx context.Context, n *node, image string) error {
 	}
 	there := withNode(ctx, n)
 	if err := ensureRegistryRelay(there); err != nil {
-		return fmt.Errorf("starting the registry relay on %s: %w", n.ID, err)
+		return fmt.Errorf("preparing to send %s: %w", image, err)
 	}
 	gctx, cancel2 := context.WithTimeout(there, registryTimeout)
 	defer cancel2()
 	if _, err := dockerOutput(gctx, "pull", "--quiet", ref); err != nil {
-		return fmt.Errorf("pulling %s on %s: %w", image, n.ID, err)
+		return fmt.Errorf("receiving %s: %w", image, err)
 	}
 	if err := docker(there, io.Discard, "tag", ref, image); err != nil {
 		return err
@@ -122,15 +122,15 @@ func copyImage(ctx context.Context, n *node, image string) error {
 	if stalled.Load() {
 		save.Process.Kill()
 		save.Wait()
-		return fmt.Errorf("copying %s to %s: no progress for %s (the link to the node stalled)", image, n.ID, copyStall)
+		return fmt.Errorf("sending %s: no progress for %s", image, copyStall)
 	}
 	if loadErr != nil {
 		save.Process.Kill()
 		save.Wait()
-		return fmt.Errorf("copying %s to %s: %w: %s", image, n.ID, loadErr, lastLine(loadErrs.String()+saveErrs.String()))
+		return fmt.Errorf("sending %s: %w: %s", image, loadErr, lastLine(loadErrs.String()+saveErrs.String()))
 	}
 	if err := save.Wait(); err != nil {
-		return fmt.Errorf("copying %s to %s: %w: %s", image, n.ID, err, lastLine(saveErrs.String()))
+		return fmt.Errorf("sending %s: %w: %s", image, err, lastLine(saveErrs.String()))
 	}
 	return nil
 }

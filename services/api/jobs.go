@@ -104,7 +104,7 @@ func (s *server) finishRun(ctx context.Context, id, status string, exitCode *int
 // off; it's called at start-up.
 func (s *server) failInterruptedRuns(ctx context.Context) error {
 	_, err := s.db.Exec(ctx,
-		`UPDATE job_runs SET status = 'failed', error = 'interrupted: the API restarted mid-run', finished_at = now()
+		`UPDATE job_runs SET status = 'failed', error = 'interrupted before it finished; run it again', finished_at = now()
 		 WHERE status = 'running'`)
 	return err
 }

@@ -186,7 +186,7 @@ func (s *server) actionLinkRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	flash := "Linked to " + link.Repo + "."
 	if err != nil {
-		flash += " Deploying its latest commit failed: " + err.Error()
+		flash += " Deploying its latest commit failed: " + publicError(err)
 	}
 	http.Redirect(w, r, fmt.Sprintf("/p/%s/%s/%s?flash=%s", svc.env.project.Name, svc.env.Name, svc.Name, url.QueryEscape(flash)), http.StatusSeeOther)
 }

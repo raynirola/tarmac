@@ -108,7 +108,7 @@ func done(w http.ResponseWriter, r *http.Request, to string, err error, msg stri
 	to, frag, _ := strings.Cut(to, "#")
 	q := url.Values{}
 	if err != nil {
-		q.Set("error", err.Error())
+		q.Set("error", publicError(err)) // internal detail becomes the plain platform message
 	} else if msg != "" {
 		q.Set("flash", msg)
 	}

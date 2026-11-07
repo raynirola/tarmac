@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"time"
@@ -17,7 +18,8 @@ import (
 func ensureEnvNetwork(ctx context.Context, env Environment) error {
 	c := fleet.clusters[env.Cluster]
 	if c == nil {
-		return fmt.Errorf("environment %s is in cluster %q, which isn't configured", env.Name, env.Cluster)
+		slog.Error("environment's cluster isn't configured", "environment", env.ID, "cluster", env.Cluster)
+		return fmt.Errorf("environment %s can't run services right now; try again in a few minutes", env.Name)
 	}
 	name := envNetwork(env)
 	if !c.overlay() {

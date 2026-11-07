@@ -136,7 +136,7 @@ func (dockerRuntime) SetLimits(ctx context.Context, cpu float64, memoryMB int, n
 			return c.Call(ctx, http.MethodPost, "/containers/"+name+"/update", nil, body, nil)
 		})
 		if err != nil {
-			return fmt.Errorf("applying limits to %s: %w", name, err)
+			return fmt.Errorf("couldn't apply the new limits: %w", err)
 		}
 		return nil
 	})

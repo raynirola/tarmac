@@ -10,7 +10,7 @@
 {{else}}{{template "fault" dict "Msg" .Svc.Error "Warn" true "Log" .FaultLog}}{{end}}
 {{else if and (eq .Svc.Status "provisioning") .LatestOp}}<div class="notice"><span class="spin run"></span><span>Starting {{.Svc.Name}}.</span><a class="grow-end" href="{{.SvcPath}}/{{.LatestOp.ID}}">Follow the log</a></div>{{end}}
 {{range .Svc.Volumes}}{{if ge .UsedPct 90.0}}<p class="flash bad">Volume {{.Name}} is {{printf "%.0f" .UsedPct}}% full ({{dbytes .UsedBytes}} of {{.Size}}). Raise its limit under Settings, or clear some space.</p>{{end}}{{end}}
-{{if and .Svc.Engine (ne .Svc.Status "provisioning")}}<div class="actions"><button type="button" data-modal="connect">Connect</button><form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/restart"><button{{if eq .Svc.Status "failed"}} class="primary"{{end}} title="{{if eq .Svc.Status "failed"}}Starts it again on its data{{else}}Recreates its container on the same data (a few seconds' outage){{end}}">Restart</button></form></div>{{end}}
+{{if and .Svc.Engine (ne .Svc.Status "provisioning")}}<div class="actions"><button type="button" data-modal="connect">Connect</button><form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/restart"><button{{if eq .Svc.Status "failed"}} class="primary"{{end}} title="{{if eq .Svc.Status "failed"}}Starts it again on its data{{else}}Restarts it on the same data (a few seconds' outage){{end}}">Restart</button></form></div>{{end}}
 {{if not .Svc.Engine}}<div class="actions">
   {{if .CanEdit}}<button type="button" data-modal="deploy" class="blue">{{template "cloud"}}{{if .Svc.Live}}Deploy new code{{else}}Deploy{{end}}</button>{{end}}
   {{if and .Svc.Live (eq .Svc.Type "cron")}}<form method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/run"><button class="primary">Run now</button></form>{{end}}
@@ -23,9 +23,9 @@
   {{with .RefKey}}<div class="copyline"><code>${{"{{"}}{{$.Svc.Name}}.{{.}}}}</code><button type="button" class="link" data-copy="${{"{{"}}{{$.Svc.Name}}.{{.}}}}">Copy</button></div>{{end}}
   <p class="hint">Inside {{.Svc.Environment}} it's at <code>{{.Svc.PrivateHost}}</code>, on its private network only.</p></div></div>
 <div class="form"><div class="full"><strong>From your machine</strong>
-  <p class="hint">An encrypted tunnel through tarmac, with no public port. This opens {{if eq .Svc.Engine "postgres"}}psql{{else}}a local port{{end}}:</p>
+  <p class="hint">An encrypted connection through tarmac, with no public port. This opens {{if eq .Svc.Engine "postgres"}}psql{{else}}a local port{{end}}:</p>
   <div class="copyline"><code>tarmac db connect {{.Svc.Name}} -p {{.Svc.Project}} -e {{.Svc.Environment}}</code><button type="button" class="link" data-copy="tarmac db connect {{.Svc.Name}} -p {{.Svc.Project}} -e {{.Svc.Environment}}">Copy</button></div>
-  <p class="hint">For a GUI client like TablePlus, DBeaver or pgAdmin, keep a tunnel open on a local port and connect to the URL it prints:</p>
+  <p class="hint">For a GUI client like TablePlus, DBeaver or pgAdmin, keep a connection open on a local port and connect to the URL it prints:</p>
   <div class="copyline"><code>tarmac db connect {{.Svc.Name}} -p {{.Svc.Project}} -e {{.Svc.Environment}} --tunnel</code><button type="button" class="link" data-copy="tarmac db connect {{.Svc.Name}} -p {{.Svc.Project}} -e {{.Svc.Environment}} --tunnel">Copy</button></div>
   {{with .MaskedURL}}<p class="hint">Or directly, on this computer: <code>{{.}}</code></p>{{end}}</div></div>
 <div class="modal-actions"><button type="button" data-close>Close</button></div></dialog>{{end}}
@@ -50,7 +50,7 @@
   </div>
 
   <div class="pane" data-pane="github">
-  {{if not .GitHub}}<p class="hint">GitHub isn't set up on this tarmac. An operator adds a GitHub App in its settings; until then, deploy from a Git URL, an image or the CLI.</p>
+  {{if not .GitHub}}<p class="hint">Deploying from GitHub isn't available yet. Deploy from a Git URL, an image or the CLI instead.</p>
   {{else if .Svc.Repo}}{{with .Svc.Repo}}<form class="form" method="post" action="{{$svc}}/github/deploy">
     <div class="full repo-line"><span class="muted">Linked to</span> <a href="https://github.com/{{.Repo}}" target="_blank" rel="noopener">{{.Repo}}</a>{{with .RootDir}} <span class="muted">/{{.}}</span>{{end}} <span class="muted">· every push to</span> <code>{{.Branch}}</code> <span class="muted">deploys</span></div>
     <label class="full">Branch, tag or commit<input name="ref" placeholder="the latest commit on {{.Branch}}" spellcheck="false" autocomplete="off"></label>
@@ -76,7 +76,7 @@
 
   <div class="pane" data-pane="image"><form class="form" method="post" action="{{$svc}}/deploy">
     <label class="full">Image<input name="image" required placeholder="nginx:1.27 or ghcr.io/acme/web:1.4" spellcheck="false" autocomplete="off"></label>
-    <p class="hint">Public images only; each node pulls it. It should listen on <code>$PORT</code>, or set the port it uses under Settings.</p>
+    <p class="hint">Public images only. It should listen on <code>$PORT</code>, or set the port it uses under Settings.</p>
     <div class="modal-actions"><button type="button" data-close>Cancel</button><button class="primary">Deploy image</button></div></form></div>
 
   <div class="pane" data-pane="cli"><div class="form">
@@ -94,9 +94,8 @@
   {{if .Svc.Domains}}<dt>Custom domains</dt><dd>{{range $i, $d := .Svc.Domains}}{{if $i}}, {{end}}{{if $.Svc.Live}}<a href="https://{{$d}}" target="_blank">{{$d}}</a>{{else}}{{$d}}{{end}}{{end}}</dd>{{end}}
   <dt>Private address</dt><dd><code>{{.Svc.PrivateHost}}</code></dd>
   {{with .Disk}}<dt>Disk</dt><dd>{{.}} <span class="muted">of data, on its volume</span></dd>{{end}}
-  {{with .Svc.RunsOn}}<dt>Runs on</dt><dd>{{range $i, $n := .}}{{if $i}}, {{end}}<code>{{$n}}</code>{{end}}</dd>{{end}}
   {{if gt .Svc.Replicas 1}}<dt>Replicas</dt><dd>{{.Svc.Replicas}}</dd>{{end}}
-  {{if .MaskedURL}}<dt>From your Mac</dt><dd><code>{{.MaskedURL}}</code>{{with .Svc.ConnURL}}<br><details class="reveal"><summary>show the full URL</summary><code>{{.}}</code></details>{{end}}</dd>{{end}}
+  {{if .MaskedURL}}<dt>From this computer</dt><dd><code>{{.MaskedURL}}</code>{{with .Svc.ConnURL}}<br><details class="reveal"><summary>show the full URL</summary><code>{{.}}</code></details>{{end}}</dd>{{end}}
   {{if .Svc.Schedule}}<dt>Schedule</dt><dd><code>{{.Svc.Schedule}}</code> (UTC){{with .Svc.NextRun}} · next run {{utc .}}{{end}}</dd>{{end}}
   {{if .Svc.StartCommand}}<dt>{{if eq .Svc.Type "cron"}}Command{{else}}Start command{{end}}</dt><dd><code>{{.Svc.StartCommand}}</code></dd>{{end}}
   {{if .Svc.HealthcheckPath}}<dt>Healthcheck</dt><dd><code>{{.Svc.HealthcheckPath}}</code></dd>{{end}}
@@ -207,7 +206,7 @@
     <a href="?match={{$.KVMatch}}&key={{.Key}}#keys">View</a>
     {{if $.CanEdit}}<form method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}/keys/delete" onsubmit="return confirm('Delete ' + {{.Key}} + '?')"><input type="hidden" name="key" value="{{.Key}}"><button class="link bad">Delete</button></form>{{end}}</div></details></td></tr>{{end}}
 </table></div>{{else}}<div class="card"><p class="pad muted">No keys{{with $.KVMatch}} match <code>{{.}}</code>{{end}}.</p></div>{{end}}
-<p class="muted">{{len .Keys}} key{{if ne (len .Keys) 1}}s{{end}} shown, scanned without blocking the server.
+<p class="muted">{{len .Keys}} key{{if ne (len .Keys) 1}}s{{end}} shown, scanned without blocking {{$.Svc.Name}}.
   {{if $.KVCursor}}<a href="?match={{$.KVMatch}}#keys">First page</a>{{end}}{{if ne .Cursor "0"}} <a href="?match={{$.KVMatch}}&cursor={{.Cursor}}#keys">Next page</a>{{end}}</p>
 {{if $.CanEdit}}<dialog class="modal wide" id="add-key" aria-labelledby="add-key-title"><form class="form" method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}/keys">
   <h2 id="add-key-title">Add or replace a key</h2>
@@ -336,12 +335,12 @@
 {{if .Svc.Engine}}<h2 id="version">Version</h2>
 <div class="card rows">
 <div class="row"><div class="what"><strong>{{.EngineName}} {{with .PG}}{{.Version}}{{else}}{{.Svc.Version}}{{end}}</strong>
-  <span>Minor updates, with bug and security fixes, restart it on the newest {{.Svc.Version}} image with the same data: a few seconds' outage.</span></div>
+  <span>Minor updates, with bug and security fixes, restart it on the newest {{.Svc.Version}} release with the same data: a few seconds' outage.</span></div>
   {{if .CanAdmin}}<form class="how" method="post" action="{{$svc}}/upgrade"><input type="hidden" name="version" value="{{.EngineName}} {{.Svc.Version}}"><button>Check for an update</button></form>{{end}}</div>
 {{range .Majors}}<div class="row"><div class="what"><strong>Upgrade to {{$.EngineName}} {{.}}</strong>
-  <span>{{if eq $.Svc.Engine "postgres"}}Copies everything into a new {{.}} server and switches to it. Writes pause during the copy (reads keep working); the {{$.Svc.Version}} data is kept until you delete it.{{if $.Svc.PITR}} Turn off point-in-time restore first.{{end}}{{else}}Restarts it on {{.}} with the same data, which {{.}} reads as is: a few seconds' outage. There's no going back to {{$.Svc.Version}}.{{end}}</span></div>
+  <span>{{if eq $.Svc.Engine "postgres"}}Copies everything into a new {{.}} database and switches to it. Writes pause during the copy (reads keep working); the {{$.Svc.Version}} data is kept until you delete it.{{if $.Svc.PITR}} Turn off point-in-time restore first.{{end}}{{else}}Restarts it on {{.}} with the same data, which {{.}} reads as is: a few seconds' outage. There's no going back to {{$.Svc.Version}}.{{end}}</span></div>
   {{if $.CanAdmin}}<form class="how" method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}/upgrade" onsubmit="return confirm('Upgrade ' + {{$.Svc.Name}} + ' to ' + {{$.EngineName}} + ' ' + {{.}} + '? Writes pause while the data is copied.')"><input type="hidden" name="to" value="{{.}}"><input type="hidden" name="engine" value="{{$.EngineName}}"><button{{if $.Svc.PITR}} disabled{{end}}>Upgrade</button></form>{{end}}</div>{{end}}
-{{with .OldData}}<div class="row"><div class="what"><strong>Previous data</strong><span>Left by an upgrade or a failover, in case you need it back: <code>{{join . ", "}}</code>.</span></div>
+{{with .OldData}}<div class="row"><div class="what"><strong>Previous data</strong><span>Left by an upgrade or a failover, in case you need it back.</span></div>
   {{if $.CanAdmin}}<form class="how" method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}/old-data/delete" onsubmit="return confirm('Delete the previous data for good?')"><button class="danger">Delete</button></form>{{end}}</div>{{end}}
 </div>{{end}}
 {{if or (eq .Svc.Engine "mysql") (eq .Svc.Engine "mongodb")}}<h2 id="credentials">Credentials</h2>
@@ -424,8 +423,8 @@
 {{else}}<p class="pad muted">None besides {{with .Svc.URL}}<code>{{.}}</code>{{else}}its generated URL{{end}}.</p>{{end}}
 </div>{{if .CanEdit}}<dialog class="modal" id="add-domain" aria-labelledby="add-domain-title"><form class="form" method="post" action="{{$svc}}/domains">
   <h2 id="add-domain-title">Add a domain</h2>
-  <label>Hostname<input name="hostname" required placeholder="shop.localhost or www.example.com"></label>
-  <p class="hint">Any <code>*.localhost</code> name works with no DNS setup; others need a DNS record pointing here. Served over HTTPS too.</p>
+  <label>Hostname<input name="hostname" required placeholder="www.example.com"></label>
+  <p class="hint">Point a DNS record for it at the same address as the service's generated domain. Served over HTTPS too.</p>
   {{template "modal-actions" "Add domain"}}</form></dialog>{{end}}{{end}}{{end}}
 <div class="section-head"><h2 id="scaling">Scaling</h2>{{if .Svc.Sleeping}}<span class="badge">asleep</span>{{end}}</div>
 {{$scales := or (eq .Svc.Type "app") (eq .Svc.Type "worker")}}{{$auto := gt .Svc.MaxReplicas 0}}
@@ -436,7 +435,7 @@
 </div>{{else}}
 <div class="card rows scaling">
 {{if $scales}}<form class="row" method="post" action="{{$svc}}/scale">
-  <div class="what"><strong>Replicas</strong><span>{{if $auto}}Autoscaling sets them now: {{or .Svc.Replicas 1}} running, between {{or .Svc.MinReplicas 1}} and {{.Svc.MaxReplicas}}.{{else}}Containers running {{.Svc.Name}}, with requests spread across them. Changes apply at once{{if .Svc.Volumes}}; services with volumes run one{{end}}.{{end}}</span></div>
+  <div class="what"><strong>Replicas</strong><span>{{if $auto}}Autoscaling sets them now: {{or .Svc.Replicas 1}} running, between {{or .Svc.MinReplicas 1}} and {{.Svc.MaxReplicas}}.{{else}}Copies of {{.Svc.Name}} running, with requests spread across them. Changes apply at once{{if .Svc.Volumes}}; services with volumes run one{{end}}.{{end}}</span></div>
   <div class="how"><input name="replicas" type="number" min="1" max="10" value="{{or .Svc.Replicas 1}}" aria-label="Replicas" class="narrow"{{if or $auto (not $.CanEdit) .Svc.Volumes}} disabled{{end}}>{{if .CanEdit}}<button{{if or $auto .Svc.Volumes}} disabled{{end}}>Scale</button>{{end}}</div></form>
 <form class="row stack" method="post" action="{{$svc}}/settings"><input type="hidden" name="section" value="scaling"><input type="hidden" name="autoscale_form" value="1">
   <div class="what"><strong>Autoscaling</strong><span>Adds replicas within a minute when they're busy; removes one at a time after five quiet minutes.</span></div>
@@ -455,7 +454,7 @@
   <div class="how"><select name="sleep_after_s" aria-label="Sleep after"{{if not $.CanEdit}} disabled{{end}}>
     {{range (list "0" "300" "600" "1800" "3600")}}<option value="{{.}}"{{if eq . (printf "%d" $.Svc.SleepAfter)}} selected{{end}}>{{if eq . "0"}}Never{{else}}after {{sleepText (atoi .)}}{{end}}</option>{{end}}</select>{{if .CanEdit}}<button>Save</button>{{end}}</div></form>{{end}}
 <form class="row stack" method="post" action="{{$svc}}/settings"><input type="hidden" name="section" value="scaling">
-  <div class="what"><strong>Resources</strong><span>Now {{.Svc.LimitsText}}{{if not .Svc.Engine}}, for each replica{{end}}. Changes apply to running containers at once; empty is the default{{if .Svc.Engine}} (no limit){{end}}.</span></div>
+  <div class="what"><strong>Resources</strong><span>Now {{.Svc.LimitsText}}{{if not .Svc.Engine}}, for each replica{{end}}. Changes apply at once; empty is the default{{if .Svc.Engine}} (no limit){{end}}.</span></div>
   <div class="how wide"><fieldset class="autoscale-fields"{{if not $.CanEdit}} disabled{{end}}>
     <label>CPU<span class="unit"><input name="cpu_limit" type="number" step="0.1" min="0" max="16" value="{{if .Svc.CPULimit}}{{.Svc.CPULimit}}{{end}}" placeholder="{{if .Svc.Engine}}no limit{{else}}1{{end}}" class="narrow">vCPU</span></label>
     <label>Memory<span class="unit"><input name="memory_limit_mb" type="number" step="64" min="0" max="65536" value="{{if .Svc.MemoryLimitMB}}{{.Svc.MemoryLimitMB}}{{end}}" placeholder="{{if .Svc.Engine}}no limit{{else}}512{{end}}" class="narrow">MB</span></label></fieldset>
@@ -491,16 +490,16 @@
   <select name="stream" aria-label="Stream">
     <option value="">stdout + stderr</option><option{{if eq .LogStream "stdout"}} selected{{end}}>stdout</option><option{{if eq .LogStream "stderr"}} selected{{end}}>stderr</option></select>
   <button class="primary">Search</button>{{if .Searched}}<a class="button" href="{{$here}}#logs">Back to live</a>{{end}}</form>
-{{if .Searched}}{{if .LogErr}}<p class="flash bad">{{.LogErr}}</p>{{else if .LogResults}}<pre class="log" data-order="newest" data-title="Search results · newest first">{{range .LogResults}}<span class="ln{{if eq .Stream "stderr"}} stderr{{end}}"><span class="ts">{{.TS.Format "Jan 02 15:04:05"}}</span><span class="src">{{with .Deployment}}{{.}}{{else}}{{.Container}}{{end}}</span><span class="msg">{{.Line}}</span></span>{{end}}</pre>
+{{if .Searched}}{{if .LogErr}}<p class="flash bad">{{.LogErr}}</p>{{else if .LogResults}}<pre class="log" data-order="newest" data-title="Search results · newest first">{{range .LogResults}}<span class="ln{{if eq .Stream "stderr"}} stderr{{end}}"><span class="ts">{{.TS.Format "Jan 02 15:04:05"}}</span><span class="src">{{with .Deployment}}{{.}}{{else}}{{$.Svc.Name}}{{end}}</span><span class="msg">{{.Line}}</span></span>{{end}}</pre>
 <p class="muted">Up to 200 lines from the last 7 days. Times are UTC.</p>
 {{else}}<div class="card empty"><p class="muted">No lines match{{with .LogQuery}} “{{.}}”{{end}} in the last {{or .LogSince "1h"}}.</p></div>{{end}}
 {{else if .Logs}}<pre class="log" data-log="service-logs:{{.Svc.ID}}" data-title="Live output · last 100 lines">{{.Logs}}</pre>
 {{else}}<div class="card empty"><p class="muted">No output yet.</p></div>{{end}}
 {{if .Requests}}<h2 id="requests">Network logs <span class="muted" style="font-weight:400">· latest requests</span></h2>
-<div class="card scroll"><table><tr><th>Time (UTC)</th><th>Request</th><th>Status</th><th class="num">Duration</th><th>Host</th><th>Replica</th></tr>
+<div class="card scroll"><table><tr><th>Time (UTC)</th><th>Request</th><th>Status</th><th class="num">Duration</th><th>Host</th></tr>
 {{range .Requests}}<tr><td class="muted"><code>{{slice .TS 11 19}}</code></td><td><span class="method">{{.Method}}</span> <code>{{.Path}}</code></td>
 <td><span class="badge {{if ge .Status 500}}failed{{else if ge .Status 400}}building{{else}}live{{end}}">{{.Status}}</span></td>
-<td class="muted num">{{printf "%.1f" .DurationMS}} ms</td><td class="muted">{{if .TLS}}https://{{end}}{{.Host}}</td><td class="muted"><code>{{.Upstream}}</code></td></tr>{{end}}
+<td class="muted num">{{printf "%.1f" .DurationMS}} ms</td><td class="muted">{{if .TLS}}https://{{end}}{{.Host}}</td></tr>{{end}}
 </table></div>{{end}}
 {{if or .Svc.Live .Svc.Engine}}<div class="section-head"><h2 id="console">Terminal</h2>{{if .CanEdit}}<div class="head-actions">
   <button type="button" data-term-full hidden>Full screen</button><button type="button" class="primary" data-term-open>Open a shell</button></div>{{end}}</div>

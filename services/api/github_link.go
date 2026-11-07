@@ -122,7 +122,7 @@ func (s *server) linkRepo(ctx context.Context, svc Service, req linkRequest) (*R
 // repository: it runs code, and isn't in a pull request preview.
 func (s *server) checkRepoLinkable(svc Service) error {
 	if s.github == nil {
-		return notFoundf("GitHub isn't configured on this platform")
+		return notFoundf("GitHub isn't available")
 	}
 	if !runsCode(svc.Type) {
 		return badRequestf("%s is a %s; only apps, workers and scheduled jobs deploy from a repository", svc.Name, svc.Type)
@@ -276,7 +276,7 @@ func (s *server) workspaceLinks(ctx context.Context, wsID string) ([]ServiceRepo
 // handleGitHubRepos lists the repositories the workspace can deploy from.
 func (s *server) handleGitHubRepos(w http.ResponseWriter, r *http.Request) {
 	if s.github == nil {
-		writeErr(w, notFoundf("GitHub isn't configured on this platform"))
+		writeErr(w, notFoundf("GitHub isn't available"))
 		return
 	}
 	repos, err := s.workspaceRepos(r.Context(), wsFrom(r.Context()))
@@ -310,7 +310,7 @@ func (s *server) handleLinkRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := map[string]any{"github": link, "deployment": d}
 	if err != nil {
-		resp["error"] = err.Error()
+		resp["error"] = publicError(err)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

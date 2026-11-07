@@ -81,7 +81,7 @@ func githubStatus(githubArgs) error {
 		return err
 	}
 	if !st.Configured {
-		fmt.Println("GitHub isn't configured on this platform (set GITHUB_APP_ID and friends in .env).")
+		fmt.Println("GitHub deploys aren't available yet.")
 		return nil
 	}
 	if len(st.Installations) == 0 {

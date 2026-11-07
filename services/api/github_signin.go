@@ -67,7 +67,7 @@ func (s *server) takeOAuthState(r *http.Request) (oauthState, error) {
 // needGitHub reports whether GitHub is configured, and shows an error page if not.
 func (s *server) needGitHub(w http.ResponseWriter) bool {
 	if s.github == nil {
-		pageErr(w, notFoundf("GitHub isn't configured on this platform (GITHUB_APP_ID and friends)"))
+		pageErr(w, notFoundf("GitHub isn't available"))
 		return false
 	}
 	return true
@@ -124,7 +124,7 @@ func (s *server) pageGitHubCallback(w http.ResponseWriter, r *http.Request) {
 	case "connect":
 		s.finishGitHubConnect(w, r, st, token, gu, current)
 	default:
-		pageErr(w, badRequestf("unknown GitHub flow"))
+		pageErr(w, badRequestf("this GitHub sign-in didn't work; try again"))
 	}
 }
 

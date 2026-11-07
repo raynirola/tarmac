@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
@@ -52,7 +53,8 @@ func runTerminal(conn *websocket.Conn, container string) {
 	cmd := runner.ExecCommand(ctx, container, []string{"sh", "-c", defaultShell}, ExecOpts{TTY: true})
 	f, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 24, Cols: 80})
 	if err != nil {
-		conn.Close(websocket.StatusInternalError, err.Error())
+		slog.Warn("opening a terminal", "container", container, "err", err)
+		conn.Close(websocket.StatusInternalError, "couldn't open a shell; try again in a moment")
 		return
 	}
 	defer f.Close()

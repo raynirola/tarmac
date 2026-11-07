@@ -90,10 +90,11 @@ func (s *server) showDeployment(w http.ResponseWriter, r *http.Request, d Deploy
 			}
 		}
 	}
-	build, deploy := splitDeployLog(redactLog(string(log)))
+	shown := redactLog(string(log))
+	build, deploy := splitDeployLog(shown)
 	hasBuild := build != "" && (buildStarted.MatchString(build) || (inProgress(d.Status) && deploy == ""))
 	if !hasBuild { // a redeploy, rollback or image: nothing was built
-		build, deploy = "", string(log)
+		build, deploy = "", shown
 	}
 	s.render(w, r, deploymentPage, map[string]any{
 		"Title": d.Service + " · " + d.ID, "Refresh": inProgress(d.Status), "Topics": "deployment:" + d.ID + " deploy-logs:" + d.ID, "D": d, "PromoteTo": others, "CanApprove": need(r.Context(), roleAdmin) == nil,
@@ -153,7 +154,7 @@ func (s *server) showRun(w http.ResponseWriter, r *http.Request, run Run) {
 		pageErr(w, err)
 		return
 	}
-	s.render(w, r, runPage, map[string]any{"Title": run.Service + " · run " + run.ID, "Refresh": run.Status == runRunning, "Topics": "run:" + run.ID + " run-logs:" + run.ID, "Run": run, "Log": string(log), "LogText": terminalText(string(log))})
+	s.render(w, r, runPage, map[string]any{"Title": run.Service + " · run " + run.ID, "Refresh": run.Status == runRunning, "Topics": "run:" + run.ID + " run-logs:" + run.ID, "Run": run, "Log": string(log), "LogText": terminalText(redactLog(string(log)))})
 }
 
 // showOp draws the page of one of a database's deployments, with its log.
@@ -164,5 +165,5 @@ func (s *server) showOp(w http.ResponseWriter, r *http.Request, o ServiceOp) {
 		return
 	}
 	s.render(w, r, opPage, map[string]any{"Title": o.Service + " · " + strings.ToLower(o.Title()), "Topics": "op:" + o.ID + " op-logs:" + o.ID,
-		"Op": o, "Log": redactLog(string(raw)), "Offset": len(raw)})
+		"Op": o, "Log": legacyOpText(redactLog(string(raw))), "Offset": len(raw)})
 }

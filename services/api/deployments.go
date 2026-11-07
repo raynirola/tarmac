@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 // maxUpload caps an uploaded source archive, and a commit's tarball from GitHub.
@@ -39,7 +40,7 @@ func (s *server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	defer os.Remove(archive.Name())
 	_, err = io.Copy(archive, http.MaxBytesReader(w, r.Body, maxUpload))
 	if err := errors.Join(err, archive.Close()); err != nil {
-		writeErr(w, badRequestf("reading upload: %v", err))
+		writeErr(w, badRequestf("reading upload: %s", strings.ReplaceAll(err.Error(), archive.Name(), "the upload")))
 		return
 	}
 	d, err := s.deployArchive(ctx, svc, archive.Name(), "")
@@ -74,7 +75,8 @@ func (s *server) deployArchive(ctx context.Context, svc Service, archive, reason
 	src := filepath.Join(s.dataDir, "builds", newID())
 	if err := extractArchive(archive, src); err != nil {
 		os.RemoveAll(src)
-		return nil, badRequestf("reading upload: %v", err)
+		msg := strings.ReplaceAll(strings.ReplaceAll(err.Error(), src+"/", ""), archive, "the upload")
+		return nil, badRequestf("reading upload: %s", strings.ReplaceAll(msg, src, "the upload"))
 	}
 	key := "sources/" + newID() + ".tar.gz"
 	if _, err := s.putSealed(ctx, svc.env.project.WorkspaceID, sourcesBucket, key, archive); err != nil {
@@ -236,7 +238,7 @@ func (s *server) handleDeploymentLogs(w http.ResponseWriter, r *http.Request) {
 func (s *server) handleRuntimeLogs(w http.ResponseWriter, r *http.Request) {
 	d, err := s.getDeployment(r.Context(), r.PathValue("id"))
 	if err == nil && d.Container == "" {
-		err = conflictf("%s never started a container", d.ID)
+		err = conflictf("%s never started, so it has no output", d.ID)
 	}
 	if err != nil {
 		writeErr(w, err)

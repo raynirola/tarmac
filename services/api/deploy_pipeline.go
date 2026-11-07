@@ -144,7 +144,7 @@ func (s *server) runDeployment(ctx context.Context, d Deployment, serviceID stri
 	defer s.clearPlan(bg, d.ID)
 	f, err := os.OpenFile(s.logPath(d.ID), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
-		s.setStatus(bg, d.ID, statusFailed, err.Error())
+		s.setStatus(bg, d.ID, statusFailed, platformFault(err.Error()))
 		return
 	}
 	defer f.Close()

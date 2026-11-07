@@ -51,7 +51,7 @@ func (s *server) copyBranchData(ctx context.Context, dstID string) {
 	start := time.Now()
 	if err := copyData(ctx, src, dst); err != nil {
 		slog.Warn("branching a database", "from", src.ID, "to", dst.ID, "err", err)
-		s.branchProblem(dst, err.Error())
+		s.branchProblem(dst, "couldn't copy it from "+src.env.Name)
 		return
 	}
 	slog.Info("branched a database", "service", dst.Name, "from", src.env.Name, "in", time.Since(start).Round(time.Millisecond))

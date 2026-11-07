@@ -169,5 +169,5 @@ func decode(resp *http.Response, v any) error {
 
 // unreachable wraps a failed request's error with where the CLI looked for the API.
 func unreachable(err error) error {
-	return fmt.Errorf("can't reach the tarmac API at %s (is `just dev` running?): %w", apiURL, err)
+	return fmt.Errorf("can't reach tarmac at %s; check your connection (or TARMAC_API_URL): %w", apiURL, err)
 }

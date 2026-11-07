@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -67,7 +68,8 @@ func (s *server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 	upstream, err := nodeDialer(ctx, "tcp", hostPortAddr(fleet.node(svc.NodeID), svc.HostPort))
 	cancel()
 	if err != nil {
-		writeErr(w, fmt.Errorf("reaching %s: %w", svc.Name, err))
+		slog.Warn("opening a database connection for tarmac db connect", "service", svc.ID, "err", err)
+		writeErr(w, &apiError{http.StatusBadGateway, fmt.Sprintf("couldn't reach %s right now; try again in a moment", svc.Name)})
 		return
 	}
 	defer upstream.Close()

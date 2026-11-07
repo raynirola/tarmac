@@ -234,7 +234,7 @@ func (s *server) serveWakes() error {
 			route, err := s.wake(ctx, string(m.Data))
 			if err != nil {
 				slog.Warn("waking an app", "service", string(m.Data), "err", err)
-				m.Respond([]byte("error: " + err.Error()))
+				m.Respond([]byte("error: it didn't start in time; try again in a moment"))
 				return
 			}
 			m.Respond(route)

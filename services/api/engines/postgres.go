@@ -271,7 +271,7 @@ RUN set -eu; \
   case "$TARGETARCH" in \
     arm64) arch=aarch64; sum=` + walgSHA256Arm64 + ` ;; \
     amd64) arch=amd64; sum=` + walgSHA256Amd64 + ` ;; \
-    *) echo "no WAL-G build for $TARGETARCH" >&2; exit 1 ;; \
+    *) echo "point-in-time restore isn't available for this database" >&2; exit 1 ;; \
   esac; \
   apt-get update; apt-get install -y --no-install-recommends ca-certificates curl; \
   curl -fsSL -o /tmp/walg.tar.gz "https://github.com/wal-g/wal-g/releases/download/` + walgVersion + `/wal-g-pg-24.04-$arch.tar.gz"; \

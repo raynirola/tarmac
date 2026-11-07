@@ -21,6 +21,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -107,7 +108,8 @@ func ensureArchiverImage(ctx context.Context, pit engines.PointInTime, version s
 		if len(tail) > 2000 {
 			tail = tail[len(tail)-2000:]
 		}
-		return "", fmt.Errorf("building %s: %w: %s", image, err, tail)
+		slog.Error("building the point-in-time archiver image", "image", image, "err", err, "output", tail)
+		return "", fmt.Errorf("couldn't set up point-in-time restore; try again in a few minutes")
 	}
 	return image, nil
 }
@@ -168,10 +170,18 @@ func (s *server) withArchiver(ctx context.Context, svc Service, archive map[stri
 		EnvFile: envFile, Labels: []string{"tarmac.archiver=" + svc.ID}, ExtraHosts: []string{gatewayHost}})
 	c.Stdout, c.Stderr = &stdout, &stderr
 	if err := c.Run(); err != nil {
-		return nil, fmt.Errorf("%s: %w: %s", strings.Join(cmd, " "), err, lastLine(stderr.String()))
+		detail := lastLine(stderr.String())
+		if strings.Contains(detail, "No backups found") {
+			return nil, errNoBaseBackups
+		}
+		slog.Error("point-in-time archiver command", "service", svc.ID, "cmd", strings.Join(cmd, " "), "err", err, "stderr", detail)
+		return nil, fmt.Errorf("%s's point-in-time restore history isn't available right now; try again in a few minutes", svc.Name)
 	}
 	return stdout.Bytes(), nil
 }
+
+// errNoBaseBackups is an archive that has no base backups yet.
+var errNoBaseBackups = errors.New("no base backups yet")
 
 // lastLine is the last line of s, trimmed: usually where a command says what went wrong.
 func lastLine(s string) string {
