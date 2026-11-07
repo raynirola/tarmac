@@ -44,11 +44,10 @@
 {{define "i-clock"}}<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="6.3"/><path d="M8 4.5V8l2.3 1.5"/></svg>{{end}}
 {{define "i-chev"}}<svg class="chev" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg>{{end}}
 {{define "i-chevr"}}<svg class="chev" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4.5 3 3 3-3 3"/></svg>{{end}}
-{{define "drow"}}<a class="drow" href="/p/{{.D.Project}}/{{.D.Environment}}/{{.D.Service}}/{{.D.ID}}">{{template "ring" .D.Status}}
-  <span class="sha">{{with .D.Git}}{{.Short}}{{else}}{{slice .D.ID 0 8}}{{end}}</span>
-  <span class="where">{{.Icon}}{{if .Full}}{{.D.Project}} <span class="muted">·</span> {{.D.Environment}} <span class="muted">·</span> {{end}}{{.D.Service}}</span>
-  <span class="msg">{{template "i-commit"}}{{with .D.Git}}{{or .Message "no message"}}{{else}}{{.D.Trigger}}{{with .D.Reason}} · {{.}}{{end}}{{end}}</span>
-  <span class="who">{{if eq .D.Status "live"}}Deployed{{else if eq .D.Status "failed"}}Failed{{else if eq .D.Status "superseded"}}Deployed{{else}}<span data-deployment="{{.D.ID}}">{{.D.Status}}</span>{{end}}{{with .D.Git}}{{with .Branch}} from <code>{{.}}</code>{{end}}{{end}} {{ago .D.CreatedAt}}{{with .D.Git}}{{with .Author}} by <strong>{{.}}</strong>{{end}}{{end}}</span></a>{{end}}
+{{define "drow"}}<a class="drow" href="/p/{{.D.Project}}/{{.D.Environment}}/{{.D.Service}}/{{.D.ID}}" title="{{with .D.Git}}{{.Short}}{{with .Branch}} on {{.}}{{end}}{{with .Author}} by {{.}}{{end}}{{else}}{{.D.ID}}{{end}}">{{template "ring" .D.Status}}
+  <span class="where">{{.Icon}}<span class="svc">{{.D.Service}}</span>{{if .Full}}<span class="ctx">{{.D.Project}} · {{.D.Environment}}</span>{{end}}</span>
+  <span class="msg{{if not .D.Git}} trig{{end}}">{{with .D.Git}}{{or .Message "No message"}}{{else}}{{.D.Trigger}}{{end}}</span>
+  <span class="when">{{if inProgress .D.Status}}<span data-deployment="{{.D.ID}}">{{.D.Status}}</span> · {{end}}{{ago .D.CreatedAt}}</span></a>{{end}}
 {{define "fault"}}<div class="fault{{if .Warn}} warn{{end}}" role="alert"><svg class="fault-ico" width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">{{if .Warn}}<path d="M8 1.8 15 14H1z" fill="currentColor"/><path d="M8 6v3.5M8 11.6v.2" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/>{{else}}<circle cx="8" cy="8" r="7" fill="currentColor"/><path d="M8 4.5v4M8 11v.5" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>{{end}}</svg>
   <div class="fault-body">{{with .Title}}<strong>{{.}}</strong>{{end}}<p>{{faultText .Msg}}</p>
     {{if or (faultRef .Msg) .Log}}<div class="fault-meta">{{with faultRef .Msg}}<span class="fault-ref">Reference <code>{{.}}</code><button type="button" class="link" data-copy="{{.}}">Copy</button></span>{{end}}{{with .Log}}<a href="{{.}}">View deployment log{{template "i-chevr"}}</a>{{end}}</div>{{end}}</div></div>{{end}}

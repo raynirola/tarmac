@@ -546,22 +546,21 @@
   .rline code.br { font: 11.5px/1.6 var(--mono); padding: 0 .35rem; border-radius: 4px; background: var(--tab); color: var(--mid); }
   .ring { width: 1.1rem; height: 1.1rem; border-radius: 50%; display: grid; place-items: center; flex: none; }
   .ring.ok { color: var(--ok); } .ring.bad { color: var(--bad); } .ring.busy { color: var(--busy); } .ring.none { color: var(--muted); }
-  /* A deployments list: status, commit, where, message, and who and when on the right. */
+  /* A deployments list: status, service (and where), message, and when. */
   .dlist { background: var(--card); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--drop); overflow: hidden; }
-  .drow { display: grid; grid-template-columns: 1.25rem 5.5rem minmax(10rem, 1.1fr) minmax(8rem, 1.3fr) auto; align-items: center; gap: 1rem; padding: .7rem 1.1rem; color: var(--fg); text-decoration: none; font-size: 13.5px; }
+  .drow { display: grid; grid-template-columns: 1.25rem minmax(9rem, 16rem) minmax(0, 1fr) auto; align-items: center; gap: .9rem; padding: .65rem 1.1rem; color: var(--fg); text-decoration: none; font-size: 13.5px; }
   .drow + .drow { border-top: 1px solid var(--line); }
   .drow:hover { background: var(--subtle); }
-  .drow .sha { font: 12.5px var(--mono); color: var(--mid); }
-  .drow .where { display: inline-flex; align-items: center; gap: .45rem; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .drow .where .svc-icon { width: 1.15rem; height: 1.15rem; padding: 1px; }
-  .drow .msg { display: inline-flex; align-items: center; gap: .4rem; color: var(--mid); min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .drow .msg svg { color: var(--muted); flex: none; }
-  .drow .who { color: var(--muted); white-space: nowrap; font-size: 13px; text-align: right; }
-  .drow .who code { font: 11.5px/1.6 var(--mono); padding: 0 .35rem; border-radius: 4px; background: var(--tab); color: var(--mid); }
-  .drow .who strong { color: var(--fg); font-weight: 500; }
+  .drow .where { display: flex; align-items: baseline; gap: .5rem; min-width: 0; white-space: nowrap; }
+  .drow .where .svc-icon { width: 1.1rem; height: 1.1rem; padding: 1px; align-self: center; }
+  .drow .where .svc { font-weight: 500; }
+  .drow .where .ctx { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; }
+  .drow .msg { display: block; color: var(--mid); min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .drow .msg.trig::first-letter { text-transform: uppercase; }
+  .drow .when { color: var(--muted); white-space: nowrap; font-size: 12.5px; text-align: right; }
+  @media (max-width: 760px) { .drow { grid-template-columns: 1.25rem minmax(0, 1fr) auto; } .drow .msg { grid-column: 2 / -1; grid-row: 2; } }
   .dlist .empty-state { padding: 3rem 1rem; text-align: center; }
   .empty-state strong { display: block; font-weight: 600; } .empty-state p { margin: .25rem 0 1rem; color: var(--muted); }
-  @media (max-width: 760px) { .drow { grid-template-columns: 1.25rem 1fr; } .drow .sha, .drow .msg, .drow .who { grid-column: 2; text-align: left; } }
   /* The environment's resources: cards on a dotted stage, each a few labelled rows. */
   .stage { padding: 1.25rem; border: 1px solid var(--line); border-radius: 10px; background-color: var(--stage);
     background-image: radial-gradient(color-mix(in srgb, var(--fg) 13%, transparent) 1px, transparent 1px); background-size: 14px 14px; }
@@ -665,7 +664,7 @@
   .secret-val { display: inline-flex; align-items: center; gap: .3rem; font-size: 12px; color: var(--muted); padding: .05rem .45rem; border: 1px solid var(--line); border-radius: 999px; }
   .kv-secret { display: flex; align-items: center; justify-content: center; }
   .notice .grow { flex: 1; } .notice .grow-end { margin-left: auto; white-space: nowrap; font-weight: 500; }
-  .drow.oprow { grid-template-columns: 1.25rem 6.5rem minmax(0, 1fr) auto; } .oprow .msg strong { color: var(--fg); font-weight: 500; } .notice form { margin: 0; display: flex; gap: .5rem; }
+  .drow.oprow { grid-template-columns: 1.25rem minmax(0, 1fr) auto; } .oprow .msg strong { color: var(--fg); font-weight: 500; } .notice form { margin: 0; display: flex; gap: .5rem; }
   .steps { background: var(--subtle); border: 1px solid var(--line); border-radius: 10px; padding: 0 .3rem .3rem; margin: 0 0 1.5rem; }
   .steps-head { display: flex; align-items: center; gap: .6rem; padding: .7rem .7rem; font-size: 14px; font-weight: 500; }
   .steps-head .tog { margin-left: auto; height: 1.8rem !important; width: 1.8rem; padding: 0; border: 0; background: transparent; box-shadow: none; color: var(--muted); }

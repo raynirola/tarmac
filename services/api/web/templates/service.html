@@ -273,9 +273,9 @@
 </section>{{end}}
 {{if .Svc.Engine}}<section class="tab" data-tab="deployments">
 <div class="section-head"><h2 id="deployments">Deployments</h2></div>
-{{with .Ops}}<div class="dlist">{{range .}}<a class="drow oprow" href="{{$svc}}/{{.ID}}">{{template "ring" .BadgeStatus}}<span class="sha">{{.ID}}</span>
+{{with .Ops}}<div class="dlist">{{range .}}<a class="drow oprow" href="{{$svc}}/{{.ID}}" title="{{.ID}}">{{template "ring" .BadgeStatus}}
   <span class="msg"><strong>{{.Title}}</strong>{{with .Reason}}<span class="muted">· {{.}}</span>{{end}}</span>
-  <span class="who">{{if eq .Status "running"}}<span data-op="{{.ID}}">running</span> · started {{ago .StartedAt}}{{else}}{{if eq .Status "failed"}}Failed{{else}}Done{{end}} {{ago .StartedAt}}{{if .FinishedAt}} · took {{duration .StartedAt .FinishedAt}}{{end}}{{end}}</span></a>{{end}}</div>
+  <span class="when">{{if eq .Status "running"}}<span data-op="{{.ID}}">running</span> · {{end}}{{ago .StartedAt}}</span></a>{{end}}</div>
 {{else}}<div class="empty-state"><strong>Nothing yet</strong><p>Starts, restarts, settings changes and upgrades show up here.</p></div>{{end}}
 </section>{{end}}
 {{if or .CanPITR .CanBackup}}<section class="tab" data-tab="data">
