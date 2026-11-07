@@ -262,10 +262,16 @@ func formSizeMB(gb string) (int, error) {
 	return int(math.Round(f * 1000)), nil
 }
 
-// actionAddDomain adds a custom hostname to an app.
+// actionAddDomain adds a custom hostname to an app; the page then shows the TXT record
+// that verifies it.
 func (s *server) actionAddDomain(w http.ResponseWriter, r *http.Request) {
-	err := s.viaAPI(r, s.handleAddDomain, map[string]string{"hostname": strings.TrimSpace(r.FormValue("hostname"))}, nil)
-	done(w, r, pathURL(r)+"#domains", err, "Domain added.")
+	var d CustomDomain
+	err := s.viaAPI(r, s.handleAddDomain, map[string]string{"hostname": strings.TrimSpace(r.FormValue("hostname"))}, &d)
+	msg := "Domain added."
+	if !d.Verified {
+		msg = "Domain added. Add its TXT record to verify it."
+	}
+	done(w, r, pathURL(r)+"#domains", err, msg)
 }
 
 // actionAddAlert adds an alert rule: a metric over a threshold for a window of minutes,

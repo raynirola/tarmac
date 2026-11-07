@@ -99,6 +99,29 @@
         },
         "type": "object"
       },
+      "CustomDomain": {
+        "properties": {
+          "hostname": {
+            "type": "string"
+          },
+          "https_url": {
+            "type": "string"
+          },
+          "txt_name": {
+            "type": "string"
+          },
+          "txt_value": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "verified": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "Deployment": {
         "properties": {
           "approved_at": {
@@ -460,6 +483,12 @@
           "next_run": {
             "format": "date-time",
             "type": "string"
+          },
+          "pending_domains": {
+            "items": {
+              "$ref": "#/components/schemas/CustomDomain"
+            },
+            "type": "array"
           },
           "pitr": {
             "type": "boolean"
@@ -3038,8 +3067,30 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "hostname": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
-          "200": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomDomain"
+                }
+              }
+            },
             "description": "OK"
           },
           "default": {
@@ -3053,6 +3104,7 @@
             "description": "An error"
           }
         },
+        "summary": "Add a custom domain; it's served once its TXT record is verified",
         "tags": [
           "services"
         ],
@@ -3115,6 +3167,71 @@
           "services"
         ],
         "x-tarmac-audit-action": "domain.remove"
+      }
+    },
+    "/v1/projects/{project}/environments/{env}/services/{service}/domains/{hostname}/verify": {
+      "post": {
+        "operationId": "post_projects_environments_services_domains_verify",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "env",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "service",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "hostname",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomDomain"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "An error"
+          }
+        },
+        "summary": "Check a pending domain's TXT record and start serving it",
+        "tags": [
+          "services"
+        ]
       }
     },
     "/v1/projects/{project}/environments/{env}/services/{service}/extensions": {

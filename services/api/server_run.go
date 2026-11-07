@@ -45,12 +45,13 @@ func (s *server) startFleet(ctx context.Context) {
 }
 
 // startBackgroundWork starts the loops that run for the life of the process:
-// scheduling, telemetry, alerts, clean-up, backups, failover, scaling, wake-ups and
-// change notifications. Failing to serve wake-ups is fatal.
+// scheduling, telemetry, alerts, domain checks, clean-up, backups, failover, scaling,
+// wake-ups and change notifications. Failing to serve wake-ups is fatal.
 func (s *server) startBackgroundWork(ctx context.Context) {
 	go s.runScheduler()
 	s.startTelemetry(ctx)
 	go s.runAlerts()
+	go s.runDomainChecks()
 	go s.runReaper()
 	go s.runBuildCleanup()
 	go s.runPITRBackups()

@@ -129,13 +129,16 @@ type Service struct {
 	KeptVars    []string          `json:"kept_variables,omitempty"`  // ...and those it already had, left alone
 	ConnURL     string            `json:"connection_url,omitempty"`  // engine-backed, from this machine; single reads only
 	Volumes     []Volume          `json:"volumes,omitempty"`
-	Domains     []string          `json:"domains,omitempty"`      // custom hostnames
+	Domains     []string          `json:"domains,omitempty"`      // custom hostnames it's served on (verified)
 	NextRun     *time.Time        `json:"next_run,omitempty"`     // scheduled jobs
 	Runtime     string            `json:"runtime,omitempty"`      // what its build runs: node, next, python, laravel... (icons.go)
 	Settings    map[string]string `json:"settings,omitempty"`     // engine settings in effect
 	SettingDefs []engines.Setting `json:"setting_defs,omitempty"` // what each engine setting is
 	Repo        *RepoLink         `json:"github,omitempty"`       // deploys on pushes to this repository
 	RunsOn      []string          `json:"-"`                      // the nodes its containers are on; never shown to users
+
+	// Custom hostnames waiting for their TXT record (domains.go). Filled in by describe.
+	Pending []CustomDomain `json:"pending_domains,omitempty"`
 
 	env Environment
 }

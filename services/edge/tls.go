@@ -30,7 +30,7 @@ type certIssuer struct {
 	ca       *x509.Certificate
 	caKey    crypto.Signer
 	caFile   string
-	routable func(host string) bool // only routable hosts get certificates
+	routable func(host string) bool // only routable hosts get certificates: generated domains, and custom ones the API verified
 
 	mu    sync.Mutex
 	cache map[string]*tls.Certificate

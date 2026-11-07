@@ -418,13 +418,20 @@
   <p class="hint">Mounted from the next deploy. Services with volumes run one replica, with a short outage on each deploy. The limit is soft: tarmac warns from 90% full.</p>
   {{template "modal-actions" "Add volume"}}</form></dialog>{{end}}{{end}}
 {{if not .Svc.Engine}}{{if eq .Svc.Type "app"}}<div class="section-head"><h2 id="domains">Custom domains</h2>{{if .CanEdit}}<button type="button" data-modal="add-domain">Add domain</button>{{end}}</div>
-<div class="card">{{if .Svc.Domains}}<table>{{range .Svc.Domains}}<tr><td><a href="https://{{.}}" target="_blank">{{.}}</a></td>
-  {{if $.CanEdit}}<td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions">⋯</summary><div class="menu-body"><form method="post" action="{{$svc}}/domains/{{.}}/remove" onsubmit="return confirm('Remove ' + {{.}} + '?')"><button class="link bad">Remove</button></form></div></details></td>{{end}}</tr>{{end}}</table>
+<div class="card">{{if or .Svc.Domains .Svc.Pending}}<table>{{range .Svc.Domains}}<tr><td><a href="https://{{.}}" target="_blank">{{.}}</a></td>
+  {{if $.CanEdit}}<td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions">⋯</summary><div class="menu-body"><form method="post" action="{{$svc}}/domains/{{.}}/remove" onsubmit="return confirm('Remove ' + {{.}} + '?')"><button class="link bad">Remove</button></form></div></details></td>{{end}}</tr>{{end}}
+  {{range .Svc.Pending}}<tr><td>{{.Hostname}} <span class="badge">not verified</span>
+    <p class="hint">To verify, add this TXT record at your DNS provider:</p>
+    <div class="copyline"><code>{{.TXTName}}</code><button type="button" class="link" data-copy="{{.TXTName}}">Copy</button></div>
+    <div class="copyline"><code>{{.TXTValue}}</code><button type="button" class="link" data-copy="{{.TXTValue}}">Copy</button></div>
+    <p class="hint">Checked every few minutes. It's served once verified.</p></td>
+  {{if $.CanEdit}}<td class="end" style="white-space:nowrap"><form method="post" action="{{$svc}}/domains/{{.Hostname}}/verify" style="display:inline-block"><button>Verify</button></form>
+    <details class="menu row-menu" style="display:inline-block"><summary class="kebab" aria-label="Actions">⋯</summary><div class="menu-body"><form method="post" action="{{$svc}}/domains/{{.Hostname}}/remove" onsubmit="return confirm('Remove ' + {{.Hostname}} + '?')"><button class="link bad">Remove</button></form></div></details></td>{{end}}</tr>{{end}}</table>
 {{else}}<p class="pad muted">None besides {{with .Svc.URL}}<code>{{.}}</code>{{else}}its generated URL{{end}}.</p>{{end}}
 </div>{{if .CanEdit}}<dialog class="modal" id="add-domain" aria-labelledby="add-domain-title"><form class="form" method="post" action="{{$svc}}/domains">
   <h2 id="add-domain-title">Add a domain</h2>
   <label>Hostname<input name="hostname" required placeholder="www.example.com"></label>
-  <p class="hint">Point a DNS record for it at the same address as the service's generated domain. Served over HTTPS too.</p>
+  <p class="hint">Point a DNS record for it at the same address as the service's generated domain. Then add the TXT record shown next, to prove it's yours. Served over HTTPS too.</p>
   {{template "modal-actions" "Add domain"}}</form></dialog>{{end}}{{end}}{{end}}
 <div class="section-head"><h2 id="scaling">Scaling</h2>{{if .Svc.Sleeping}}<span class="badge">asleep</span>{{end}}</div>
 {{$scales := or (eq .Svc.Type "app") (eq .Svc.Type "worker")}}{{$auto := gt .Svc.MaxReplicas 0}}

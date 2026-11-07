@@ -46,7 +46,7 @@ The product's spine. Everything later hangs off it.
 
 ## Phase 2b: Day-2 operations ✓
 
-- **Custom domains** on apps (`tarmac domain add`), routed by the edge alongside generated domains.
+- **Custom domains** on apps (`tarmac domain add`), routed by the edge alongside generated domains once a DNS TXT record proves ownership (`*.localhost` needs none). Names under `APPS_DOMAIN` are reserved for generated domains.
 - **HTTPS** for every domain: the edge issues certificates on demand from a local CA (`tarmac ca` to trust it). Production would use ACME; that comes with the production runtime (phase 5).
 - **Replicas**: `tarmac scale 3` runs N containers per deployment; the edge load-balances round-robin. Services with volumes stay at one replica.
 - **Network logs**: every request through the edge (host, path, status, duration, replica) is stored in ClickHouse for 7 days; `tarmac requests`, and on the dashboard.

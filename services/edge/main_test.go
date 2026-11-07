@@ -1,4 +1,4 @@
-// Tests of the request path in main.go: replica order, route parsing, which
+// Tests of the request path in main.go: replica order, route parsing, route lookup, which
 // failed requests may be retried, and failover to a live replica.
 
 package main
@@ -35,6 +35,25 @@ func TestSleepingRouteParses(t *testing.T) {
 	}
 	if parseRoute([]byte(`{"service":"s","deployment":"d","targets":[]}`)) != nil {
 		t.Error("an awake route with no targets has nothing to serve")
+	}
+}
+
+// TestGeneratedDomainWins checks that a custom domain with the same hostname as an
+// app's generated domain never takes its traffic, and that custom domains still route.
+func TestGeneratedDomainWins(t *testing.T) {
+	app := parseRoute([]byte(`{"service":"app","deployment":"d1","targets":["a:1"]}`))
+	squat := parseRoute([]byte(`{"service":"squat","deployment":"d2","targets":["b:2"]}`))
+	tbl := &routeTable{suffix: ".apps.test", routes: map[string]*liveRoute{
+		"web-shop": app, "web-shop.apps.test": squat, "www.example.com": squat,
+	}}
+	if tbl.get("web-shop.apps.test") != app {
+		t.Error("the generated domain's own app must serve it")
+	}
+	if tbl.get("www.example.com") != squat {
+		t.Error("a custom domain should route by its full name")
+	}
+	if tbl.get("x.web-shop.apps.test") != nil || tbl.get("nope.apps.test") != nil {
+		t.Error("names nobody routed have no route")
 	}
 }
 

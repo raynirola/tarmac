@@ -112,6 +112,7 @@ func (s *server) apiServiceOpsRoutes(rt *router) {
 	rt.HandleFunc("DELETE "+serviceRoute+"/keys", s.handleKeys)
 	rt.HandleFunc("POST "+serviceRoute+"/domains", s.handleAddDomain)
 	rt.HandleFunc("DELETE "+serviceRoute+"/domains/{hostname}", s.handleRemoveDomain)
+	rt.HandleFunc("POST "+serviceRoute+"/domains/{hostname}/verify", s.handleVerifyDomain)
 }
 
 // apiDeploymentRoutes adds the routes of deployments, approvals and job runs.

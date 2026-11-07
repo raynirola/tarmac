@@ -42,6 +42,9 @@ func (s *server) describe(ctx context.Context, svc Service, single bool) (Servic
 	if svc.Domains, err = s.customDomains(ctx, svc.ID); err != nil {
 		return svc, err
 	}
+	if svc.Pending, err = s.pendingDomains(ctx, svc.ID); err != nil {
+		return svc, err
+	}
 	svc.Repo, err = s.repoLink(ctx, svc.ID)
 	return s.hidePlacement(ctx, svc), err
 }

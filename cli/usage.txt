@@ -96,7 +96,7 @@ operations
   tarmac scale <replicas>                    run N replicas, load-balanced (in place, no restart)
   tarmac autoscale --min 1 --max 5 [--cpu 70] [--rps 50]   follow load between bounds (off: tarmac autoscale off)
   tarmac limits [service] [--cpu 1.5] [--memory 1024]   CPU and memory; 0 is the default (apps 1 vCPU, 512 MB; databases none)
-  tarmac domain [add <host> | rm <host>]     custom domains, e.g. www.example.com
+  tarmac domain [add | verify | rm <host>]   custom domains, e.g. www.example.com (verified by a DNS TXT record)
   tarmac ca                                  save the local HTTPS CA and show how to trust it
   tarmac requests [-n 30] [--deployment id]  network logs: recent requests to the service
   tarmac metrics [--minutes 15]              CPU, memory, requests, p95 latency, 5xx per minute
