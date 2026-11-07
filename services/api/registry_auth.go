@@ -1,9 +1,15 @@
 // Credentials for the platform's image registry, which compose.yaml runs with htpasswd
 // accounts (REGISTRY_USER, REGISTRY_PASSWORD): every push and pull needs them. The
 // platform's docker CLI gets them from a docker config of its own, written at start-up
-// under the data dir, that holds them for every address the registry is reached at:
-// here, through each node's relay, and through the tunnel's forward and relay. Its HTTP
-// API calls (registry_gc.go) send them too.
+// under the data dir, that holds them for registryHere only, the address every push and
+// pull uses (here, and on each node through its relay). Its HTTP API calls
+// (registry_gc.go) send them too.
+//
+// Only the commands that move images through the registry get that config. Every other
+// docker command, builds above all, gets one without any registry credentials: during a
+// build BuildKit asks the buildx client for credentials for each registry the build
+// names, and inside a builder localhost is the builder's own, where a tenant's build can
+// serve a registry of its own at the platform registry's address.
 //
 // Docker hands a registry's credentials only to that registry's own host, so a public
 // registry that redirects a node's pull into the internal one gets nothing and is
@@ -12,6 +18,7 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -21,6 +28,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 )
 
 // registryCredentials are the registry's account from the environment; password is ""
@@ -37,30 +45,46 @@ func authorizeRegistry(req *http.Request) {
 	}
 }
 
-// registryAddresses are every address the platform's docker CLI reaches the registry at:
-// here (and on each node, through its relay), as REGISTRY_URL names it, the tunnel's
-// forward on the SSH host, and the relay on the nodes' network.
-func registryAddresses() []string {
-	var addrs []string
-	for _, a := range []string{registryHere, env("REGISTRY_URL", "localhost:5050"), tunnelRegistryForward, fleet.cfg.Relay.Registry} {
-		if a != "" && !slices.Contains(addrs, a) {
-			addrs = append(addrs, a)
-		}
-	}
-	return addrs
+// The platform's docker config dirs (setupRegistryAuth): toolDockerConfig, without any
+// registry credentials, for every tool (toolenv.go); registryDockerConfig, with the
+// registry's account, for registryCommands under withRegistryAuth only. Empty, the
+// operator's DOCKER_CONFIG is used as it is.
+var (
+	toolDockerConfig     string
+	registryDockerConfig string
+)
+
+// registryCommands are the docker commands that get the registry's account, and only
+// in a context made by withRegistryAuth: never a build, run or exec.
+var registryCommands = map[string]bool{"push": true, "pull": true, "tag": true}
+
+type registryAuthKey struct{}
+
+// withRegistryAuth is ctx with the registry's account given to its push, pull and tag
+// commands (transferViaRegistry).
+func withRegistryAuth(ctx context.Context) context.Context {
+	return context.WithValue(ctx, registryAuthKey{}, true)
 }
 
-// setupRegistryAuth gives the platform's docker CLI the registry's credentials: it writes
-// a docker config of its own to dataDir/docker (private to this user), made from the
-// operator's (DOCKER_CONFIG, else ~/.docker) plus an account for each registry address,
-// and points DOCKER_CONFIG at it, which every docker command then gets (toolenv.go).
-// The operator's other entries (buildx builders, contexts, plugins) are linked in, so
-// builders carry on as before. Without a registry password it changes nothing.
-func setupRegistryAuth(dataDir string) error {
-	user, password := registryCredentials()
-	if password == "" {
-		return nil
+// registryEnv is a docker command's environment env, pointed at the docker config with
+// the registry's account when the command is one of registryCommands run under
+// withRegistryAuth; otherwise env as it is.
+func registryEnv(ctx context.Context, args, env []string) []string {
+	if on, _ := ctx.Value(registryAuthKey{}).(bool); !on || registryDockerConfig == "" ||
+		len(args) == 0 || !registryCommands[args[0]] {
+		return env
 	}
+	out := slices.DeleteFunc(slices.Clone(env), func(kv string) bool { return strings.HasPrefix(kv, "DOCKER_CONFIG=") })
+	return append(out, "DOCKER_CONFIG="+registryDockerConfig)
+}
+
+// setupRegistryAuth writes the platform's docker configs, private to this user and made
+// from the operator's (DOCKER_CONFIG, else ~/.docker), whose other entries (buildx
+// builders, contexts, plugins) are linked in so builders carry on as before:
+// dataDir/docker, without any registry credentials, becomes toolDockerConfig; and, when
+// the registry has a password, dataDir/docker-registry, with only its account, becomes
+// registryDockerConfig. The process's own DOCKER_CONFIG stays as it is.
+func setupRegistryAuth(dataDir string) error {
 	src := os.Getenv("DOCKER_CONFIG")
 	if src == "" {
 		home, err := os.UserHomeDir()
@@ -69,36 +93,83 @@ func setupRegistryAuth(dataDir string) error {
 		}
 		src = filepath.Join(home, ".docker")
 	}
-	dst, err := filepath.Abs(filepath.Join(dataDir, "docker"))
+	src, err := filepath.Abs(src)
 	if err != nil {
-		return err
-	}
-	if src, err = filepath.Abs(src); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dst, 0o700); err != nil {
-		return err
-	}
-	if err := os.Chmod(dst, 0o700); err != nil {
 		return err
 	}
 	base, err := readDockerConfig(filepath.Join(src, "config.json"))
 	if err != nil {
 		return err
 	}
-	cfg, err := json.MarshalIndent(withRegistryAuths(base, user, password, registryAddresses()), "", "\t")
+	tools, err := writeDockerConfig(src, filepath.Join(dataDir, "docker"), withoutCredentials(base))
 	if err != nil {
 		return err
 	}
-	if err := writePrivateFile(filepath.Join(dst, "config.json"), cfg); err != nil {
+	toolDockerConfig, registryDockerConfig = tools, ""
+	user, password := registryCredentials()
+	if password == "" {
+		return nil
+	}
+	reg, err := writeDockerConfig(src, filepath.Join(dataDir, "docker-registry"), registryAuthConfig(base, user, password))
+	if err != nil {
 		return err
+	}
+	registryDockerConfig = reg
+	return nil
+}
+
+// writeDockerConfig writes cfg as the config.json of the docker config dir dst (made
+// private to this user), links the operator's entries from src into it, and returns
+// dst's absolute path.
+func writeDockerConfig(src, dst string, cfg map[string]any) (string, error) {
+	dst, err := filepath.Abs(dst)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dst, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(dst, 0o700); err != nil {
+		return "", err
+	}
+	b, err := json.MarshalIndent(cfg, "", "\t")
+	if err != nil {
+		return "", err
+	}
+	if err := writePrivateFile(filepath.Join(dst, "config.json"), b); err != nil {
+		return "", err
 	}
 	if src != dst {
 		if err := linkDockerConfigEntries(src, dst); err != nil {
-			return err
+			return "", err
 		}
 	}
-	return os.Setenv("DOCKER_CONFIG", dst)
+	return dst, nil
+}
+
+// credentialKeys are the docker config fields that hold registry credentials or say
+// where to find them.
+var credentialKeys = []string{"auths", "credsStore", "credHelpers"}
+
+// withoutCredentials is a docker config without any registry credentials: no accounts,
+// and no credentials store or helpers to ask for them.
+func withoutCredentials(cfg map[string]any) map[string]any {
+	out := make(map[string]any, len(cfg))
+	for k, v := range cfg {
+		if !slices.Contains(credentialKeys, k) {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// registryAuthConfig is a docker config with user and password as the account for
+// registryHere, and no other credentials.
+func registryAuthConfig(cfg map[string]any, user, password string) map[string]any {
+	out := withoutCredentials(cfg)
+	token := base64.StdEncoding.EncodeToString([]byte(user + ":" + password))
+	out["auths"] = map[string]any{registryHere: map[string]any{"auth": token}}
+	return out
 }
 
 // readDockerConfig reads a docker config.json as JSON fields; a missing file is an
@@ -116,41 +187,6 @@ func readDockerConfig(path string) (map[string]any, error) {
 		return nil, fmt.Errorf("reading %s: %w", path, err)
 	}
 	return cfg, nil
-}
-
-// withRegistryAuths is a docker config with user and password as the account for each
-// of addrs, kept in the file itself: when the config sends credentials to a store
-// (credsStore), each address is pointed back at the file (an empty credHelpers entry),
-// since the store doesn't hold them.
-func withRegistryAuths(cfg map[string]any, user, password string, addrs []string) map[string]any {
-	out := make(map[string]any, len(cfg)+2)
-	for k, v := range cfg {
-		out[k] = v
-	}
-	auths := map[string]any{}
-	if old, ok := cfg["auths"].(map[string]any); ok {
-		for k, v := range old {
-			auths[k] = v
-		}
-	}
-	token := base64.StdEncoding.EncodeToString([]byte(user + ":" + password))
-	for _, a := range addrs {
-		auths[a] = map[string]any{"auth": token}
-	}
-	out["auths"] = auths
-	if store, _ := cfg["credsStore"].(string); store != "" {
-		helpers := map[string]any{}
-		if old, ok := cfg["credHelpers"].(map[string]any); ok {
-			for k, v := range old {
-				helpers[k] = v
-			}
-		}
-		for _, a := range addrs {
-			helpers[a] = ""
-		}
-		out["credHelpers"] = helpers
-	}
-	return out
 }
 
 // writePrivateFile writes b to path readable by this user only, replacing the file in

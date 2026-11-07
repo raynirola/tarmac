@@ -14,7 +14,8 @@ import (
 )
 
 // toolEnvKeys are what the platform's tools get from the API's environment: where to
-// find programs and the user's docker config, and the operator's choice of Docker
+// find programs and the user's docker config (the platform's own, without registry
+// credentials, once set up: registry_auth.go), and the operator's choice of Docker
 // daemon. Nothing else, so no platform secret reaches them.
 var toolEnvKeys = []string{"PATH", "HOME", "TMPDIR", "USER", "LOGNAME",
 	"DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"}
@@ -37,7 +38,9 @@ func toolEnv(dockerHost string, passed ...string) []string {
 		if dockerHost != "" && dockerDaemonKeys[k] {
 			continue
 		}
-		if v, ok := os.LookupEnv(k); ok {
+		if k == "DOCKER_CONFIG" && toolDockerConfig != "" { // no registry credentials (registry_auth.go)
+			env = append(env, k+"="+toolDockerConfig)
+		} else if v, ok := os.LookupEnv(k); ok {
 			env = append(env, k+"="+v)
 		}
 	}
