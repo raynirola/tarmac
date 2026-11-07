@@ -683,3 +683,6 @@
   .steps-head [data-phase-icon] { display: inline-flex; }
   .dmeta .badge { font-size: 10px; }
   .notice a { color: var(--link); }
+  .injected .recs { border: 0; border-top: 1px solid var(--line); border-radius: 0; max-height: 15rem; overflow-y: auto; }
+  .recs.refs label { color: var(--fg); } .recs.refs label .v { color: var(--muted); font-size: 11.5px; }
+  .recs label:has(input:not(:checked)) { opacity: .55; }

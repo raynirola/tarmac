@@ -6,9 +6,11 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -41,10 +43,12 @@ func (s *server) actionCreateService(w http.ResponseWriter, r *http.Request) {
 		done(w, r, back, err, "")
 		return
 	}
-	// Recommended variables for the service it's attached to (from the add-resource
-	// dialog), set before the engine is ready, so the redeploy that follows has them.
-	if l := r.FormValue("link"); l != "" && len(r.Form["rec"]) > 0 && !runsCode(kind) {
-		if err := s.setRecommended(r, l, r.Form["rec"]); err != nil {
+	// From the add-resource dialog: its variables, as references, become the
+	// environment's, so every service can use them (and any can reference others).
+	var added, kept []string
+	if !runsCode(kind) && (len(r.Form["env"]) > 0 || len(r.Form["rec"]) > 0) {
+		var err error
+		if added, kept, err = s.addEnvReferences(r, svc.Name, r.Form["env"], r.Form["rec"]); err != nil {
 			done(w, r, pathURL(r), err, "")
 			return
 		}
@@ -62,8 +66,11 @@ func (s *server) actionCreateService(w http.ResponseWriter, r *http.Request) {
 	msg := "Created " + svc.Name + ". Deploy its code below."
 	if svc.Engine != "" && r.FormValue("from") == "modal" {
 		msg = svc.Name + " is provisioning."
-		if l := r.FormValue("link"); l != "" {
-			msg += " It's attached to " + l + ", which redeploys with its variables once it's ready."
+		if len(added) > 0 {
+			msg += fmt.Sprintf(" Added %d variables to %s; services get them on their next deploy.", len(added), r.PathValue("env"))
+		}
+		if len(kept) > 0 {
+			msg += " Already set, so left as they were: " + strings.Join(kept, ", ") + "."
 		}
 		done(w, r, pathURL(r), nil, msg)
 		return
@@ -96,27 +103,43 @@ var enginePresets = map[string]enginePreset{
 	"scale": {CPU: 4, MemoryMB: 16384, Backups: 14},
 }
 
-// setRecommended sets the KEY=value variables in recs on service name in the request's
-// environment (it must be checked as a developer can).
-func (s *server) setRecommended(r *http.Request, name string, recs []string) error {
+// addEnvReferences sets environment-wide variables for a new engine-backed service
+// called name: each key in keys as a reference to its own (${{name.KEY}}), and each
+// KEY=value in recs as is. Keys the environment already has are kept, and listed.
+// Nothing redeploys: services pick them up on their next deploy, once it's ready.
+func (s *server) addEnvReferences(r *http.Request, name string, keys, recs []string) (added, kept []string, err error) {
 	e, err := s.pathEnv(r)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	target, err := s.getService(r.Context(), e, name)
+	have, err := s.variables(r.Context(), scopeEnvironment, e.ID)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	set := map[string]string{}
+	for _, k := range keys {
+		set[k] = "${{" + name + "." + k + "}}"
+	}
 	for _, kv := range recs {
 		if k, v, ok := strings.Cut(kv, "="); ok {
 			set[k] = v
 		}
 	}
-	if err := checkVariables(set, nil); err != nil {
-		return err
+	for _, k := range slices.Sorted(maps.Keys(set)) {
+		if _, ok := have[k]; ok {
+			kept = append(kept, k)
+			delete(set, k)
+		} else {
+			added = append(added, k)
+		}
 	}
-	return s.updateVariables(r.Context(), scopeService, target.ID, set, nil)
+	if len(set) == 0 {
+		return added, kept, nil
+	}
+	if err := checkVariables(set, nil); err != nil {
+		return nil, nil, err
+	}
+	return added, kept, s.updateVariables(r.Context(), scopeEnvironment, e.ID, set, nil)
 }
 
 // actionDeleteService deletes a service and returns to its environment.

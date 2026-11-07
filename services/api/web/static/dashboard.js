@@ -74,42 +74,39 @@
       if (first) sel.value = first.value, first.selected = true;
       engForm.querySelector("[data-title]").textContent = "New " + names[cat];
       engForm.dataset.category = cat;
-      step(1); syncEngine();
+      syncEngine();
     }
   });
   for (const d of document.querySelectorAll("details.addres")) document.addEventListener("click", (e) => { if (!d.contains(e.target)) d.open = false; });
-  const step = (n) => { for (const el of engForm.querySelectorAll("[data-step]")) el.hidden = el.dataset.step !== String(n); };
+  // What the new resource adds to the environment: a reference per variable it
+  // offers (unchecked, and left alone, where the environment already has the key),
+  // and, if an app there runs Laravel, the settings that put it to use.
+  const check = (name, value, on, label) => {
+    const l = document.createElement("label"), c = Object.assign(document.createElement("input"), { type: "checkbox", name, value, checked: on });
+    l.append(c, ...label);
+    return l;
+  };
+  const span = (className, textContent) => Object.assign(document.createElement("span"), { className, textContent });
   const syncEngine = () => {
     if (!engForm) return;
     const o = engForm.elements.kind.selectedOptions[0], cat = engForm.dataset.category || o?.dataset.category;
+    const name = engForm.elements.name.value.trim() || o?.value || "";
     engForm.elements.version.value = o?.dataset.version || "";
     engForm.elements.name.placeholder = o?.value || "";
     for (const el of engForm.querySelectorAll("[data-backups]")) el.hidden = cat !== "database";
-    const attach = engForm.elements.link.value !== "";
-    engForm.querySelector("[data-next]").hidden = !attach;
-    engForm.querySelector("[data-create]").hidden = attach;
+    const have = new Set((engForm.dataset.envKeys || "").split(",").filter(Boolean));
+    const keys = (o?.dataset.keys || "").split(",").filter(Boolean);
+    engForm.querySelector("[data-keys]").replaceChildren(...keys.map((k) =>
+      check("env", k, !have.has(k), [k, span("eq", " = "), span("v", have.has(k) ? "already set" : "${{" + name + "." + k + "}}")])));
+    const fresh = keys.filter((k) => !have.has(k)).length;
+    engForm.querySelector("[data-count]").textContent = "Adds " + fresh + " variable" + (fresh === 1 ? "" : "s") + (fresh < keys.length ? " (" + (keys.length - fresh) + " already set)" : "");
+    const recs = "laravel" in engForm.dataset ? Object.entries(recommended[cat] || {}).filter(([k]) => !have.has(k)) : [];
+    engForm.querySelector("[data-recs-wrap]").hidden = !recs.length;
+    engForm.querySelector("[data-recs]").replaceChildren(...recs.map(([k, v]) => check("rec", k + "=" + v, true, [k, span("eq", "="), span("v", v)])));
   };
   if (engForm) {
     engForm.addEventListener("change", syncEngine);
-    engForm.querySelector("[data-next]").addEventListener("click", () => {
-      if (!engForm.reportValidity()) return;
-      const o = engForm.elements.kind.selectedOptions[0], link = engForm.elements.link.selectedOptions[0];
-      const keys = (o.dataset.keys || "").split(",").filter(Boolean);
-      engForm.querySelector("[data-target]").textContent = link.value;
-      engForm.querySelector("[data-count]").textContent = "See " + keys.length + " injected variable" + (keys.length === 1 ? "" : "s");
-      engForm.querySelector("[data-keys]").replaceChildren(...keys.map((k) => Object.assign(document.createElement("li"), { textContent: k })));
-      const laravel = /laravel|php/.test(link.dataset.runtime || "");
-      const recs = laravel ? Object.entries(recommended[o.dataset.category] || {}) : [];
-      engForm.querySelector("[data-recs-wrap]").hidden = !recs.length;
-      engForm.querySelector("[data-recs]").replaceChildren(...recs.map(([k, v]) => {
-        const l = document.createElement("label"), c = Object.assign(document.createElement("input"), { type: "checkbox", name: "rec", value: k + "=" + v, checked: true });
-        l.append(c, k, Object.assign(document.createElement("span"), { className: "eq", textContent: "=" }), Object.assign(document.createElement("span"), { className: "v", textContent: v }));
-        return l;
-      }));
-      step(2);
-    });
-    engForm.querySelector("[data-back]").addEventListener("click", () => step(1));
-    engForm.closest("dialog").addEventListener("close", () => step(1));
+    engForm.elements.name.addEventListener("input", syncEngine);
     engForm.addEventListener("submit", () => { for (const b of engForm.querySelectorAll("button.primary")) b.disabled = true; });
     syncEngine();
   }

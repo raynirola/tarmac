@@ -39,7 +39,7 @@
       <dl class="kvs"><div><dt>Type</dt><dd>{{.Engine}} {{.Version}}</dd></div><div><dt>Compute</dt><dd>{{.SizeText}}</dd></div>
         {{with index $.VolumeOf .Name}}{{if .Name}}<div><dt>Storage</dt><dd>{{if ge .UsedBytes 0}}{{dbytes .UsedBytes}}{{else}}<span class="q">Not measured yet</span>{{end}}</dd></div>{{end}}{{end}}
         {{if eq .Type "database"}}<div><dt>Backups</dt><dd>{{.BackupRetention}} kept</dd></div>{{end}}
-        <div><dt>Attached to</dt><dd>{{with .LinkedBy}}{{join . ", "}}{{else}}<span class="q">Nothing yet</span>{{end}}</dd></div></dl></div>{{end}}
+        <div><dt>Reference</dt><dd><code>${{"{{"}}{{.Name}}.*}}</code></dd></div></dl></div>{{end}}
     {{if .CanEdit}}<details class="addres"><summary><svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="1.5" y="1.5" width="5" height="5" rx="1"/><rect x="9.5" y="1.5" width="5" height="5" rx="1"/><rect x="1.5" y="9.5" width="5" height="5" rx="1"/><path d="M12 9.5v5M9.5 12h5"/></svg>
       <span><strong>Add resource</strong><span class="d">App, database, cache, queue, bucket and more...</span></span>{{template "i-chev"}}</summary>
       <div class="addres-menu">
@@ -118,29 +118,20 @@
     <label class="fld" data-only="app">Healthcheck path<input name="healthcheck_path" placeholder="/up" spellcheck="false"><small>Optional: must answer 2xx before traffic switches.</small></label>
   </div>
   <div class="res-foot"><span class="sum">Next, pick where its code comes from.</span><button class="primary">Create</button></div></form></dialog>
-<dialog class="modal res" id="new-engine" aria-labelledby="new-engine-title"><form method="post" action="{{$base}}/services" data-new-engine>
+<dialog class="modal res" id="new-engine" aria-labelledby="new-engine-title"><form method="post" action="{{$base}}/services" data-new-engine data-env-keys="{{range .EnvVars}}{{.Key}},{{end}}"{{range .Code}}{{if or (eq .Runtime "laravel") (eq .Runtime "php")}} data-laravel{{end}}{{end}}>
   <input type="hidden" name="from" value="modal"><input type="hidden" name="version">
-  <div data-step="1">
-    <div class="res-head"><h2 id="new-engine-title" data-title>New database</h2><p>Runs on {{.Env.Name}}'s private network, with backups and connection variables.</p><button type="button" class="x" data-close aria-label="Close">×</button></div>
-    <div class="res-body">
-      <label class="fld">Name<input name="name" autofocus autocomplete="off" spellcheck="false" placeholder="postgres" pattern="[a-z0-9]([a-z0-9\-]{0,38}[a-z0-9])?" title="lowercase letters, digits and dashes"></label>
-      <label class="fld">Type<select name="kind" required>{{range .Engines}}{{$e := .}}{{range .Versions}}<option value="{{$e.Type}}" data-version="{{.}}" data-category="{{$e.Category}}" data-keys="{{join $e.VarKeys ","}}">{{$e.Short}} {{.}}</option>{{end}}{{end}}</select></label>
-      <div class="fld"><span>Configuration</span><div class="presets">
-        <label class="preset"><strong><input type="radio" name="preset" value="dev" checked>Dev</strong><span class="d">0.5 vCPU · 512 MB<span data-backups> · 1 daily backup kept</span></span></label>
-        <label class="preset"><strong><input type="radio" name="preset" value="prod">Prod</strong><span class="d">1 vCPU · 2 GB<span data-backups> · 7 daily backups kept</span></span></label>
-        <label class="preset"><strong><input type="radio" name="preset" value="scale">Scale</strong><span class="d">4 vCPU · 16 GB<span data-backups> · 14 daily backups kept</span></span></label>
-      </div></div>
-      <label class="fld">Attach to<select name="link"><option value="">Don't attach yet</option>{{range .Apps}}<option value="{{.}}" data-runtime="{{index $.Runtimes .}}"{{if eq (len $.Apps) 1}} selected{{end}}>{{.}}</option>{{end}}</select><small>It gets the connection variables, and redeploys once this is ready.</small></label>
-    </div>
-    <div class="res-foot"><span class="sum" data-sum>Change its size any time from its settings.</span><button type="button" class="primary" data-next>Continue</button><button class="primary" data-create hidden>Create</button></div>
+  <div class="res-head"><h2 id="new-engine-title" data-title>New database</h2><p>Runs on {{.Env.Name}}'s private network; every service there can use it.</p><button type="button" class="x" data-close aria-label="Close">×</button></div>
+  <div class="res-body">
+    <label class="fld">Name<input name="name" autofocus autocomplete="off" spellcheck="false" placeholder="postgres" pattern="[a-z0-9]([a-z0-9\-]{0,38}[a-z0-9])?" title="lowercase letters, digits and dashes"></label>
+    <label class="fld">Type<select name="kind" required>{{range .Engines}}{{$e := .}}{{range .Versions}}<option value="{{$e.Type}}" data-version="{{.}}" data-category="{{$e.Category}}" data-keys="{{join $e.VarKeys ","}}">{{$e.Short}} {{.}}</option>{{end}}{{end}}</select></label>
+    <div class="fld"><span>Configuration</span><div class="presets">
+      <label class="preset"><strong><input type="radio" name="preset" value="dev" checked>Dev</strong><span class="d">0.5 vCPU · 512 MB<span data-backups> · 1 daily backup kept</span></span></label>
+      <label class="preset"><strong><input type="radio" name="preset" value="prod">Prod</strong><span class="d">1 vCPU · 2 GB<span data-backups> · 7 daily backups kept</span></span></label>
+      <label class="preset"><strong><input type="radio" name="preset" value="scale">Scale</strong><span class="d">4 vCPU · 16 GB<span data-backups> · 14 daily backups kept</span></span></label>
+    </div></div>
+    <div><span class="sublabel">Environment variables</span><span class="sublead">Added to {{.Env.Name}}, so every service can use them. Keys it already has are left alone.</span>
+      <details class="injected"><summary data-count>Adds variables</summary><div class="recs refs" data-keys></div></details></div>
+    <div data-recs-wrap hidden><span class="sublabel">Recommended for Laravel <small>(optional)</small></span><div class="recs" data-recs></div></div>
   </div>
-  <div data-step="2" hidden>
-    <div class="res-head"><button type="button" class="back" data-back>← Back</button><h2>Review variables</h2><button type="button" class="x" data-close aria-label="Close">×</button></div>
-    <div class="res-body">
-      <div><span class="sublabel">Injected variables</span><span class="sublead">Attaching it injects these into <strong data-target></strong>.</span>
-        <details class="injected"><summary data-count>See injected variables</summary><ul data-keys></ul></details></div>
-      <div data-recs-wrap><span class="sublabel">Recommended changes <small>(optional)</small></span><span class="sublead">Add or update variables to get the most from it.</span><div class="recs" data-recs></div></div>
-      <button class="primary wide-btn">Confirm and attach</button>
-    </div>
-  </div>
+  <div class="res-foot"><span class="sum">Services pick them up on their next deploy.</span><button class="primary">Create</button></div>
 </form></dialog>{{end}}

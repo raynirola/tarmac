@@ -23,18 +23,19 @@ import (
 // railpackFrontend is the BuildKit frontend that builds Railpack plans.
 const railpackFrontend = "ghcr.io/railwayapp/railpack-frontend:v0.43.0" // keep in step with scripts/install-railpack.sh
 
-// buildConfig returns the variables for a Railpack build: hints from linked engines
-// (e.g. the PHP extensions their clients need), then the service's whole environment,
+// buildConfig returns the variables for a Railpack build: hints from the engines in the
+// service's environment (e.g. the PHP extensions their clients need, so an app can use
+// any of them by reference without being linked), then the service's whole environment,
 // as on Railway. Frameworks like Laravel cache config at build time, so they need the
 // real values then; the cost is that such a cache can end up in the image.
 func (s *server) buildConfig(ctx context.Context, svc Service, vars map[string]string) ([]string, error) {
-	links, err := s.links(ctx, svc)
+	others, err := s.listServices(ctx, svc.env)
 	if err != nil {
 		return nil, err
 	}
 	var hints []map[string]string
-	for _, l := range links {
-		if e, ok := engines.Get(l.Engine); ok {
+	for _, o := range others {
+		if e, ok := engines.Get(o.Engine); ok && o.engineBacked() {
 			if h, ok := e.(engines.BuildHinter); ok {
 				hints = append(hints, h.BuildHints())
 			}
