@@ -2,7 +2,9 @@
 // pull request into their branch: pr-<number>, cloned from the service's environment,
 // redeployed on each push to the PR, and deleted when it closes. One comment on the
 // pull request lists the previews. Pull requests from forks don't get previews, since a
-// preview inherits the project's variables.
+// preview inherits the project's variables. A preview of a protected environment gets
+// its variables except the secret ones, and its deployments wait for an admin's
+// approval like the protected environment's own (approvals.go).
 
 package main
 
@@ -122,11 +124,17 @@ func (s *server) previewFor(ctx context.Context, base Environment, repoID int64,
 		e.ID, base.ID, repoID, pr, sha); err != nil {
 		return e, err
 	}
-	if err := s.cloneEnvironment(ctx, base, e, false); err != nil {
+	if err := s.cloneEnvironmentWith(ctx, base, e, previewClone(base)); err != nil {
 		return e, err
 	}
 	s.auditSystem(base.project.WorkspaceID, "github.preview_create", base.project.Name+"/"+name, map[string]any{"pr": pr})
 	return s.environmentByID(ctx, base.project, e.ID)
+}
+
+// previewClone is what a preview copies from base: no data, and no secret variables if
+// base is protected, since anyone who can push a branch can open a pull request.
+func previewClone(base Environment) cloneOptions {
+	return cloneOptions{secrets: !base.Protected}
 }
 
 // environmentByID finds one of project p's environments by ID.

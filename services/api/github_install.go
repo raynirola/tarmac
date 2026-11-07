@@ -1,8 +1,11 @@
 // Connecting the GitHub App's installations to workspaces. An admin installs the app
 // from the dashboard (/github/install). GitHub returns to the setup URL
 // (/github/setup?installation_id=...). Anyone can type an installation ID into that
-// URL, so the platform has them authorize with GitHub and checks the installation is
-// one they can see before connecting it. An installation removed on GitHub is
+// URL, so the platform has them authorize with GitHub and checks they administer the
+// account it's on (it's theirs, or they own the organization) before connecting it.
+// Seeing an installation isn't enough: anyone who can read one of an organization's
+// repositories can. An installation is in one workspace at a time; the account's admin
+// can move it to another by connecting it there. An installation removed on GitHub is
 // forgotten, with its services' repository links.
 
 package main
@@ -51,9 +54,10 @@ func (s *server) pageGitHubSetup(w http.ResponseWriter, r *http.Request) {
 }
 
 // installCallback handles an install that came back with an authorization code but no
-// state. It proves the authorizing GitHub user can see the installation, then asks a
-// workspace admin to confirm with a click, so a link to this URL can't connect someone
-// else's installation behind their back. It never links GitHub accounts for sign-in.
+// state. It proves the authorizing GitHub user administers the installation's account
+// (adminInstallation), then asks a workspace admin to confirm with a click, so a link
+// to this URL can't connect someone else's installation behind their back. It never
+// links GitHub accounts for sign-in.
 func (s *server) installCallback(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id, err := strconv.ParseInt(r.URL.Query().Get("installation_id"), 10, 64)
@@ -66,13 +70,9 @@ func (s *server) installCallback(w http.ResponseWriter, r *http.Request) {
 		pageErr(w, err)
 		return
 	}
-	in, ok, err := s.github.userInstallation(ctx, token, id)
+	in, err := s.github.adminInstallation(ctx, token, id)
 	if err != nil {
 		pageErr(w, err)
-		return
-	}
-	if !ok {
-		pageErr(w, &apiError{http.StatusForbidden, "your GitHub account can't access that installation of the app"})
 		return
 	}
 	nonce, _ := newSecret("")
@@ -115,7 +115,7 @@ func (s *server) actionConfirmInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, _ := principalFrom(r.Context())
-	err := s.saveInstallation(r.Context(), ghInstallation{ID: st.installation, Account: ghAccount{st.account, st.accountType}}, p.Workspace.ID, p.User.ID)
+	err := s.saveInstallation(r.Context(), ghInstallation{ID: st.installation, Account: ghAccount{Login: st.account, Type: st.accountType}}, p.Workspace.ID, p.User.ID)
 	if err != nil {
 		pageErr(w, err)
 		return
@@ -130,7 +130,7 @@ func (s *server) actionConfirmInstall(w http.ResponseWriter, r *http.Request) {
 var confirmInstallPage = page(`{{define "content"}}<div class="auth">
 <h1>Connect GitHub</h1>
 <p>Connect the <strong>{{.App}}</strong> app on the GitHub {{.AccountType}} <strong>{{.Account}}</strong> to the <strong>{{.Workspace}}</strong> workspace?</p>
-<p class="muted">Its repositories can then be deployed by this workspace's services. To use another workspace, switch to it first (top right).</p>
+<p class="muted">Its repositories can then be deployed by this workspace's services. If another workspace has it connected, it moves here. To use another workspace, switch to it first (top right).</p>
 {{if .IsAdmin}}<form method="post" action="/github/connect/{{.Nonce}}"><button class="primary">Connect to {{.Workspace}}</button></form>
 {{else}}<p class="err">Connecting GitHub needs the admin role in {{.Workspace}}.</p>{{end}}
 <p class="muted"><a href="/workspace">Cancel</a></p>
@@ -143,25 +143,43 @@ func (s *server) connectInstallation(ctx context.Context, token string, u User, 
 		roleNames[role] < roleAdmin {
 		return ghInstallation{}, &apiError{http.StatusForbidden, "connecting GitHub needs the admin role in the workspace"}
 	}
-	in, ok, err := s.github.userInstallation(ctx, token, st.installation)
+	in, err := s.github.adminInstallation(ctx, token, st.installation)
 	if err != nil {
 		return in, err
-	}
-	if !ok {
-		return in, &apiError{http.StatusForbidden, "your GitHub account can't access that installation of the app"}
 	}
 	return in, s.saveInstallation(ctx, in, st.workspaceID, u.ID)
 }
 
-// saveInstallation connects an installation to a workspace; it can only be in one.
+// saveInstallation connects an installation to a workspace. It can only be in one, and
+// callers have checked that the person connecting it administers its GitHub account
+// (adminInstallation), so it moves here from any other workspace, taking that
+// workspace's repository links with it.
 func (s *server) saveInstallation(ctx context.Context, in ghInstallation, wsID, userID string) error {
-	tag, err := s.db.Exec(ctx, `INSERT INTO github_installations (id, workspace_id, account, account_type, connected_by) VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (id) DO UPDATE SET account = EXCLUDED.account WHERE github_installations.workspace_id = EXCLUDED.workspace_id`,
-		in.ID, wsID, in.Account.Login, in.Account.Type, userID)
-	if err == nil && tag.RowsAffected() == 0 {
-		err = conflictf("the app's installation on %s is connected to another workspace; disconnect it there first", in.Account.Login)
+	var moved []string // the workspaces it was taken from
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `DELETE FROM github_installations WHERE id = $1 AND workspace_id <> $2 RETURNING workspace_id`, in.ID, wsID)
+		if err != nil {
+			return err
+		}
+		if moved, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO github_installations (id, workspace_id, account, account_type, connected_by) VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT (id) DO UPDATE SET account = EXCLUDED.account, account_type = EXCLUDED.account_type
+			WHERE github_installations.workspace_id = EXCLUDED.workspace_id`,
+			in.ID, wsID, in.Account.Login, in.Account.Type, userID)
+		if err == nil && tag.RowsAffected() == 0 { // connected elsewhere meanwhile
+			err = conflictf("the app's installation on %s is connected to another workspace; try again", in.Account.Login)
+		}
+		return err
+	})
+	if err != nil {
+		return err
 	}
-	return err
+	for _, ws := range moved {
+		s.auditSystem(ws, "github.moved", in.Account.Login, map[string]any{"installation": in.ID})
+	}
+	return nil
 }
 
 // Installation is an installation of the app connected to a workspace.

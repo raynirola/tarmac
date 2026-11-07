@@ -70,8 +70,13 @@ func (s *server) lockService(ctx context.Context, serviceID string) (unlock func
 }
 
 // startDeployment records a deployment and runs it in the background.
-// In a protected environment it waits for approval instead (see approvals.go).
+// In a protected environment (or a preview of one) it waits for approval instead (see
+// approvals.go).
 func (s *server) startDeployment(ctx context.Context, svc Service, trigger, rollbackOf string, plan deployPlan) (*Deployment, error) {
+	gated, err := s.needsApproval(ctx, svc.env)
+	if err != nil {
+		return nil, err
+	}
 	d, err := s.createDeployment(ctx, svc, trigger, plan.Reason, rollbackOf)
 	if err != nil {
 		return nil, err
@@ -84,7 +89,7 @@ func (s *server) startDeployment(ctx context.Context, svc Service, trigger, roll
 		d.Git = plan.Git
 	}
 	// Maintenance restarts run what's live, unchanged, so they don't need approval.
-	if svc.env.Protected && trigger != triggerMaintenance {
+	if gated && trigger != triggerMaintenance {
 		if err := s.awaitApproval(ctx, d, svc, plan); err != nil {
 			return nil, err
 		}

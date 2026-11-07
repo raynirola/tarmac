@@ -124,7 +124,10 @@ func (s *server) reportToGitHub(ctx context.Context, d Deployment, event string)
 		case "deploy.started":
 			desc = "building and deploying"
 		case "deploy.awaiting_approval":
-			ghState, desc = "queued", svc.env.Name+" is protected: waiting for approval"
+			ghState, desc = "queued", "waiting for approval"
+			if svc.env.Protected {
+				desc = svc.env.Name + " is protected: waiting for approval"
+			}
 		case "deploy.approved":
 			desc = "approved; building and deploying"
 		case "deploy.succeeded":

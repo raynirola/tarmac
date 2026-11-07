@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -100,6 +101,7 @@ type ghInstallation struct {
 
 // ghAccount is the GitHub user or organization an installation is on.
 type ghAccount struct {
+	ID    int64  `json:"id"`
 	Login string `json:"login"`
 	Type  string `json:"type"` // User, Organization
 }
@@ -119,6 +121,57 @@ func (g *githubApp) userInstallation(ctx context.Context, token string, id int64
 	}
 	return ghInstallation{}, false, nil
 }
+
+// adminInstallation finds an installation of this app that the user administers: one
+// on their own GitHub account, or on an organization they're an owner of. Being able
+// to see an installation isn't enough, since anyone who can read one of its
+// repositories can.
+func (g *githubApp) adminInstallation(ctx context.Context, token string, id int64) (ghInstallation, error) {
+	in, ok, err := g.userInstallation(ctx, token, id)
+	if err != nil {
+		return in, err
+	}
+	if !ok {
+		return in, &apiError{http.StatusForbidden, "your GitHub account can't access that installation of the app"}
+	}
+	var me ghUser
+	if err := g.call(ctx, http.MethodGet, "/user", token, nil, &me); err != nil {
+		return in, err
+	}
+	return in, g.administers(ctx, token, me, in.Account)
+}
+
+// administers fails unless GitHub user me may connect the app's installation on
+// account: it's their own account, or an organization they're an active owner of.
+// Without proof (GitHub won't show the membership, say) the answer is no.
+func (g *githubApp) administers(ctx context.Context, token string, me ghUser, account ghAccount) error {
+	switch account.Type {
+	case "User":
+		if me.ID != 0 && me.ID == account.ID {
+			return nil
+		}
+		return &apiError{http.StatusForbidden, fmt.Sprintf("only %s can connect the app's installation on their GitHub account", account.Login)}
+	case "Organization":
+		var m struct {
+			State string `json:"state"`
+			Role  string `json:"role"`
+		}
+		err := g.call(ctx, http.MethodGet, "/user/memberships/orgs/"+url.PathEscape(account.Login), token, nil, &m)
+		if err != nil && !isGitHubStatus(err, http.StatusForbidden) && !isGitHubStatus(err, http.StatusNotFound) {
+			return err
+		}
+		if err == nil && orgOwner(m.State, m.Role) {
+			return nil
+		}
+		return &apiError{http.StatusForbidden, fmt.Sprintf("only an owner of the GitHub organization %s can connect its installation of the app", account.Login)}
+	default:
+		return &apiError{http.StatusForbidden, "the app's installation is on a kind of GitHub account that can't be connected"}
+	}
+}
+
+// orgOwner reports whether an organization membership's state and role make its user
+// an owner: active, with the admin role.
+func orgOwner(state, role string) bool { return state == "active" && role == "admin" }
 
 // --- device flow: signing in from the CLI
 

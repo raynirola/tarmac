@@ -3,7 +3,8 @@
 // In a protected environment, every deployment (uploads, redeploys, rollbacks,
 // promotions, and the redeploys that variable changes trigger) except maintenance
 // restarts waits as awaiting_approval until a workspace admin approves it, and nothing
-// in it can be deleted until it's unprotected.
+// in it can be deleted until it's unprotected. Deployments to a pull request preview of
+// a protected environment wait the same way (needsApproval).
 //
 // Preview environments expire: a reaper deletes them, with everything in them, once
 // their expiry passes. The same reaper clears out other expired records.
@@ -34,7 +35,24 @@ func (s *server) awaitApproval(ctx context.Context, d Deployment, svc Service, p
 	}
 	s.notifyDeployment(ctx, d, "deploy.awaiting_approval",
 		fmt.Sprintf("deployment %s (%s, by %s) is waiting for approval", d.ID, d.Trigger, actor(ctx)), map[string]any{"requested_by": actor(ctx)})
-	return s.appendLog(d.ID, fmt.Sprintf("==> %s is protected: waiting for approval (tarmac approve %s, or the dashboard)\n", svc.env.Name, d.ID))
+	why := svc.env.Name + " is protected"
+	if !svc.env.Protected {
+		why = svc.env.Name + " is a preview of a protected environment"
+	}
+	return s.appendLog(d.ID, fmt.Sprintf("==> %s: waiting for approval (tarmac approve %s, or the dashboard)\n", why, d.ID))
+}
+
+// needsApproval reports whether deployments to e wait for an admin's approval: e is
+// protected, or it's a pull request preview of an environment that is. Whoever can push
+// a branch can open a pull request, so a preview mustn't get around its base's approval.
+func (s *server) needsApproval(ctx context.Context, e Environment) (bool, error) {
+	if e.Protected {
+		return true, nil
+	}
+	var gated bool
+	err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pr_previews x JOIN environments b ON b.id = x.base_env_id
+		WHERE x.environment_id = $1 AND b.protected)`, e.ID).Scan(&gated)
+	return gated, err
 }
 
 // appendLog appends line to deployment id's log, streaming it to the log's subscribers.
