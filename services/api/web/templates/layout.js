@@ -31,7 +31,11 @@ document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-copy]");
   if (!b) return;
   navigator.clipboard?.writeText(b.dataset.copy).then(() => {
-    if (b.classList.contains("icon-btn")) { b.classList.add("done"); setTimeout(() => b.classList.remove("done"), 1200); return; }
+    if (b.classList.contains("icon-btn")) { // the copy icon turns into a check, then back
+      clearTimeout(b._done); b.classList.add("done"); b.setAttribute("aria-label", "Copied");
+      b._done = setTimeout(() => { b.classList.remove("done"); b.setAttribute("aria-label", "Copy value"); }, 1500);
+      return;
+    }
     const was = b.textContent; b.textContent = "Copied"; setTimeout(() => (b.textContent = was), 1200);
   });
 });
