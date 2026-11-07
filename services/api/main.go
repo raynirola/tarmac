@@ -34,6 +34,7 @@ func main() {
 	if err := s.recoverInterrupted(ctx); err != nil {
 		fatal("recover interrupted work", err)
 	}
+	s.setupDomains(ctx) // before routes: it removes squatted custom domains
 	if err := s.reconcileRoutes(ctx); err != nil {
 		fatal("reconcile routes", err)
 	}

@@ -86,14 +86,14 @@ func TestPlatformHosts(t *testing.T) {
 
 // TestChallenge checks the TXT record proof: the exact token, at _tarmac-challenge.<host>.
 func TestChallenge(t *testing.T) {
-	old := lookupTXT
-	defer func() { lookupTXT = old }()
-	lookupTXT = func(_ context.Context, name string) ([]string, error) {
+	old := challengeLookups
+	defer func() { challengeLookups = old }()
+	challengeLookups = []txtLookup{func(_ context.Context, name string) ([]string, error) {
 		if name != "_tarmac-challenge.www.example.com" {
 			return nil, errors.New("no such host")
 		}
 		return []string{"v=spf1 -all", ` "tarmac-abc" `}, nil
-	}
+	}}
 	ctx := context.Background()
 	if !hasChallenge(ctx, "www.example.com", "tarmac-abc") {
 		t.Error("the record with the token should verify")
