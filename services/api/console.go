@@ -148,18 +148,13 @@ func (s *server) handleCA(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, s.caFile)
 }
 
-// guard protects the unauthenticated API (roadmap phase 4 adds auth), which can deploy
-// code and open shells. It only answers requests addressed to localhost, which defeats
-// DNS rebinding, and refuses cross-site requests that change things (CSRF).
+// guard only answers requests addressed to localhost or to a name in DASHBOARD_HOSTS
+// (e.g. tarmac.local, which the edge router forwards here from the local network), which
+// defeats DNS rebinding, and refuses cross-site requests that change things (CSRF).
 func guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		host := r.Host
-		if h, _, err := net.SplitHostPort(host); err == nil {
-			host = h
-		}
-		host = strings.Trim(host, "[]")
-		if host != "localhost" && host != "127.0.0.1" && host != "::1" {
-			http.Error(w, "tarmac API: only reachable as localhost until authentication exists", http.StatusForbidden)
+		if host := requestHost(r); host != "localhost" && host != "127.0.0.1" && host != "::1" && !dashboardHosts[host] {
+			http.Error(w, "tarmac API: open it as localhost, or as one of DASHBOARD_HOSTS", http.StatusForbidden)
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {

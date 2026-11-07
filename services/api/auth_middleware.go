@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -132,8 +131,7 @@ type loginLimiter struct {
 
 // key is what failures are counted by: the client's IP and the email, lowercased.
 func (l *loginLimiter) key(r *http.Request, email string) string {
-	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
-	return ip + "|" + strings.ToLower(email)
+	return clientIP(r) + "|" + strings.ToLower(email)
 }
 
 // blocked reports whether key has failed 10 times in the last 10 minutes, forgetting

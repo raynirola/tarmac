@@ -284,7 +284,11 @@ func main() {
 	t := &routeTable{routes: map[string]*liveRoute{}, suffix: "." + domain}
 	go t.follow(watcher)
 	wk := &waker{nc: nc, table: t}
-	handler := newHandler(t, wk, nc, domain)
+	dash := dashboardHosts(env("DASHBOARD_HOSTS", ""))
+	handler := withDashboard(dash, env("DASHBOARD_UPSTREAM", env("API_ADDR", "127.0.0.1:8080")), newHandler(t, wk, nc, domain))
+	if len(dash) > 0 {
+		slog.Info("dashboard on the local network", "hosts", env("DASHBOARD_HOSTS", ""))
+	}
 
 	certs, err := newCertIssuer(env("EDGE_CA_DIR", "var/edge-ca"), func(host string) bool { return t.get(host) != nil })
 	if err != nil {

@@ -7,7 +7,6 @@ package main
 
 import (
 	"context"
-	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -254,7 +253,7 @@ func auditTarget(pattern string, r *http.Request) string {
 func (s *server) writeAudit(r *http.Request, u User, wsID, via, action, target string, status int, details map[string]any) {
 	ip := ""
 	if r != nil {
-		ip, _, _ = net.SplitHostPort(r.RemoteAddr)
+		ip = clientIP(r)
 	}
 	actor := u.Email
 	if actor == "" {

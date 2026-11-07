@@ -15,14 +15,45 @@ bootstrap:
     bash scripts/install-railpack.sh
     test -f .env || cp .env.example .env
 
-# Run the platform: control-plane API + dashboard (:8080) and edge router (:80)
+# Run the platform: control-plane API + dashboard (:8080) and edge router (:80).
+# DASHBOARD_HOSTS=tarmac.local also serves the dashboard at http://tarmac.local to
+# every device on the local network (phones too), announced over Bonjour.
 dev: cli
     #!/usr/bin/env bash
     set -euo pipefail
     trap 'kill 0' EXIT
     go build -o .tools/bin/tarmac-api ./services/api
     go build -o .tools/bin/tarmac-edge ./services/edge
+    just announce &
     .tools/bin/tarmac-edge & .tools/bin/tarmac-api & wait
+
+# Announce each .local name in DASHBOARD_HOSTS over Bonjour (mDNS), pointing at this
+# Mac's address on the local network, until stopped; re-announces when that changes.
+announce:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    names=$(tr ',' '\n' <<<"${DASHBOARD_HOSTS:-}" | tr -d ' ' | grep -iE '\.local\.?$' || true)
+    [ -n "$names" ] || exit 0
+    command -v dns-sd >/dev/null || { echo "announce: dns-sd not found (macOS only); skipping"; exit 0; }
+    pids=(); ip=""
+    trap 'kill "${pids[@]}" 2>/dev/null' EXIT
+    while :; do
+      iface=$(route -n get default 2>/dev/null | awk '/interface:/{print $2}')
+      now=$(ipconfig getifaddr "${iface:-en0}" 2>/dev/null || true)
+      if [ "$now" != "$ip" ]; then
+        [ ${#pids[@]} -gt 0 ] && kill "${pids[@]}" 2>/dev/null; pids=(); ip=$now
+        if [ -n "$ip" ]; then
+          for host in $names; do
+            host=${host%.}
+            dns-sd -P "${host%.local}" _http._tcp local 80 "$host" "$ip" path=/ >/dev/null & pids+=($!)
+            echo "announce: http://$host -> $ip"
+          done
+        else
+          echo "announce: not on a network; waiting"
+        fi
+      fi
+      sleep 15
+    done
 
 # End-to-end suite against the running platform (just dev): deploys, every engine,
 # backups, volumes, scaling, secrets. Makes and deletes its own project. E2E_ONLY=deploy,...

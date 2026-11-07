@@ -159,6 +159,8 @@ just up          # Postgres, NATS, ClickHouse, Valkey, registry, S3
 just dev         # API + dashboard on :8080, edge router on :80
 ```
 
+To open the dashboard from your phone or another computer on the same network, set `DASHBOARD_HOSTS=tarmac.local` in `.env`. `just dev` then announces `tarmac.local` over Bonjour, and the edge router serves the dashboard at http://tarmac.local, while the API itself still listens on loopback only. iPhones, iPads and Macs resolve `.local` names; Android's support varies by app and version. Sign-in with GitHub still returns to `DASHBOARD_URL`, so use email sign-in there.
+
 Add `.tools/bin` to your `PATH` to run `tarmac` from any folder:
 
 ```bash
