@@ -39,6 +39,7 @@ var storageSetup sync.Mutex
 // weedShell runs one SeaweedFS shell command in the store's container.
 func weedShell(ctx context.Context, command string) error {
 	cmd := exec.CommandContext(ctx, "docker", "exec", "-i", env("S3_CONTAINER", "tarmac-s3-1"), "weed", "shell")
+	cmd.Env = toolEnv("") // not the API's own (toolenv.go)
 	cmd.Stdin = strings.NewReader(command + "\n")
 	out, err := cmd.CombinedOutput()
 	if err != nil {

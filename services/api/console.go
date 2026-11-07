@@ -75,6 +75,10 @@ func (s *server) handleShell(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	command := r.URL.Query().Get("cmd")
+	if err := checkCommand(command); err != nil {
+		writeErr(w, err)
+		return
+	}
 	auditNote(r.Context(), "command", command)
 	if command == "" {
 		command = defaultShell
@@ -110,6 +114,15 @@ func (s *server) handleShell(w http.ResponseWriter, r *http.Request) {
 	cmd.Wait()
 }
 
+// checkCommand refuses a console command with a NUL byte: no shell command can hold
+// one, and the platform's own markers start with one (engines.ExecEnv).
+func checkCommand(command string) error {
+	if strings.ContainsRune(command, 0) {
+		return badRequestf("commands can't contain NUL characters")
+	}
+	return nil
+}
+
 // copyInput forwards the client's keystrokes, including any already buffered at hijack.
 func copyInput(dst io.Writer, buffered *bufio.Reader, conn net.Conn) {
 	if n := buffered.Buffered(); n > 0 {
@@ -121,6 +134,9 @@ func copyInput(dst io.Writer, buffered *bufio.Reader, conn net.Conn) {
 
 // execCommand runs one command in a service and returns its combined output.
 func (s *server) execCommand(ctx context.Context, svc Service, command string) (string, int, error) {
+	if err := checkCommand(command); err != nil {
+		return "", 0, err
+	}
 	container, err := s.serviceContainer(ctx, svc, 0)
 	if err != nil {
 		return "", 0, err

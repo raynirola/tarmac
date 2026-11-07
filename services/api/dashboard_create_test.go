@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"tarmac/api/engines"
 	"testing"
@@ -88,16 +89,30 @@ func TestMultilineEnv(t *testing.T) {
 	}
 }
 
-// TestExecEnv checks that engines.ExecEnv elements become docker exec -e options with
-// values in the environment, and that no engine command carries a password in its
-// arguments.
+// TestExecEnv checks that a command's leading engines.ExecEnv elements become docker
+// exec -e options with values in the environment, that nothing later in the command
+// (a user's console command) can pass for one, and that no engine command carries a
+// password in its arguments.
 func TestExecEnv(t *testing.T) {
-	args, env := withExecEnv([]string{"exec", "-i", "c1", engines.ExecEnv("REDISCLI_AUTH", "pw"), "valkey-cli", "ping"})
-	if strings.Join(args, " ") != "exec -e REDISCLI_AUTH -i c1 valkey-cli ping" || len(env) != 1 || env[0] != "REDISCLI_AUTH=pw" {
+	args, env := execArgs("c1", []string{engines.ExecEnv("REDISCLI_AUTH", "pw"), "valkey-cli", "ping"}, ExecOpts{Stdin: true})
+	if strings.Join(args, " ") != "exec -i -e REDISCLI_AUTH c1 valkey-cli ping" || len(env) != 1 || env[0] != "REDISCLI_AUTH=pw" {
 		t.Fatalf("args %q env %q", args, env)
 	}
-	if args, env := withExecEnv([]string{"logs", "c1"}); len(args) != 2 || env != nil {
-		t.Fatalf("not exec: %q %q", args, env)
+	// A console command is the user's text after sh -c: never an ExecEnv element, even
+	// one built with the real marker, nor one spelled with the old fixed marker.
+	for _, smuggled := range []string{engines.ExecEnv("DOCKER_HOST", "tcp://127.0.0.1:8123"), "\x00tarmac-env:DOCKER_HOST=tcp://127.0.0.1:8123"} {
+		args, env := execArgs("c1", []string{"sh", "-c", smuggled}, ExecOpts{})
+		if env != nil || len(args) != 5 || args[4] != smuggled {
+			t.Errorf("smuggled ExecEnv taken: args %q env %q", args, env)
+		}
+		if env, argv := engines.SplitExecEnvs([]string{"\x00tarmac-env:K=v", "sh"}); env != nil || len(argv) != 2 {
+			t.Errorf("old fixed marker still read: %q %q", env, argv)
+		}
+	}
+	// A name the docker client reads for itself never goes into its environment.
+	args, env = execArgs("c1", []string{engines.ExecEnv("DOCKER_HOST", "tcp://x:2375"), "sh"}, ExecOpts{})
+	if strings.Join(args, " ") != "exec -e DOCKER_HOST=tcp://x:2375 c1 sh" || env != nil {
+		t.Fatalf("reserved name: args %q env %q", args, env)
 	}
 	if got := strings.Join(engines.Redact([]string{engines.ExecEnv("MYSQL_PWD", "secret"), "mysqladmin"}), " "); strings.Contains(got, "secret") {
 		t.Fatalf("Redact = %q", got)
@@ -112,6 +127,9 @@ func TestExecEnv(t *testing.T) {
 			cmds = append(cmds, b.BackupCommand(c), b.RestoreCommand(c))
 		}
 		for _, cmd := range cmds {
+			if _, argv := engines.SplitExecEnvs(cmd); slices.ContainsFunc(argv, func(a string) bool { _, _, ok := engines.SplitExecEnv(a); return ok }) {
+				t.Errorf("%s: an ExecEnv element after the command starts in %q", typ, engines.Redact(cmd))
+			}
 			for _, a := range cmd {
 				if _, _, isEnv := engines.SplitExecEnv(a); !isEnv && strings.Contains(a, "0123456789") {
 					t.Errorf("%s: a password in %q", typ, engines.Redact(cmd))

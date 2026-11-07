@@ -250,13 +250,36 @@ func Types() []string {
 }
 
 // ExecEnv sets an environment variable for a command run inside a container, as an
-// element at the start of the command: dockerCmd turns it into docker exec -e KEY,
-// with the value in the docker client's environment, so secrets reach the command
-// without being in any process's arguments.
+// element at the start of the command: the runtime takes the leading ones off
+// (SplitExecEnvs) and hands them to the command's environment, so secrets reach the
+// command without being in any process's arguments.
 func ExecEnv(key, value string) string { return execEnvMark + key + "=" + value }
 
-// execEnvMark starts an ExecEnv element. Its NUL byte can't occur in a real argument.
-const execEnvMark = "\x00tarmac-env:"
+// execEnvMark starts an ExecEnv element. Its NUL byte can't occur in a real argument,
+// and its random part, new in every process, can't be guessed, so text from a user (a
+// console command, a key's name) can never pass for one.
+var execEnvMark = "\x00tarmac-env-" + randomHex(16) + ":"
+
+// randomHex is n random bytes in hex.
+func randomHex(n int) string {
+	b := make([]byte, n)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// SplitExecEnvs separates a command's leading ExecEnv elements, as KEY=value pairs,
+// from the command itself. Only leading ones count: everything from the command's first
+// real argument on is the command's, whatever it looks like.
+func SplitExecEnvs(cmd []string) (env, argv []string) {
+	for i, a := range cmd {
+		k, v, ok := SplitExecEnv(a)
+		if !ok {
+			return env, cmd[i:]
+		}
+		env = append(env, k+"="+v)
+	}
+	return env, nil
+}
 
 // SplitExecEnv reads an ExecEnv element.
 func SplitExecEnv(arg string) (key, value string, ok bool) {

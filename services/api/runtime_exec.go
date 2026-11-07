@@ -16,9 +16,12 @@ import (
 	"tarmac/api/engines"
 )
 
-// execArgs are docker exec's arguments for running cmd in a container with opts.
-func execArgs(name string, cmd []string, opts ExecOpts) []string {
-	args := []string{"exec"}
+// execArgs are docker exec's arguments for running cmd in a container with opts, and
+// the KEY=value pairs they pass on by name: cmd's leading engines.ExecEnv elements
+// become -e options (passEnv), and the rest of cmd goes after the container's name,
+// where docker reads none of it.
+func execArgs(name string, cmd []string, opts ExecOpts) (args, passed []string) {
+	args = []string{"exec"}
 	if opts.Stdin || opts.TTY {
 		args = append(args, "-i")
 	}
@@ -28,12 +31,22 @@ func execArgs(name string, cmd []string, opts ExecOpts) []string {
 	if opts.User != "" {
 		args = append(args, "-u", opts.User)
 	}
-	return append(append(args, name), cmd...)
+	env, argv := engines.SplitExecEnvs(cmd)
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		flags, p := passEnv(k, v)
+		args = append(args, flags...)
+		if p != "" {
+			passed = append(passed, p)
+		}
+	}
+	return append(append(args, name), argv...), passed
 }
 
 // ExecCommand is docker exec, for the container's node, unstarted.
 func (dockerRuntime) ExecCommand(ctx context.Context, name string, cmd []string, opts ExecOpts) *exec.Cmd {
-	return dockerCmd(ctx, execArgs(name, cmd, opts)...)
+	args, passed := execArgs(name, cmd, opts)
+	return dockerCmdEnv(ctx, passed, args...)
 }
 
 // RunCommand is docker run --rm, for the spec's node, unstarted.
@@ -49,7 +62,8 @@ func (r dockerRuntime) Exec(ctx context.Context, name string, cmd []string, out 
 		o = opts[0]
 	}
 	if o.Stdin || o.TTY {
-		return docker(ctx, out, execArgs(name, cmd, o)...)
+		args, passed := execArgs(name, cmd, o)
+		return dockerPassing(ctx, out, passed, args...)
 	}
 	return execIn(ctx, name, cmd, o.User, out, out)
 }
@@ -64,18 +78,11 @@ func (dockerRuntime) ExecOutput(ctx context.Context, name string, cmd []string) 
 	return strings.TrimSpace(out.String()), nil
 }
 
-// execIn runs a command in a container and waits for it. Its engines.ExecEnv elements
-// become the command's environment: in the request, never in an argument list. A
-// non-zero exit is an *exitError.
+// execIn runs a command in a container and waits for it. Its leading engines.ExecEnv
+// elements become the command's environment: in the request, never in an argument
+// list. A non-zero exit is an *exitError.
 func execIn(ctx context.Context, name string, cmd []string, user string, stdout, stderr io.Writer) error {
-	var argv, env []string
-	for _, a := range cmd {
-		if k, v, ok := engines.SplitExecEnv(a); ok {
-			env = append(env, k+"="+v)
-			continue
-		}
-		argv = append(argv, a)
-	}
+	env, argv := engines.SplitExecEnvs(cmd)
 	body := map[string]any{"AttachStdout": true, "AttachStderr": true, "Cmd": argv, "Env": env, "User": user}
 	return onNode(ctx, nodeFor(ctx, name), func(c *engineClient) error {
 		var created struct{ Id string }

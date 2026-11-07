@@ -1,18 +1,16 @@
 // Routing docker commands to nodes: the node a context names, the fleet's map of where
 // each container and volume lives, and docker CLI commands for the right node
-// (dockerCmd), with secrets kept out of their arguments. API requests are routed the
-// same way (engineapi.go).
+// (dockerCmd), with secrets kept out of their arguments and the API's own environment
+// kept out of theirs (toolenv.go). API requests are routed the same way (engineapi.go).
 
 package main
 
 import (
 	"context"
-	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
-
-	"tarmac/api/engines"
 )
 
 // nodeKey is the context key for the node commands go to.
@@ -90,21 +88,21 @@ func nodeOfCmd(ctx context.Context, args []string) *node {
 
 // dockerCmd is a docker command for the right node.
 func dockerCmd(ctx context.Context, args ...string) *exec.Cmd {
+	return dockerCmdEnv(ctx, nil, args...)
+}
+
+// dockerCmdEnv is dockerCmd with values the command passes on by name (-e KEY, see
+// passEnv), as KEY=value pairs for the docker client's environment. The client starts
+// with the platform's minimal environment (toolEnv), never the API's own, and nothing
+// in args can add to it.
+func dockerCmdEnv(ctx context.Context, passed []string, args ...string) *exec.Cmd {
 	n := nodeFrom(ctx)
 	if n == nil {
 		n = fleet.locate(args)
 	}
-	args, extraEnv := withMultilineEnv(args) // values an env file can't hold (variables.go)
-	args, execEnv := withExecEnv(args)       // secrets for commands in a container (engines.ExecEnv)
-	extraEnv = append(extraEnv, execEnv...)
+	args, multiline := withMultilineEnv(args) // values an env file can't hold (variables.go)
 	cmd := exec.CommandContext(ctx, "docker", args...)
-	if n.dockerHost != "" || len(extraEnv) > 0 {
-		cmd.Env = os.Environ()
-		if n.dockerHost != "" {
-			cmd.Env = append(cmd.Env, "DOCKER_HOST="+n.dockerHost)
-		}
-		cmd.Env = append(cmd.Env, extraEnv...)
-	}
+	cmd.Env = toolEnv(n.dockerHost, append(slices.Clone(passed), multiline...)...)
 	// Remember where new containers and volumes are.
 	if len(args) > 0 && args[0] == "run" {
 		for i, a := range args {
@@ -117,27 +115,6 @@ func dockerCmd(ctx context.Context, args ...string) *exec.Cmd {
 		fleet.record(args[len(args)-1], n)
 	}
 	return cmd
-}
-
-// withExecEnv turns engines.ExecEnv elements of a docker exec command into -e KEY
-// options, returning their KEY=value pairs for the docker client's environment.
-func withExecEnv(args []string) ([]string, []string) {
-	if len(args) == 0 || args[0] != "exec" {
-		return args, nil
-	}
-	var keys, env []string
-	out := make([]string, 0, len(args))
-	for _, a := range args {
-		if k, v, ok := engines.SplitExecEnv(a); ok {
-			keys, env = append(keys, "-e", k), append(env, k+"="+v)
-			continue
-		}
-		out = append(out, a)
-	}
-	if env == nil {
-		return args, nil
-	}
-	return append(append([]string{"exec"}, keys...), out[1:]...), env
 }
 
 // isNodeConnError says an error is the platform's link to a node failing (the SSH
