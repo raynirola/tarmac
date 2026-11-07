@@ -16,7 +16,7 @@ func TestGuardAndClientIP(t *testing.T) {
 		{"tarmac.local", "127.0.0.1:1", "203.0.113.1, 192.168.1.9", "200", "192.168.1.9"},
 		{"TARMAC.local.", "127.0.0.1:1", "192.168.1.9", "200", "192.168.1.9"},
 		{"tarmac.local", "192.168.1.5:1", "10.0.0.1", "200", "192.168.1.5"}, // not via the edge: its own address
-		{"localhost", "127.0.0.1:1", "10.0.0.1", "200", "127.0.0.1"},       // localhost ignores the header
+		{"localhost", "127.0.0.1:1", "10.0.0.1", "200", "127.0.0.1"},        // localhost ignores the header
 		{"tarmac.local", "127.0.0.1:1", "not-an-ip", "200", "127.0.0.1"},
 		{"evil.example", "127.0.0.1:1", "", "403", ""},
 		{"192.168.1.20:8080", "127.0.0.1:1", "", "403", ""},
