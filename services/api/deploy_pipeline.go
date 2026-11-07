@@ -35,6 +35,7 @@ type deployPlan struct {
 	Git          *GitCommit    `json:"git,omitempty"`     // the commit, for deployments from GitHub
 	Resumes      int           `json:"resumes,omitempty"` // times an API restart interrupted it (failsafe.go)
 	Pull         bool          `json:"pull,omitempty"`    // Image is a registry image to pull (image.go)
+	Scrub        *secretScrub  `json:"scrub,omitempty"`   // run the live config less these (github_preview_secrets.go)
 }
 
 // inFlightDeploy is a running deployment's entry in server.inFlight: its service, and
@@ -88,8 +89,7 @@ func (s *server) startDeployment(ctx context.Context, svc Service, trigger, roll
 		}
 		d.Git = plan.Git
 	}
-	// Maintenance restarts run what's live, unchanged, so they don't need approval.
-	if gated && trigger != triggerMaintenance {
+	if gated && !skipsApproval(trigger) {
 		if err := s.awaitApproval(ctx, d, svc, plan); err != nil {
 			return nil, err
 		}
@@ -101,6 +101,13 @@ func (s *server) startDeployment(ctx context.Context, svc Service, trigger, roll
 		s.reportToGitHub(ctx, d, "deploy.started")
 	}
 	return &d, nil
+}
+
+// skipsApproval reports whether deployments with trigger start without approval even
+// where they'd need it: maintenance restarts run what's live, unchanged, and secret
+// clean-ups run it less some variables. Neither runs anything new.
+func skipsApproval(trigger string) bool {
+	return trigger == triggerMaintenance || trigger == triggerSecretCleanup
 }
 
 // launch runs a deployment in the background.

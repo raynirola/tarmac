@@ -2,7 +2,8 @@
 //
 // In a protected environment, every deployment (uploads, redeploys, rollbacks,
 // promotions, and the redeploys that variable changes trigger) except maintenance
-// restarts waits as awaiting_approval until a workspace admin approves it, and nothing
+// restarts and secret clean-ups (skipsApproval) waits as awaiting_approval until a
+// workspace admin approves it, and nothing
 // in it can be deleted until it's unprotected. Deployments to a pull request preview of
 // a protected environment wait the same way (needsApproval).
 //

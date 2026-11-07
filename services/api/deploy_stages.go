@@ -87,14 +87,20 @@ func shownImage(image string) string {
 }
 
 // resolveDeployConfig is the config deployment d runs with, saved on it: the plan's
-// exact one (a rollback), or the service's current one.
+// exact one (a rollback), the live one less a secret clean-up's, or the service's
+// current one.
 func (s *server) resolveDeployConfig(ctx context.Context, d Deployment, svc Service, plan deployPlan) (*DeployConfig, error) {
 	cfg := plan.Config
-	if cfg == nil {
-		var err error
-		if cfg, err = s.currentConfig(ctx, svc); err != nil {
-			return nil, err
-		}
+	var err error
+	switch {
+	case cfg != nil:
+	case plan.Scrub != nil:
+		cfg, err = s.scrubbedLiveConfig(ctx, svc, *plan.Scrub)
+	default:
+		cfg, err = s.currentConfig(ctx, svc)
+	}
+	if err != nil {
+		return nil, err
 	}
 	if err := s.setConfig(ctx, d, *cfg); err != nil {
 		return nil, err
