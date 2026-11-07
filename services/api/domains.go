@@ -2,9 +2,9 @@
 // pending until a DNS TXT record _tarmac-challenge.<hostname> holds its token; only then
 // is it routed, and so only then does the edge issue it a certificate (the edge's
 // issuer signs routed hosts only). The API checks on request (Verify) and every few
-// minutes for pending domains. Names under the apps domain, the dashboard's and other
-// platform hostnames are reserved. Locally, <name>.localhost needs no proof: it only
-// resolves on the visitor's own computer.
+// minutes for pending domains, through public resolvers (domains_dns.go). Names under
+// the apps domain, the dashboard's and other platform hostnames are reserved. Locally,
+// <name>.localhost needs no proof: it only resolves on the visitor's own computer.
 
 package main
 
@@ -53,9 +53,6 @@ var hostnamePattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.
 // privateTLDs are top-level names that never resolve in public DNS (RFC 6761 and
 // friends), so a TXT record can't prove anything about them.
 var privateTLDs = map[string]bool{"local": true, "internal": true, "invalid": true, "example": true, "onion": true, "arpa": true, "lan": true, "home": true, "corp": true, "intranet": true, "private": true}
-
-// lookupTXT resolves TXT records; tests replace it.
-var lookupTXT = net.DefaultResolver.LookupTXT
 
 // normalizeHostname lowercases host and drops a trailing dot, or fails if it isn't a
 // hostname with at least two labels.
@@ -160,14 +157,6 @@ func txtHasToken(records []string, token string) bool {
 		}
 	}
 	return false
-}
-
-// hasChallenge looks up host's TXT record and reports whether it holds token.
-func hasChallenge(ctx context.Context, host, token string) bool {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	records, err := lookupTXT(ctx, challengeName(host))
-	return err == nil && txtHasToken(records, token)
 }
 
 // domainView describes a custom domain; a pending one comes with its TXT record.
@@ -299,13 +288,19 @@ func (s *server) verifyDomain(ctx context.Context, svc Service, host string) (Cu
 }
 
 // markVerified marks svc's claim on host verified, drops other apps' pending claims on
-// it, and routes it. It fails if another app already has host verified.
+// it, and routes it. It fails if another app already has host verified, or verified it
+// meanwhile, which dropped this claim.
 func (s *server) markVerified(ctx context.Context, svc Service, host string) error {
 	var marked bool
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE domains SET verified_at = now() WHERE hostname = $1 AND service_id = $2 AND verified_at IS NULL`, host, svc.ID)
-		if err != nil || tag.RowsAffected() == 0 {
-			return err // removed meanwhile, or already verified
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 { // verified already, by a check at the same time, or gone
+			var verified bool
+			err = tx.QueryRow(ctx, `SELECT verified_at IS NOT NULL FROM domains WHERE hostname = $1 AND service_id = $2`, host, svc.ID).Scan(&verified)
+			return claimGone(err, host)
 		}
 		marked = true
 		_, err = tx.Exec(ctx, `DELETE FROM domains WHERE hostname = $1 AND verified_at IS NULL`, host)
@@ -319,6 +314,16 @@ func (s *server) markVerified(ctx context.Context, svc Service, host string) err
 	}
 	slog.Info("domain verified", "host", host, "service", svc.ID)
 	return s.routeDomain(ctx, svc, host)
+}
+
+// claimGone is what markVerified reports when its claim wasn't pending, given the
+// error looking the claim up: nothing if it's there (so verified already), a conflict
+// if it's gone. Another app verifying the same name drops the pending claims on it.
+func claimGone(lookup error, host string) error {
+	if errors.Is(lookup, pgx.ErrNoRows) {
+		return conflictf("%s was verified by another app first; remove it there to use it here", host)
+	}
+	return lookup
 }
 
 // runDomainChecks checks pending domains' TXT records every few minutes.
