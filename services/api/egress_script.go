@@ -285,12 +285,14 @@ if [ -n "$missing" ]; then echo "missing: ${missing#, }" >&2; exit 5; fi
 echo ok
 `
 
-// runHelper runs script as root in node n's host namespaces, through a short-lived
-// privileged helper container with the host's network and root filesystem.
+// runHelper runs script as root in node n's host namespaces (mount, network, PID, IPC
+// and UTS, through nsenter into its init), from a short-lived privileged helper
+// container. Unlike a chroot, systemctl there reaches the node's systemd, so the
+// boot-time unit can be installed and enabled.
 func runHelper(ctx context.Context, n *node, script string) (string, error) {
-	out, err := dockerOutput(withNode(ctx, n), "run", "--rm", "--privileged", "--network", "host",
-		"-v", "/:/host", "--label", "tarmac.helper=network-policy", "--entrypoint", "chroot",
-		helperImage(), "/host", "/bin/sh", "-c", script)
+	out, err := dockerOutput(withNode(ctx, n), "run", "--rm", "--privileged", "--network", "host", "--pid", "host",
+		"--label", "tarmac.helper=network-policy", "--entrypoint", "nsenter",
+		helperImage(), "-t", "1", "-m", "-u", "-n", "-i", "-p", "--", "/bin/sh", "-c", script)
 	if err != nil {
 		return "", fmt.Errorf("%s", lastLine(err.Error()))
 	}
@@ -317,7 +319,7 @@ func verifyNetworkPolicy(ctx context.Context, n *node) error {
 var pinnedImageRef = regexp.MustCompile(`^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$`)
 
 // helperImage is the image of the privileged helper and the storage relay (alpine
-// with socat: busybox's chroot and sh): TARMAC_HELPER_IMAGE if it's pinned by digest,
+// with socat: busybox's nsenter and sh): TARMAC_HELPER_IMAGE if it's pinned by digest,
 // else alpine/socat by its tag.
 func helperImage() string {
 	if ref := strings.TrimSpace(os.Getenv("TARMAC_HELPER_IMAGE")); pinnedImageRef.MatchString(ref) {

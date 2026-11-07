@@ -5,7 +5,7 @@
 // host's relays, other nodes' published ports, cloud metadata.
 //
 // The policy is iptables rules on the node, put in place by a short-lived privileged
-// helper container (the host's own iptables, through chroot, so they match the
+// helper container (the host's own iptables, through nsenter, so they match the
 // firewall backend Docker uses; egress_script.go). They are idempotent: their chains
 // are replaced in one iptables-restore transaction. The node keeps them across a
 // reboot: they're saved with a boot-time unit that restores them before Docker starts
