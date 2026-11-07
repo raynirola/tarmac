@@ -7,7 +7,8 @@
 // The archive lives in the workspace's own bucket under the service's ID, reached with
 // credentials that can't reach any other bucket (storage_accounts.go), and encrypted by
 // the archiver (libsodium) with a key derived from the workspace's data key. Database
-// containers reach object storage through the host gateway (PITR_S3_ENDPOINT).
+// containers reach object storage through their node's storage relay
+// (storage_relay.go), the only way to it that the node's network policy leaves open.
 //
 // This file sets up archiving: the archive's environment, the archiver image, and
 // running archiver commands. Base backups are in pitr_backups.go, turning it on and off
@@ -35,12 +36,11 @@ import (
 	"tarmac/api/engines"
 )
 
-// Point-in-time restore's retention and timing, and the host gateway's /etc/hosts entry.
+// Point-in-time restore's retention and timing.
 const (
 	pitrKeep        = 8 // daily base backups kept: a week of restorable history
 	pitrBackupEvery = 24 * time.Hour
 	recoveryTimeout = 30 * time.Minute
-	gatewayHost     = "host.docker.internal:host-gateway"
 )
 
 // Locks for work that mustn't overlap.
@@ -76,19 +76,10 @@ func (s *server) archiveEnv(ctx context.Context, svc Service) (map[string]string
 	}
 	return map[string]string{
 		"WALG_S3_PREFIX": "s3://" + bucket + "/pitr/" + svc.ID,
-		"AWS_ENDPOINT":   storageEndpointFor(svc.env), "AWS_S3_FORCE_PATH_STYLE": "true",
+		"AWS_ENDPOINT":   storageEndpoint, "AWS_S3_FORCE_PATH_STYLE": "true",
 		"AWS_REGION": "us-east-1", "AWS_ACCESS_KEY_ID": creds.AccessKey, "AWS_SECRET_ACCESS_KEY": creds.SecretKey,
 		"WALG_LIBSODIUM_KEY": hex.EncodeToString(key), "WALG_LIBSODIUM_KEY_TRANSFORM": "hex",
 	}, nil
-}
-
-// storageEndpointFor is how a cluster's containers reach object storage: the host
-// gateway here, or the tunnel's relay for a remote cluster.
-func storageEndpointFor(e Environment) string {
-	if c := fleet.clusters[e.Cluster]; c != nil && c.overlay() && c.S3Endpoint != "" {
-		return c.S3Endpoint
-	}
-	return env("PITR_S3_ENDPOINT", "http://host.docker.internal:8333")
 }
 
 // ensureArchiverImage builds the engine's image with the archiver, once.
@@ -128,10 +119,7 @@ func (s *server) archiveSpec(ctx context.Context, svc Service, spec *engines.Con
 	if spec.Image, err = ensureArchiverImage(ctx, pit, svc.Version); err != nil {
 		return nil, err
 	}
-	pit.Archive(spec, svc.Credentials, archive)
-	if svc.env.Cluster == localNode {
-		spec.ExtraHosts = append(spec.ExtraHosts, gatewayHost)
-	}
+	pit.Archive(spec, svc.Credentials, archive) // it's given storage access where it's placed (runEngineContainer)
 	if v, ok := s.recoveries.Load(svc.ID); ok {
 		r := v.(recovery)
 		pit.Recover(spec, r.from, r.backup, r.target)
@@ -165,9 +153,15 @@ func (s *server) withArchiver(ctx context.Context, svc Service, archive map[stri
 			return nil, err
 		}
 	}
+	// On the storage network only: object storage is all it reaches.
+	hosts, err := ensureStorageAccess(ctx, n)
+	if err != nil {
+		slog.Error("point-in-time archiver: reaching object storage", "service", svc.ID, "node", n.ID, "err", err)
+		return nil, fmt.Errorf("%s's point-in-time restore history isn't available right now; try again in a few minutes", svc.Name)
+	}
 	var stdout, stderr bytes.Buffer
 	c := runner.RunCommand(withNode(ctx, n), InstanceSpec{Name: "tarmac-" + svc.ID + "-archive-" + newID(), Image: image, Command: cmd,
-		EnvFile: envFile, Labels: []string{"tarmac.archiver=" + svc.ID}, ExtraHosts: []string{gatewayHost}})
+		EnvFile: envFile, Network: storageNetwork, Labels: []string{"tarmac.archiver=" + svc.ID}, ExtraHosts: []string{hosts}})
 	c.Stdout, c.Stderr = &stdout, &stderr
 	if err := c.Run(); err != nil {
 		detail := lastLine(stderr.String())

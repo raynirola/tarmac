@@ -9,11 +9,12 @@ export DOCKER_HOST := "unix://" + home_directory() / ".colima" / vm / "docker.so
 default:
     @just --list
 
-# Install host tools and create .env
+# Install host tools and create .env, with generated object storage keys
 bootstrap:
     brew bundle
     bash scripts/install-railpack.sh
     test -f .env || cp .env.example .env
+    bash scripts/env-keys.sh .env
 
 # Run the platform: control-plane API + dashboard (:8080) and edge router (:80).
 # DASHBOARD_HOSTS=tarmac.local also serves the dashboard at http://tarmac.local to

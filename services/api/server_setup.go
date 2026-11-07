@@ -159,8 +159,10 @@ func (s *server) setupStorage(ctx context.Context) {
 		if err := ensurePlatformAccount(ctx, s.store.creds); err != nil {
 			fatal("object storage account", err)
 		}
+	} else if err := anonymousStorageAllowed(); err != nil {
+		fatal("object storage", err)
 	} else {
-		slog.Warn("S3_ACCESS_KEY isn't set: object storage is anonymous, so workspaces' storage isn't isolated")
+		slog.Warn("S3_ALLOW_ANONYMOUS is set: object storage accepts anonymous requests, so anyone who reaches it can change or delete every workspace's backups")
 	}
 	if err := s.store.ensureBuckets(ctx); err != nil {
 		slog.Warn("object storage unavailable; source archives and backups are off", "err", err)

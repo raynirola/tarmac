@@ -191,6 +191,7 @@ func (f *nodeFleet) refresh(ctx context.Context) {
 		n.outageSince.Store(0)
 		if !n.up.Swap(true) {
 			slog.Info("node reachable", "node", n.ID)
+			nodePolicies.kick(n.ID) // it may have restarted without its network policy (egress.go)
 			if f.onReturn != nil {
 				f.onReturn(ctx, n)
 				ctrs, vols, _ = runner.Inventory(nctx)

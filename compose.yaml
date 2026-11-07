@@ -1,7 +1,10 @@
 # Local backing services for the tarmac control plane.
 # Runs inside the Colima VM (see `just vm-up`); ports are forwarded to the Mac. They're
-# bound to the VM's loopback, so app and database containers can't reach them through
-# the Docker gateway; only object storage (authenticated) and the image mirrors are not.
+# bound to the VM's loopback (only the image mirrors are not, for builders), and the
+# platform's network policy on each node (services/api/egress.go) keeps app, build and
+# database containers from the VM's own addresses and from the Mac's loopback behind
+# Lima's host gateway. Databases reach object storage through their node's storage
+# relay (services/api/storage_relay.go), with credentials.
 name: tarmac
 
 services:
@@ -65,7 +68,7 @@ services:
     # Each bucket (a workspace's, say) needs volumes of its own: keep them small, and let
     # the count follow the free disk (the defaults, 30GB and 8, fit only a few buckets).
     command: ["server", "-s3", "-dir=/data", "-ip.bind=0.0.0.0", "-master.volumeSizeLimitMB=512", "-volume.max=0"]
-    ports: ["8333:8333", "127.0.0.1:9333:9333"] # 8333 is reachable by database containers (archives), and needs credentials
+    ports: ["127.0.0.1:8333:8333", "127.0.0.1:9333:9333"] # databases' archives come through the storage relay
     volumes: [s3:/data]
 
   # The KMS: holds the master key that wraps each workspace's data key (crypto.go).

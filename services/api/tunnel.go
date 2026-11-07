@@ -7,6 +7,12 @@
 //   - object storage for the nodes: a reverse forward to it, which socat on the SSH host
 //     relays to the nodes' network ("relay"), for databases' point-in-time archives.
 //
+// The relays listen on the SSH host's address on the nodes' network, which the nodes'
+// Docker daemons and storage relays need; they can't tell a node from the containers on
+// it (container traffic leaves a node with its address), so each node's network policy
+// (egress.go) is what keeps containers from them, and from the SSH host's loopback
+// behind Lima's host gateway.
+//
 // In production the nodes would sit on a private network with the control plane, and
 // none of this would be needed; it's what makes a home lab of two Macs work. Waiting for
 // the nodes to answer is in nodes_wait.go.

@@ -37,7 +37,9 @@ func hostPortAddr(n *node, port int) string {
 }
 
 // publishIP is the address a node publishes app ports on: loopback here; on a remote
-// node, its address on the SSH host's VM network, which the SOCKS proxy reaches.
+// node, its address on the SSH host's VM network, which the SOCKS proxy reaches. The
+// node's network policy (egress.go) keeps containers, on that node or any other, from
+// reaching them there.
 func publishIP(n *node) string {
 	if n.remote() {
 		return n.Address

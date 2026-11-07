@@ -19,6 +19,9 @@ type NodeInfo struct {
 	ReservedMB int    `json:"reserved_mb"`
 	Containers int    `json:"containers"`
 	Default    bool   `json:"default_cluster"`
+	// NetworkPolicy is "ok" once its containers are kept from the node and the platform
+	// (egress.go), else what's wrong.
+	NetworkPolicy string `json:"network_policy"`
 }
 
 // nodeInfos describes every node, the local one first.
@@ -26,7 +29,7 @@ func nodeInfos() []NodeInfo {
 	var out []NodeInfo
 	for _, n := range fleet.all() {
 		info := NodeInfo{ID: n.ID, Cluster: n.Cluster, Up: n.up.Load(), Address: n.Address, CPUs: n.CPUs, MemoryMB: n.MemoryMB,
-			ReservedMB: fleet.load(n), Default: n.Cluster == fleet.defaultCluster}
+			ReservedMB: fleet.load(n), Default: n.Cluster == fleet.defaultCluster, NetworkPolicy: nodePolicies.status(n.ID)}
 		info.Containers = info.ReservedMB / 512
 		out = append(out, info)
 	}

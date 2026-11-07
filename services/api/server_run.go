@@ -39,6 +39,7 @@ func (s *server) startFleet(ctx context.Context) {
 		fatal("nodes", err)
 	}
 	fleet.onReturn = s.fenceReturning // before anything checks the nodes
+	go s.runNetworkPolicy()           // what containers on the nodes may reach (egress.go)
 	go s.runTunnel()
 	waitForNodes(20 * time.Second)
 	go s.runFleet()
@@ -64,6 +65,7 @@ func (s *server) startBackgroundWork(ctx context.Context) {
 	go s.listenChanges()
 	go s.rebindPorts()
 	go s.recreateArgvPasswords()
+	go s.recreateForStorageNetwork()
 }
 
 // listenAndServe registers the routes and serves them on API_ADDR until serving
@@ -99,6 +101,10 @@ func (s *server) health(ctx context.Context) (checks map[string]string, healthy 
 		if !n.up.Load() {
 			checks["node "+n.ID] = "unreachable: commands for it wait up to " + nodeWait.String() + " for it to return"
 		}
+	}
+	// What containers on each node may reach: without the policy, the platform itself.
+	for _, n := range fleet.all() {
+		checks["network policy "+n.ID] = nodePolicies.status(n.ID)
 	}
 	if len(fleet.remoteNodes()) > 0 {
 		checks["tunnel"] = "ok"

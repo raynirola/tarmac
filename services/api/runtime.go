@@ -179,6 +179,10 @@ type InstanceSpec struct {
 	MemoryMB   int      // 0: no limit
 	ExtraHosts []string // host:address entries for its /etc/hosts
 	NoRestart  bool     // Start: leave it stopped if it exits (temporary instances)
+
+	// ExtraNetworks are more networks it joins beside Network, without aliases: the
+	// storage network, for a database that archives (storage_relay.go).
+	ExtraNetworks []string
 }
 
 // Mount is a volume an instance mounts, and where.

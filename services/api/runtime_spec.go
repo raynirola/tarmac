@@ -91,6 +91,9 @@ func (spec InstanceSpec) create() (containerCreate, error) {
 	if spec.Network != "" {
 		h.NetworkMode = spec.Network
 		c.NetworkingConfig = &networkingConfig{EndpointsConfig: map[string]endpointConfig{spec.Network: {Aliases: spec.Aliases}}}
+		for _, extra := range spec.ExtraNetworks {
+			c.NetworkingConfig.EndpointsConfig[extra] = endpointConfig{}
+		}
 	}
 	if p := spec.Publish; p != nil {
 		port := strconv.Itoa(p.Port) + "/tcp"
@@ -163,6 +166,9 @@ func (spec InstanceSpec) args() []string {
 	}
 	for _, a := range spec.Aliases {
 		args = append(args, "--network-alias", a)
+	}
+	for _, extra := range spec.ExtraNetworks {
+		args = append(args, "--network", extra)
 	}
 	if spec.EnvFile != "" {
 		args = append(args, "--env-file", spec.EnvFile)

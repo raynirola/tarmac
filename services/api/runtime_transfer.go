@@ -3,6 +3,11 @@
 // layers it lacks; or, without it, as a whole-image copy, docker save into docker load.
 // The registry's garbage collection is in registry_gc.go; deciding when an image needs
 // sending is ensureImage (nodes_images.go).
+//
+// The registry has no accounts: it's reachable only from this host's loopback and,
+// through the tunnel, from the nodes themselves, never from containers (each node's
+// network policy, egress.go). Nodes pull by digest, so even a tag changed between the
+// push and the pull can't swap the image.
 
 package main
 
@@ -10,10 +15,12 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -44,8 +51,9 @@ const (
 	registryTimeout = 5 * time.Minute
 )
 
-// transferViaRegistry pushes an image here to the registry and has node n pull it,
-// leaving it under its own name only. Garbage collection waits while it runs.
+// transferViaRegistry pushes an image here to the registry and has node n pull it by
+// the digest the push stored, so a tag changed in between can't swap the image, leaving
+// it under its own name only. Garbage collection waits while it runs.
 func transferViaRegistry(ctx context.Context, n *node, image string) error {
 	ref := registryHere + "/" + image
 	registryMu.RLock() // not while the registry collects garbage (registry_gc.go)
@@ -59,20 +67,47 @@ func transferViaRegistry(ctx context.Context, n *node, image string) error {
 	if _, err := dockerOutput(pctx, "push", "--quiet", ref); err != nil { // layers it has are skipped
 		return fmt.Errorf("pushing %s: %w", image, err)
 	}
+	digests, err := dockerOutput(here, "image", "inspect", "--format", "{{json .RepoDigests}}", ref)
+	if err != nil {
+		return fmt.Errorf("pushing %s: %w", image, err)
+	}
+	pinned := pushedDigest(digests, ref)
+	if pinned == "" {
+		return fmt.Errorf("pushing %s: the registry returned no digest", image)
+	}
 	there := withNode(ctx, n)
 	if err := ensureRegistryRelay(there); err != nil {
 		return fmt.Errorf("preparing to send %s: %w", image, err)
 	}
 	gctx, cancel2 := context.WithTimeout(there, registryTimeout)
 	defer cancel2()
-	if _, err := dockerOutput(gctx, "pull", "--quiet", ref); err != nil {
+	if _, err := dockerOutput(gctx, "pull", "--quiet", pinned); err != nil {
 		return fmt.Errorf("receiving %s: %w", image, err)
 	}
-	if err := docker(there, io.Discard, "tag", ref, image); err != nil {
+	if err := docker(there, io.Discard, "tag", pinned, image); err != nil {
 		return err
 	}
-	docker(there, io.Discard, "rmi", ref) // it stays under its own name only
+	docker(there, io.Discard, "rmi", pinned) // it stays under its own name only
 	return nil
+}
+
+// pushedDigest picks ref's repository@digest out of an image's RepoDigests (as JSON),
+// "" if it has none there.
+func pushedDigest(repoDigests, ref string) string {
+	var list []string
+	if json.Unmarshal([]byte(repoDigests), &list) != nil {
+		return ""
+	}
+	repo := ref
+	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
+		repo = ref[:i] // without the tag
+	}
+	for _, d := range list {
+		if strings.HasPrefix(d, repo+"@sha256:") {
+			return d
+		}
+	}
+	return ""
 }
 
 // ensureRegistryRelay runs a node's registry relay if it isn't running: its loopback

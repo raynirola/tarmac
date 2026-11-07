@@ -393,7 +393,8 @@ func caCmd([]string) error {
 	return nil
 }
 
-// nodesCmd lists the platform's nodes by cluster, with their capacity and load.
+// nodesCmd lists the platform's nodes by cluster, with their capacity and load, and
+// whether their containers are kept from the node and the platform.
 func nodesCmd(args []string) error {
 	var nodes []struct {
 		ID, Cluster, Address string
@@ -402,13 +403,15 @@ func nodesCmd(args []string) error {
 		MemoryMB             int `json:"memory_mb"`
 		ReservedMB           int `json:"reserved_mb"`
 		Containers           int
-		Default              bool `json:"default_cluster"`
+		Default              bool   `json:"default_cluster"`
+		NetworkPolicy        string `json:"network_policy"`
 	}
 	if err := getJSON("/v1/nodes", &nodes); err != nil {
 		return err
 	}
 	tw := table()
-	fmt.Fprintln(tw, "NODE\tCLUSTER\tSTATUS\tCPUS\tMEMORY\tRESERVED\tCONTAINERS")
+	fmt.Fprintln(tw, "NODE\tCLUSTER\tSTATUS\tCPUS\tMEMORY\tRESERVED\tCONTAINERS\tISOLATED")
+	var notes []string
 	for _, n := range nodes {
 		status, cluster := "up", n.Cluster
 		if !n.Up {
@@ -421,7 +424,19 @@ func nodesCmd(args []string) error {
 		if n.MemoryMB > 0 {
 			mem, cpus = fmt.Sprintf("%.1f GB", float64(n.MemoryMB)/1024), fmt.Sprint(n.CPUs)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%.1f GB\t%d\n", n.ID, cluster, status, cpus, mem, float64(n.ReservedMB)/1024, n.Containers)
+		isolated := "yes"
+		if n.NetworkPolicy == "" { // an older API
+			isolated = "-"
+		} else if n.NetworkPolicy != "ok" {
+			isolated = "no"
+			notes = append(notes, fmt.Sprintf("%s: network policy %s", n.ID, n.NetworkPolicy))
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%.1f GB\t%d\t%s\n", n.ID, cluster, status, cpus, mem, float64(n.ReservedMB)/1024, n.Containers, isolated)
 	}
+	defer func() {
+		for _, note := range notes {
+			fmt.Println(note)
+		}
+	}()
 	return tw.Flush()
 }

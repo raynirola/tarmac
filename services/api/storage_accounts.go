@@ -1,6 +1,7 @@
-// Object storage accounts. With S3_ACCESS_KEY and S3_SECRET_KEY set, the platform's own
-// requests are signed with them (an admin account it creates in the store), and the store
-// stops accepting anonymous requests. Each workspace gets its own bucket and an account
+// Object storage accounts. S3_ACCESS_KEY and S3_SECRET_KEY are required (unless
+// S3_ALLOW_ANONYMOUS=true, for development): the platform's own requests are signed with
+// them (an admin account it creates in the store), and the store stops accepting
+// anonymous requests. Each workspace gets its own bucket and an account
 // that can only reach it, which its databases' point-in-time archives use: a database
 // container (which its owner can run commands in) never holds credentials that reach
 // another workspace's data, or the platform's backups and source archives.
@@ -57,6 +58,19 @@ func platformStorageCredentials() *s3Credentials {
 		return nil
 	}
 	return &s3Credentials{AccessKey: ak, SecretKey: sk}
+}
+
+// anonymousStorageAllowed is nil when the operator opted into anonymous object storage
+// for development (S3_ALLOW_ANONYMOUS=true); otherwise it's why the platform won't
+// start without S3_ACCESS_KEY and S3_SECRET_KEY: until the store has an account, it
+// takes anonymous requests, so anyone who reaches it could change or delete every
+// workspace's backups and source archives.
+func anonymousStorageAllowed() error {
+	if strings.EqualFold(os.Getenv("S3_ALLOW_ANONYMOUS"), "true") {
+		return nil
+	}
+	return errors.New("S3_ACCESS_KEY and S3_SECRET_KEY must be set (`just bootstrap` generates them in .env); " +
+		"S3_ALLOW_ANONYMOUS=true runs with anonymous object storage, for development only")
 }
 
 // ensurePlatformAccount makes (or updates) the platform's admin account. Once the store

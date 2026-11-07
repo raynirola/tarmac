@@ -10,8 +10,9 @@ import (
 	"strings"
 )
 
-// ensureNetworkOn creates a network with create's settings (and tarmac's label) on its
-// node, unless one of that name is already there.
+// ensureNetworkOn creates a network with create's settings (and tarmac's environment
+// label, unless create has labels of its own) on its node, unless one of that name is
+// already there.
 func ensureNetworkOn(ctx context.Context, name string, create map[string]any) error {
 	n := nodeFor(ctx, name)
 	return onNode(ctx, n, func(c *engineClient) error {
@@ -19,7 +20,9 @@ func ensureNetworkOn(ctx context.Context, name string, create map[string]any) er
 			return nil
 		}
 		create["Name"] = name
-		create["Labels"] = map[string]string{"tarmac.network": "environment"}
+		if create["Labels"] == nil {
+			create["Labels"] = map[string]string{"tarmac.network": "environment"}
+		}
 		err := c.Call(ctx, http.MethodPost, "/networks/create", nil, create, nil)
 		if isEngineStatus(err, http.StatusConflict) || (err != nil && strings.Contains(err.Error(), "already exists")) {
 			return nil

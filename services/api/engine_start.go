@@ -26,6 +26,7 @@ type engineLaunch struct {
 	settings   map[string]string // the effective settings; nil for an engine without any
 	recovering *recovery         // set on a point-in-time restore's first start
 	ready      time.Duration     // how long the server may take to accept connections
+	storage    bool              // it reaches object storage (point-in-time archiving)
 }
 
 // startEngine runs the engine's container on the environment's private network under
@@ -85,6 +86,8 @@ func (s *server) engineLaunchFor(ctx context.Context, svc Service) (engineLaunch
 	if l.recovering != nil { // fetching a base backup and replaying the log can take a while
 		l.ready = recoveryTimeout
 	}
+	_, pit := pointInTime(svc)
+	l.storage = pit && svc.PITR
 	return l, nil
 }
 
@@ -92,6 +95,13 @@ func (s *server) engineLaunchFor(ctx context.Context, svc Service) (engineLaunch
 // five tries), records it, and sets it up (setUpStartedEngine).
 func (s *server) runEngineContainer(ctx context.Context, svc Service, l engineLaunch, n *node, envFile string, used map[int]bool) error {
 	container := engineContainer(svc)
+	storageHosts := ""
+	if l.storage { // archiving: on the node's storage network too, which reaches object storage
+		var err error
+		if storageHosts, err = ensureStorageAccess(ctx, n); err != nil {
+			return infra(fmt.Errorf("point-in-time archiving: %w", err))
+		}
+	}
 	runErr := errors.New("no free host port")
 	for range 5 {
 		port := engineHostPortMin + rand.IntN(engineHostPortMax-engineHostPortMin+1)
@@ -104,9 +114,13 @@ func (s *server) runEngineContainer(ctx context.Context, svc Service, l engineLa
 			Labels: []string{"tarmac.service=" + svc.ID, "tarmac.engine=" + svc.Engine},
 			Mounts: []Mount{{Volume: engineVolume(svc), Path: l.spec.DataDir}},
 			// For tools and tunnels, not other containers: loopback here; a remote node's own
-			// address, which only the platform reaches (through the SOCKS proxy).
+			// address, which only the platform reaches (through the SOCKS proxy): the node's
+			// network policy keeps containers from it (egress.go).
 			Publish: &Publish{HostIP: publishIP(n), HostPort: port, Port: l.spec.Port},
 			CPU:     cpu, MemoryMB: mem, ExtraHosts: l.spec.ExtraHosts}
+		if storageHosts != "" {
+			withStorageAccess(&inst, storageHosts)
+		}
 		var out bytes.Buffer
 		if runErr = runner.Start(ctx, inst, &out); runErr == nil {
 			opNote(ctx, "started")
