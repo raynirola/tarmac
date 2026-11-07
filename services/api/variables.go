@@ -439,7 +439,8 @@ func writeEnvFile(env map[string]string) (path string, cleanup func(), err error
 var multilineEnv sync.Map
 
 // withMultilineEnv adds -e KEY after each --env-file whose file left values out, and
-// returns those values as environment entries for the docker client to pass on.
+// returns those values as environment entries for the docker client to pass on (or,
+// under a name the client reads itself, passes them in place: passEnv).
 func withMultilineEnv(args []string) ([]string, []string) {
 	var env []string
 	for i := 0; i+1 < len(args); i++ {
@@ -453,7 +454,11 @@ func withMultilineEnv(args []string) ([]string, []string) {
 		vals := m.(map[string]string)
 		extra := make([]string, 0, 2*len(vals))
 		for _, k := range slices.Sorted(maps.Keys(vals)) {
-			extra, env = append(extra, "-e", k), append(env, k+"="+vals[k])
+			flags, kv := passEnv(k, vals[k])
+			extra = append(extra, flags...)
+			if kv != "" {
+				env = append(env, kv)
+			}
 		}
 		args = slices.Insert(slices.Clone(args), i+2, extra...)
 		i += 1 + len(extra)

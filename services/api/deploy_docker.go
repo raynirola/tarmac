@@ -17,9 +17,14 @@ import (
 // If the link to its node drops (the tunnel reconnecting), it waits for the node and
 // tries again, twice at most.
 func docker(ctx context.Context, out io.Writer, args ...string) error {
+	return dockerPassing(ctx, out, nil, args...)
+}
+
+// dockerPassing is docker with values the command passes on by name (dockerCmdEnv).
+func dockerPassing(ctx context.Context, out io.Writer, passed []string, args ...string) error {
 	for attempt := 0; ; attempt++ {
 		var tail tailBuffer
-		cmd := dockerCmd(ctx, args...)
+		cmd := dockerCmdEnv(ctx, passed, args...)
 		cmd.Stdout, cmd.Stderr = io.MultiWriter(out, &tail), io.MultiWriter(out, &tail)
 		err := cmd.Run()
 		if err == nil || attempt == 2 || !isNodeConnError(tail.String()) {

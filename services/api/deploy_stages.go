@@ -163,7 +163,7 @@ func (s *server) buildDeploySource(ctx context.Context, d Deployment, svc Servic
 	if err != nil {
 		return "", err
 	}
-	runtime, err := s.build(ctx, image, src, buildEnv, svc.env.project.WorkspaceID, svc.env.project.ID, log)
+	runtime, err := s.build(ctx, image, src, buildEnv, svc.env.project.WorkspaceID, svc.env.ID, log)
 	if err != nil {
 		return "", fmt.Errorf("build: %w", err)
 	}

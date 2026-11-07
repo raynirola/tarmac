@@ -93,6 +93,7 @@ func ensureArchiverImage(ctx context.Context, pit engines.PointInTime, version s
 	slog.Info("building the point-in-time archiver image", "image", image)
 	var out bytes.Buffer
 	cmd := exec.CommandContext(ctx, "docker", "build", "-t", image, "-")
+	cmd.Env = toolEnv("") // not the API's own (toolenv.go)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(dockerfile), &out, &out
 	if err := cmd.Run(); err != nil {
 		tail := out.String()

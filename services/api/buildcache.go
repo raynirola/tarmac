@@ -4,10 +4,11 @@
 //   - Isolation: Railpack's cache directories (npm, pip, composer, .next/cache, apt...)
 //     are BuildKit cache mounts named in the build plan, and those names are global to
 //     the builder, so every app would share one npm cache, and a build could plant files
-//     another workspace's build then uses. The plan's cache names are prefixed with the
-//     project ID, so a project's environments and previews share warm caches and nothing
-//     else does. (Cache mounts a user's own Dockerfile declares keep their names, but
-//     each workspace builds in its own builder, builders.go.)
+//     another's build then uses. Each environment builds in its own builder
+//     (builders.go), so its caches, including mounts a user's own Dockerfile declares,
+//     are its own: a PR preview or a development environment can't poison what a
+//     production build reads. The plan's cache names are also prefixed with the
+//     environment's ID.
 //   - Limits: build cache older than a week is dropped, and its total is capped at
 //     BUILD_CACHE_MAX (default 10GB). Old deployments' images are deleted, keeping what's
 //     live or in flight and each service's latest few, for rollbacks.
@@ -37,6 +38,30 @@ const keepImages = 5
 
 // scopeCaches renames a Railpack plan's caches to scope-name, and the steps' references.
 func scopeCaches(planPath, scope string) error {
+	rename := func(name string) string { return scope + "-" + name }
+	return editPlan(planPath, func(plan map[string]any) {
+		if caches, ok := plan["caches"].(map[string]any); ok {
+			scoped := make(map[string]any, len(caches))
+			for name, c := range caches {
+				scoped[rename(name)] = c
+			}
+			plan["caches"] = scoped
+		}
+		steps, _ := plan["steps"].([]any)
+		for _, st := range steps {
+			step, _ := st.(map[string]any)
+			names, _ := step["caches"].([]any)
+			for i, n := range names {
+				if name, ok := n.(string); ok {
+					names[i] = rename(name)
+				}
+			}
+		}
+	})
+}
+
+// editPlan reads the Railpack plan at planPath, changes it with edit, and writes it back.
+func editPlan(planPath string, edit func(plan map[string]any)) error {
 	b, err := os.ReadFile(planPath)
 	if err != nil {
 		return err
@@ -45,24 +70,7 @@ func scopeCaches(planPath, scope string) error {
 	if err := json.Unmarshal(b, &plan); err != nil {
 		return err
 	}
-	rename := func(name string) string { return scope + "-" + name }
-	if caches, ok := plan["caches"].(map[string]any); ok {
-		scoped := make(map[string]any, len(caches))
-		for name, c := range caches {
-			scoped[rename(name)] = c
-		}
-		plan["caches"] = scoped
-	}
-	steps, _ := plan["steps"].([]any)
-	for _, st := range steps {
-		step, _ := st.(map[string]any)
-		names, _ := step["caches"].([]any)
-		for i, n := range names {
-			if name, ok := n.(string); ok {
-				names[i] = rename(name)
-			}
-		}
-	}
+	edit(plan)
 	out, err := json.Marshal(plan)
 	if err != nil {
 		return err

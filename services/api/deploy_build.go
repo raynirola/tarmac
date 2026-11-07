@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/csv"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"tarmac/api/engines"
@@ -51,13 +53,14 @@ func (s *server) buildConfig(ctx context.Context, svc Service, vars map[string]s
 	return config, nil
 }
 
-// build makes image from src with the workspace's own builder: with the app's
-// Dockerfile if it has one, otherwise with a Railpack plan (language auto-detection)
-// fed to BuildKit. config holds the build's KEY=value variables; cacheScope (the
-// project) names its Railpack caches. It returns what the image runs (icons.go), which
-// may be empty, and with Railpack is returned even if the build fails.
-func (s *server) build(ctx context.Context, image, src string, config []string, wsID, cacheScope string, log deployLog) (string, error) {
-	builder, err := ensureBuilder(ctx, wsID)
+// build makes image from src with the environment's own builder (builders.go): with the
+// app's Dockerfile if it has one, otherwise with a Railpack plan (language
+// auto-detection) fed to BuildKit. config holds the build's KEY=value variables; the
+// environment also names its Railpack caches, so a preview's or another environment's
+// build never writes a cache this one reads. It returns what the image runs (icons.go),
+// which may be empty, and with Railpack is returned even if the build fails.
+func (s *server) build(ctx context.Context, image, src string, config []string, wsID, envID string, log deployLog) (string, error) {
+	builder, err := ensureBuilder(ctx, wsID, envID)
 	if err != nil {
 		return "", err
 	}
@@ -70,7 +73,7 @@ func (s *server) build(ctx context.Context, image, src string, config []string, 
 	if err != nil {
 		return "", err
 	}
-	if err := scopeCaches(plan, cacheScope); err != nil {
+	if err := scopeCaches(plan, envID); err != nil {
 		return "", fmt.Errorf("railpack plan: %w", err)
 	}
 	log.step("building image")
@@ -100,20 +103,31 @@ func (s *server) railpackPrepare(ctx context.Context, src string, config []strin
 	plan, info := filepath.Join(src, "railpack-plan.json"), filepath.Join(src, "railpack-info.json")
 	// Variables go to Railpack by name (--env KEY), their values in its environment, so
 	// secrets never show in a process listing; it reads them from there.
+	// Railpack runs with the platform's minimal environment (toolEnv), never the API's
+	// own. A variable under a name Railpack or its tools read for themselves (PATH,
+	// HTTPS_PROXY...) stays out of it: the plan lists it as a secret afterwards, so the
+	// build still gets it.
 	args := []string{"prepare", src, "--plan-out", plan, "--info-out", info, "--error-missing-start"}
-	env := append(os.Environ(), "NO_COLOR=1")
+	var passed, withheld []string
 	for _, kv := range config {
-		k, v, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(k, "RAILPACK_") {
-			log.step("build config: %s=%s", k, v)
+		k, _, _ := strings.Cut(kv, "=")
+		if toolReservedKey(k) {
+			withheld = append(withheld, k)
+			continue
 		}
-		args, env = append(args, "--env", k), append(env, kv)
+		args, passed = append(args, "--env", k), append(passed, kv)
+	}
+	if knobs := railpackKnobs(config); len(knobs) > 0 {
+		log.step("build config: %s", strings.Join(knobs, ", ")) // names only: values may be secret
 	}
 	cmd := exec.CommandContext(ctx, s.railpack, args...)
-	cmd.Env = env
+	cmd.Env = append(toolEnv("", passed...), "NO_COLOR=1")
 	cmd.Stdout, cmd.Stderr = log, log
 	if err := cmd.Run(); err != nil {
 		return "", "", fmt.Errorf("railpack: %w", err)
+	}
+	if err := declareSecrets(plan, withheld); err != nil {
+		return "", "", fmt.Errorf("railpack plan: %w", err)
 	}
 	runtime = runtimeFromInfo(info)
 	if runtime != "" {
@@ -129,28 +143,90 @@ func railpackBuild(ctx context.Context, builder, image, src, plan string, config
 	// baked in one environment's values (e.g. Laravel's config cache) would be reused in
 	// another's build. Railpack's frontend uses the hash to invalidate those layers.
 	secretsHash := sha256.Sum256([]byte(strings.Join(config, "\n")))
+	// Railpack plans read the variables given to prepare as BuildKit secrets. Each is
+	// read from a private file, so no value is in buildx's arguments or its environment,
+	// which is the platform's minimal one (toolEnv).
+	secrets, cleanup, err := writeBuildSecrets(config)
+	if err != nil {
+		return infra(fmt.Errorf("writing build secrets: %w", err))
+	}
+	defer cleanup()
 	build := exec.CommandContext(ctx, "docker", "buildx", "build", "--builder", builder, "--progress=plain",
 		"--build-arg", "BUILDKIT_SYNTAX="+railpackFrontend,
 		"--build-arg", "secrets-hash="+hex.EncodeToString(secretsHash[:]),
 		"-f", plan, "-t", image, "--load")
-	// Railpack plans read the variables given to prepare as BuildKit secrets.
-	build.Env = os.Environ()
-	for _, kv := range config {
-		k, _, _ := strings.Cut(kv, "=")
-		build.Args = append(build.Args, "--secret", "id="+k+",env="+k)
-		build.Env = append(build.Env, kv)
-	}
-	build.Args = append(build.Args, src)
+	build.Env = toolEnv("")
+	build.Args = append(append(build.Args, secrets...), src)
 	counter := newCacheCounter()
 	shown := newBuildOutput(log)
 	out := io.MultiWriter(shown, counter)
 	build.Stdout, build.Stderr = out, out
-	err := build.Run()
+	err = build.Run()
 	shown.Flush()
 	if line := cacheLine(counter); line != "" && err == nil {
 		log.step("%s", line)
 	}
 	return err
+}
+
+// writeBuildSecrets writes each of config's KEY=value variables to its own private file
+// (0600, in a directory only the API can read) and returns buildx's --secret options
+// for them, with a cleanup that removes the files.
+func writeBuildSecrets(config []string) (args []string, cleanup func(), err error) {
+	dir, err := os.MkdirTemp("", "tarmac-build-secrets-*")
+	if err != nil {
+		return nil, nil, err
+	}
+	cleanup = func() { os.RemoveAll(dir) }
+	for i, kv := range config {
+		k, v, _ := strings.Cut(kv, "=")
+		path := filepath.Join(dir, strconv.Itoa(i))
+		if err := os.WriteFile(path, []byte(v), 0o600); err != nil {
+			cleanup()
+			return nil, nil, err
+		}
+		args = append(args, "--secret", secretSpec(k, path))
+	}
+	return args, cleanup, nil
+}
+
+// secretSpec is buildx's --secret value for a secret read from a file. buildx reads it
+// as one CSV record, so the fields are quoted where they need it.
+func secretSpec(id, path string) string {
+	var b strings.Builder
+	w := csv.NewWriter(&b)
+	w.Write([]string{"id=" + id, "src=" + path})
+	w.Flush()
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+// railpackKnobs are the names of config's Railpack settings (RAILPACK_*), which the
+// build log lists so a user sees which ones took effect.
+func railpackKnobs(config []string) []string {
+	var names []string
+	for _, kv := range config {
+		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "RAILPACK_") {
+			names = append(names, k)
+		}
+	}
+	return names
+}
+
+// declareSecrets adds names to the secrets a Railpack plan's steps can read: variables
+// kept out of Railpack's environment (railpackPrepare) that the build still needs.
+func declareSecrets(planPath string, names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	return editPlan(planPath, func(plan map[string]any) {
+		have, _ := plan["secrets"].([]any)
+		for _, n := range names {
+			if !slices.Contains(have, any(n)) {
+				have = append(have, n)
+			}
+		}
+		plan["secrets"] = have
+	})
 }
 
 // buildOutput passes a build's output on to the deployment's log line by line, leaving
