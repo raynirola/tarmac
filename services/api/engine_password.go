@@ -1,6 +1,6 @@
 // Rotating a database's password: setting the new one on the server (live, for engines
 // that can; by a restart for those that read it only when they start), saving it, then
-// updating everything that uses it: read replicas and linked services. How each engine
+// updating everything that uses it: read replicas and the services that use it. How each engine
 // takes a new password is a passwordChanger.
 
 package main
@@ -103,7 +103,7 @@ func (keyValuePassword) setPassword(_ context.Context, svc Service, _ string) er
 func (keyValuePassword) live() bool { return false }
 
 // rotatePassword gives a database a new password, then everything that uses it: read
-// replicas (their streaming connection) and linked services (redeployed with the new
+// replicas (their streaming connection) and the services that use it (redeployed with the new
 // variables). Postgres, MySQL and MongoDB change it live, so connections opened with the
 // old one keep working until they close; Redis and Valkey, whose password is in the
 // server's arguments, restart with the new one (a few seconds).
@@ -126,7 +126,7 @@ func (s *server) rotatePassword(ctx context.Context, svc Service) error {
 	if err := setReplicaPasswords(ctx, svc, password); err != nil {
 		return err
 	}
-	return s.releaseLinkedToEngine(ctx, svc, "the password of "+svc.Name+" changed")
+	return s.releaseUsersOfEngine(ctx, svc, "the password of "+svc.Name+" changed")
 }
 
 // saveRotatedPassword stores svc's credentials with password in place of the old one,

@@ -1,5 +1,5 @@
 // Connection pooling: `tarmac db set db pooling=on` runs PgBouncer next to a Postgres
-// database, at <name>-pooler on the environment's network, and gives linked services
+// database, at <name>-pooler on the environment's network, and gives the services that use it
 // DATABASE_POOL_URL (DATABASE_URL stays direct, for migrations and session features).
 // The pooler follows the database: started when it's ready or its settings change,
 // recreated on a failover or restart (it finds the primary by name), removed with it.
@@ -39,7 +39,7 @@ func poolingOn(svc Service) bool {
 }
 
 // syncPooler makes the pooler match the database's settings: running (recreated, so a
-// changed mode or size applies) or gone. It reports whether linked services' variables
+// changed mode or size applies) or gone. It reports whether the variables of the services that use it
 // changed (pooling turned on or off).
 func (s *server) syncPooler(ctx context.Context, svc Service) (changed bool, err error) {
 	e, ok := engines.Get(svc.Engine)
@@ -147,12 +147,12 @@ func labelledNames(ctx context.Context, label string) []string {
 	return names
 }
 
-// syncPoolerAndUsers syncs the pooler and, if linked services' variables changed,
+// syncPoolerAndUsers syncs the pooler and, if the variables of the services that use it changed,
 // redeploys them.
 func (s *server) syncPoolerAndUsers(ctx context.Context, svc Service) error {
 	changed, err := s.syncPooler(ctx, svc)
 	if err != nil || !changed {
 		return err
 	}
-	return s.releaseLinkedToEngine(ctx, svc, "connection pooling of "+svc.Name+" changed")
+	return s.releaseUsersOfEngine(ctx, svc, "connection pooling of "+svc.Name+" changed")
 }

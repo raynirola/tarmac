@@ -43,7 +43,6 @@ var apiDocs = map[string]apiDoc{
 	svcDoc("POST", "/{service}/scale"):        {Summary: "Set the replica count, in place", Request: struct{ Replicas int }{}, Response: Service{}},
 	svcDoc("GET", "/{service}/variables"):     {Summary: "List the variables a service gets, with where each comes from", Response: []EnvVar{}},
 	svcDoc("PATCH", "/{service}/variables"):   {Summary: "Set and unset a service's variables; live services it affects redeploy", Request: variablesRequest{}},
-	svcDoc("POST", "/{service}/links"):        {Summary: "Link a database, cache, queue or bucket: its variables are injected", Request: struct{ Target, Prefix string }{}},
 	svcDoc("GET", "/{service}/backups"):       {Summary: "List a database's backups", Response: []Backup{}},
 	svcDoc("POST", "/{service}/backups"):      {Summary: "Back up a database now", Response: Backup{}},
 	svcDoc("GET", "/{service}/metrics"):       {Summary: "CPU, memory, requests, p95 latency and 5xx per step", Response: []MetricPoint{}, Query: []string{"minutes"}},
@@ -106,6 +105,12 @@ type createServiceRequest struct {
 	PreDeploy       string `json:"pre_deploy,omitempty"`
 	Schedule        string `json:"schedule,omitempty"`
 	HealthcheckPath string `json:"healthcheck_path,omitempty"`
+	// Engines only: a starting size, and which variables to add to the environment as
+	// references (${{name.KEY}}); all when left out, none when empty.
+	CPULimit        float64  `json:"cpu_limit,omitempty"`
+	MemoryLimitMB   int      `json:"memory_limit_mb,omitempty"`
+	BackupRetention int      `json:"backup_retention,omitempty"`
+	EnvVariables    []string `json:"env_variables,omitempty"`
 }
 
 // variablesRequest is the body of PATCH .../variables (handleUpdateVariables).

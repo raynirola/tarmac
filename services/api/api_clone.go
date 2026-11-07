@@ -35,9 +35,6 @@ func (s *server) cloneEnvironment(ctx context.Context, src, dst Environment, dat
 			clones[svc.ID] = c
 		}
 	}
-	if err := s.cloneLinks(ctx, svcs, clones); err != nil {
-		return err
-	}
 	for srcID, c := range clones {
 		if !c.engineBacked() {
 			continue
@@ -88,23 +85,4 @@ func (s *server) cloneService(ctx context.Context, dst Environment, svc Service)
 		}
 	}
 	return c, true, nil
-}
-
-// cloneLinks recreates the links between svcs among their clones (source service ID →
-// clone). Links to services that weren't cloned are dropped.
-func (s *server) cloneLinks(ctx context.Context, svcs []Service, clones map[string]Service) error {
-	for _, svc := range svcs {
-		links, err := s.links(ctx, svc)
-		if err != nil {
-			return err
-		}
-		for _, l := range links {
-			if t, ok := clones[l.target.ID]; ok {
-				if err := s.insertLink(ctx, clones[svc.ID].ID, t.ID, l.Prefix); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
 }

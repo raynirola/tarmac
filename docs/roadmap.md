@@ -26,9 +26,9 @@ The product's spine. Everything later hangs off it.
 
 - One built-in workspace (`default`). Multi-workspace waits for auth (Phase 4).
 - Projects → environments → services → deployments, all addressable by name.
-- Environments are named by users, with full CRUD: create, list, rename (URLs follow, nothing restarts), set the default, clone (services, variables and links, with fresh databases) and delete. Each project has one default environment, which gets the short URLs.
+- Environments are named by users, with full CRUD: create, list, rename (URLs follow, nothing restarts), set the default, clone (services and variables, with fresh databases) and delete. Each project has one default environment, which gets the short URLs.
 - Service types: **app** (HTTP, public URL), **worker** (no HTTP, must stay running), and engine-backed **database** / **cache** (Postgres, MySQL, Valkey).
-- Variables at three levels, project (shared) → environment → service, plus linked services and platform variables (`PORT`, `TARMAC_*`).
+- Variables at three levels, project (shared) → environment → service, plus platform variables, with `${{service.KEY}}` references (new databases add theirs to the environment) (`PORT`, `TARMAC_*`).
 - Private networking per environment: every service reaches the others by name (`postgres:5432`, `api:8080`).
 - A generated domain per app per environment (`web-shop.localhost`, `web-shop-staging.localhost`).
 - Deployments keep a configuration snapshot (variables, start command, pre-deploy). **Cancel**, **redeploy** and **rollback** (to an old image *and* its config).

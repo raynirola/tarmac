@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -56,20 +55,6 @@ func TestCloneRepoNeedsHTTPS(t *testing.T) {
 	}
 }
 
-// TestLinkChoices checks which services the link menus offer: databases an app hasn't
-// linked yet, and apps a database isn't linked to.
-func TestLinkChoices(t *testing.T) {
-	web := Service{Name: "web", Type: typeApp, Links: []Link{{Target: "db"}}}
-	all := []Service{web, {Name: "db", Engine: "postgres"}, {Name: "cache", Engine: "valkey"}, {Name: "worker", Type: typeWorker}}
-	if got := linkChoices(web, all); !slices.Equal(got, []string{"cache"}) {
-		t.Errorf("app: %v", got)
-	}
-	db := Service{Name: "db", Engine: "postgres", LinkedBy: []string{"web"}}
-	if got := linkChoices(db, all); !slices.Equal(got, []string{"worker"}) {
-		t.Errorf("database: %v", got)
-	}
-}
-
 // The pages render for an editor and a viewer: html/template only reports escaping
 // problems when a template first runs.
 func TestManagePagesRender(t *testing.T) {
@@ -79,10 +64,10 @@ func TestManagePagesRender(t *testing.T) {
 	p := Project{Name: "shop", Environments: []Environment{env, staging}}
 	live := &Deployment{ID: "d1", Status: statusLive, HasSource: true, CreatedAt: now}
 	app := Service{Name: "web", Type: typeApp, Status: statusLive, Project: "shop", Environment: "production", URL: "http://shop.localhost",
-		Live: live, Latest: live, Links: []Link{{Target: "db", Engine: "postgres", Prefix: "MAIN"}}, Domains: []string{"shop.localhost"},
+		Live: live, Latest: live, Domains: []string{"shop.localhost"},
 		Volumes: []Volume{{Path: "/data", CreatedAt: now}}, Replicas: 2, HealthcheckPath: "/up"}
 	db := Service{Name: "db", Type: "database", Engine: "postgres", Status: svcReady, Project: "shop", Environment: "production",
-		LinkedBy: []string{"web"}, ReadReplicas: 1, BackupSchedule: "0 3 * * *", BackupRetention: 7, ConnURL: "postgres://u:secret@127.0.0.1:5432/db",
+		UsedBy: []string{"web"}, ReadReplicas: 1, BackupSchedule: "0 3 * * *", BackupRetention: 7, ConnURL: "postgres://u:secret@127.0.0.1:5432/db",
 		Settings: map[string]string{"max_connections": "100"}, SettingDefs: []engines.Setting{{Key: "max_connections", Default: "100"}, {Key: "mode", Choices: []string{"a", "b"}}}}
 	vars := []kv{{"API_KEY", "it's \"quoted\""}, {"EMPTY", ""}}
 	for _, edit := range []bool{true, false} {
@@ -97,12 +82,12 @@ func TestManagePagesRender(t *testing.T) {
 				"Engines": engineChoices(), "Apps": []string{"web"}}},
 			"env (preview)": {envPage, map[string]any{"Project": p, "Env": staging}},
 			"app": {servicePage, map[string]any{"Svc": app, "OwnVars": vars, "Env": []EnvVar{{Key: "A", Value: "1", Raw: "${{db.X}}", Source: "service"}},
-				"LinkChoices": []string{"cache"}, "Deployments": []Deployment{*live}, "GitHub": true,
+				"Deployments": []Deployment{*live}, "GitHub": true,
 				"Alerts": []AlertRule{{ID: "a1", Metric: "cpu", Threshold: 80, WindowMinutes: 5, State: "ok"}}}},
 			"cron": {servicePage, map[string]any{"Svc": Service{Name: "nightly", Type: typeCron, Schedule: "0 3 * * *", Project: "shop", Environment: "production"}}},
 			"database": {servicePage, map[string]any{"Svc": db, "CanBackup": true, "MaskedURL": "postgres://u:••••••@127.0.0.1:5432/db",
 				"Backups": []Backup{{ID: "b1", Status: "completed", StartedAt: now}}, "Environments": p.Environments,
-				"Injects": []string{"DATABASE_URL"}, "LinkChoices": []string{"worker"}}},
+				"Injects": []string{"DATABASE_URL"}}},
 		}
 		live.Project, live.Environment, live.Service = "shop", "production", "web"
 		live.Git = &GitCommit{Repo: "acme/shop", SHA: "8c78e9f0aa", Branch: "main", Message: "remove route", Author: "ray"}

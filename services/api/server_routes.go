@@ -61,8 +61,6 @@ func (s *server) apiServiceRoutes(rt *router) {
 	rt.HandleFunc("DELETE "+serviceRoute, s.handleDeleteService)
 	rt.HandleFunc("GET "+serviceRoute+"/variables", s.handleGetVariables(scopeService))
 	rt.HandleFunc("PATCH "+serviceRoute+"/variables", s.handleUpdateVariables(scopeService))
-	rt.HandleFunc("POST "+serviceRoute+"/links", s.handleLink)
-	rt.HandleFunc("DELETE "+serviceRoute+"/links/{target}", s.handleUnlink)
 	rt.HandleFunc("POST "+serviceRoute+"/deployments", s.handleUpload)
 	rt.HandleFunc("GET "+serviceRoute+"/deployments", s.handleListDeployments)
 	rt.HandleFunc("POST "+serviceRoute+"/redeploy", s.handleRedeploy)

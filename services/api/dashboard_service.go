@@ -10,7 +10,6 @@ import (
 	"bytes"
 	"context"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -57,13 +56,9 @@ func (s *server) pageService(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, servicePage, data)
 }
 
-// servicePageNeighbours adds the services svc could be linked with, its project's
-// environments, and the ones that have a service of the same name, so switching
+// servicePageNeighbours adds its project's environments, and the ones that have a service of the same name, so switching
 // environment in the header lands on this service there. Failed lookups leave them out.
 func (s *server) servicePageNeighbours(r *http.Request, svc Service, data map[string]any) {
-	if all, err := s.listServices(r.Context(), svc.env); err == nil {
-		data["LinkChoices"] = linkChoices(svc, all)
-	}
 	p, err := s.getProject(r.Context(), svc.Project)
 	if err != nil {
 		return
@@ -81,26 +76,6 @@ func (s *server) servicePageNeighbours(r *http.Request, svc Service, data map[st
 		rows.Close()
 	}
 	data["AlsoIn"] = in
-}
-
-// linkChoices lists the services in svc's environment it could be linked with: for an
-// app, databases it isn't linked to; for a database, apps not linked to it.
-func linkChoices(svc Service, all []Service) []string {
-	linked := map[string]bool{}
-	for _, l := range svc.Links {
-		linked[l.Target] = true
-	}
-	for _, u := range svc.LinkedBy {
-		linked[u] = true
-	}
-	var out []string
-	for _, o := range all {
-		if o.Name != svc.Name && !linked[o.Name] && o.engineBacked() != svc.engineBacked() {
-			out = append(out, o.Name)
-		}
-	}
-	slices.Sort(out)
-	return out
 }
 
 // servicePageEngine adds what an engine-backed service's page shows: backups,

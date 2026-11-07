@@ -46,9 +46,9 @@ Workspace ─► Project ─► Environment ─► Service ─► Deployment
 - **`tarmac deploy`** uploads a folder (honoring `.gitignore`), builds it with its `Dockerfile` or with [Railpack](https://railpack.com) auto-detection (Node, Python, PHP/Laravel, Go, Ruby, ...), and switches traffic only once the new version answers HTTP. A failed deploy leaves the current one serving.
 - **Fail-safe deploys**: a deploy fails only because of the app (it doesn't build, crashes, or never answers HTTP). Deploys in flight when the API restarts or crashes are resumed, not failed; a container that vanishes or a node that doesn't answer is retried on a fresh placement; image copies to nodes are compressed, two at a time, and retried. Only one API runs per database (a second one refuses to start), and a tunnel left by a crashed API is cleaned up.
 - **Folder links**: `tarmac link -p shop -s web` remembers which project, environment and service a folder deploys to. It's stored in `~/.config/tarmac/links.json`, not in your repo.
-- **Variables at three levels**: project-wide (`--shared`), environment-wide (`--env-wide`) and per service. Later levels win, then linked databases, then platform variables (`PORT`, `TARMAC_PROJECT`, `TARMAC_ENVIRONMENT`, `TARMAC_SERVICE`, `TARMAC_PUBLIC_URL`, ...). Changing variables redeploys exactly the live services they affect, with no rebuild.
-- **Databases, caches, queues and storage**: Postgres, MySQL, MongoDB, Valkey (Redis-compatible), RabbitMQ, and SeaweedFS (S3-compatible, one bucket per service). Adding one from the dashboard puts its connection variables (`DATABASE_URL`, Laravel's `DB_*`, `MONGODB_URI`, `REDIS_*`, `AMQP_URL`, `AWS_*`/`S3_*`) in the environment as references (`DATABASE_URL=${{postgres.DATABASE_URL}}`), so every service there can use them; keys the environment already has are left alone. Builds get the PHP extensions the clients of every engine in the environment need. (`tarmac link` still injects them into one service, e.g. for a second database of a kind.)
-- **Variable references**: `MY_DB=${{postgres.DATABASE_URL}}` reads another service's variable (no link needed), and `${{shared.KEY}}` reads a project-wide one. A reference that can't be resolved fails the deploy with the reason, and the old version keeps serving.
+- **Variables at three levels**: project-wide (`--shared`), environment-wide (`--env-wide`) and per service. Later levels win, then platform variables (`PORT`, `TARMAC_PROJECT`, `TARMAC_ENVIRONMENT`, `TARMAC_SERVICE`, `TARMAC_PUBLIC_URL`, ...). Changing variables redeploys exactly the live services they affect, with no rebuild.
+- **Databases, caches, queues and storage**: Postgres, MySQL, MongoDB, Valkey (Redis-compatible), RabbitMQ, and SeaweedFS (S3-compatible, one bucket per service). Adding one (dashboard, `tarmac add` or the API) puts its connection variables (`DATABASE_URL`, Laravel's `DB_*`, `MONGODB_URI`, `REDIS_*`, `AMQP_URL`, `AWS_*`/`S3_*`) in the environment as references (`DATABASE_URL=${{postgres.DATABASE_URL}}`), so every service there can use them; keys the environment already has are left alone. Builds get the PHP extensions the clients of every engine in the environment need. Live services redeploy with them once it's ready, and again when what it offers changes (its password, replicas, pooling). For a second database of a kind, reference it under other names, e.g. `REPORTS_URL=${{reports.DATABASE_URL}}`.
+- **Variable references**: `MY_DB=${{postgres.DATABASE_URL}}` reads another service's variable, and `${{shared.KEY}}` reads a project-wide one. A reference that can't be resolved fails the deploy with the reason, and the old version keeps serving.
 - **Scheduled jobs**: `tarmac service create nightly --cron "0 3 * * *" --start "php artisan app:cleanup"`, then `tarmac deploy -s nightly`. Runs use the live image and config, never overlap, and keep their output (`tarmac runs`, `tarmac run` to run now). Schedules are UTC.
 - **Volumes**: `tarmac volume add /data --size 10` mounts a persistent directory from the next deploy, with a name and a size limit (`tarmac volume resize`). Usage is measured on every node inside the instance that mounts each volume (`du` over just that volume; a volume nothing runs with can't change, so keeps its reading), every two minutes for most, less often for volumes that are slow to walk (about 2% of the time spent measuring, at most 15 minutes apart), and every pass once a volume is 75% full. It's shown against the limit, which is soft: tarmac warns from 90% full, and sends a `volume.full` notification. Each environment lists its volumes, databases' included. Services with volumes stop the old deployment before starting the new one, so there are never two writers (a short outage), and restart it if the new one fails.
 - **Healthcheck paths**: `tarmac config set healthcheck /up` makes an app return 2xx/3xx there before traffic switches.
@@ -67,15 +67,15 @@ Workspace ─► Project ─► Environment ─► Service ─► Deployment
 - **Protected environments**: `tarmac env protect production` makes every deployment there, including variable-triggered redeploys, wait for `tarmac approve <id>` (or the dashboard's Approve button), and refuses deletes and restores until it's unprotected.
 - **Preview environments**: `tarmac preview pr-42 --from staging --ttl 48h` clones an environment that deletes itself, databases and all, when its lifetime ends.
 - **Database branching**: `--data` on `tarmac env clone` and `tarmac preview` gives each cloned Postgres or MySQL database a copy of its source's data, streamed straight across before it's reported ready (admins only, like restores).
-- **Promotion**: every upload's source is archived, so `tarmac promote <deployment> --to production` rebuilds exactly that code with production's config, and `tarmac rebuild` rebuilds in place (e.g. after linking a database that needs a PHP extension).
+- **Promotion**: every upload's source is archived, so `tarmac promote <deployment> --to production` rebuilds exactly that code with production's config, and `tarmac rebuild` rebuilds in place (e.g. after adding a database that needs a PHP extension).
 - **Database backups**: `tarmac db backup db`, `tarmac db backups db`, `tarmac db restore <backup>` (or `-e qa --into db` to restore production data into another environment), and `tarmac db backup-schedule db "0 3 * * *" --keep 7`. Postgres and MySQL; stored in the platform's object storage.
 - **Engine settings**: `tarmac db settings cache` lists what an engine can do, and `tarmac db set cache maxmemory=256mb maxmemory-policy=allkeys-lru` changes it: cache eviction and persistence (Valkey), retries via delivery limits plus dead letters, TTLs and max lengths (RabbitMQ), and bucket lifecycle via `object_ttl` (S3).
 - **Point-in-time restore**: `tarmac db pitr db on` archives a Postgres database's log continuously; `tarmac db restore db --to-time "2026-11-04 08:39:09"` makes a new database with its data as it was then (any moment of the last week, to within a minute), leaving the original running.
 - **Multiple hosts**: list nodes in `var/nodes.json` (Docker hosts reached over SSH; see `deploy/nodes.example.json`) and environments in their cluster spread replicas across them, keep databases with their data, and reach each other over Swarm overlay networks. `tarmac nodes` shows them; `tarmac env create staging --cluster mini` picks where an environment runs. Built images reach nodes through the registry when `relay.registry` is set: a node fetches only the layers it lacks (usually just the app's own), so a redeploy's image arrives in under a second instead of ~50 s for a whole-image copy, which is the fallback. Each hour the registry drops images no deployment needs (the same ones pruned from the nodes: all but the live, in-flight and last five per service) and frees their layers; its compose service has `REGISTRY_STORAGE_DELETE_ENABLED` for that.
 - **Isolation between workspaces**: each workspace builds in its own BuildKit builder, stores point-in-time archives in its own bucket with its own storage account, and its containers can't reach the platform's services or other workspaces' ports. The master key lives in a KMS (OpenBao).
 - **Encryption at rest**: variables, database credentials, deployment snapshots, webhook URLs, backups and source archives are encrypted with a key per workspace, wrapped by a master key in `var/keys/master.key` (back it up; rotate by adding a new key first).
-- **Read replicas**: `tarmac db replicas db 2` adds Postgres hot standbys at `db-replica`, and linked services get `DATABASE_READ_URL` and `DB_READ_HOST`.
-- **Connection pooling**: `tarmac db set db pooling=on` runs PgBouncer at `db-pooler` (`pool_mode` transaction or session, `pool_size`), and linked services get `DATABASE_POOL_URL` and `DB_POOL_HOST`; `DATABASE_URL` stays direct, for migrations. Prepared statements work in transaction mode.
+- **Read replicas**: `tarmac db replicas db 2` adds Postgres hot standbys at `db-replica`, and services can reference `DATABASE_READ_URL` and `DB_READ_HOST`.
+- **Connection pooling**: `tarmac db set db pooling=on` runs PgBouncer at `db-pooler` (`pool_mode` transaction or session, `pool_size`), and services can reference `DATABASE_POOL_URL` and `DB_POOL_HOST`; `DATABASE_URL` stays direct, for migrations. Prepared statements work in transaction mode.
 - **Accounts and workspaces**: `tarmac signup`, `tarmac login`, `tarmac workspace create|use`, `tarmac members invite <email> --role developer` (emails a one-time link, also printed; `tarmac join <link>`), `tarmac password forgot` / `tarmac password reset <link>`, `tarmac members role <email> admin`, and `tarmac tokens` for CI. The dashboard has the same: sign-in, a workspace switcher, and a workspace page with members, invitations, tokens, activity and usage.
 - **GitHub**: connect the GitHub App on the workspace page, then `tarmac github link owner/repo -s web --previews` deploys the branch now and on every push, with commit statuses, and gives each pull request a `pr-<n>` preview environment, listed in a comment on the PR. `--dir apps/web` builds a monorepo's subdirectory, `--wait-for-ci` deploys only after the commit's checks pass, `[skip deploy]` in a commit message skips it, and `tarmac github deploy v1.2.0` deploys any branch, tag or commit. Deploys show up as GitHub deployments with a "View deployment" link. Sign in with GitHub on the dashboard, or `tarmac login --github` in the terminal.
 - **Notifications**: `tarmac notify add https://hooks.slack.com/services/... --events deploy.failed,alert.firing -p shop` sends a workspace's events to Slack, or to any URL as signed JSON: deploys, approvals, alerts, failed job runs and backups. `tarmac notify` shows recent deliveries; `tarmac notify test <name>` sends one now.
@@ -84,14 +84,14 @@ Workspace ─► Project ─► Environment ─► Service ─► Deployment
 - **Usage**: `tarmac usage` reports CPU core-hours, memory GB-hours, egress, requests and backup storage per service, the basis for billing (phase 4d).
 - **Console**: `tarmac shell` opens an interactive shell in the live container (`--replica n`, or `-- <command>` for one command, also into databases), and the dashboard has a run-a-command console.
 - **Workers**: same codebase, different start command, e.g. `php artisan queue:work`.
-- **Environment management**: create (`tarmac env create qa`), clone (`tarmac env clone production qa` copies services, variables and links, with fresh, empty databases), rename (`tarmac env rename qa test`, which moves the URLs live without restarting anything), change the default (`tarmac env default test`), and delete. A project always keeps at least one environment; deleting the default promotes the oldest remaining one.
+- **Environment management**: create (`tarmac env create qa`), clone (`tarmac env clone production qa` copies services and variables, with fresh, empty databases), rename (`tarmac env rename qa test`, which moves the URLs live without restarting anything), change the default (`tarmac env default test`), and delete. A project always keeps at least one environment; deleting the default promotes the oldest remaining one.
 - **Pre-deploy commands** (e.g. migrations) run in a one-off container before traffic switches.
 - **Dashboard** at http://localhost:8080 does what the CLI does, so you can sign in and deploy without it: create and delete projects; create, clone, rename, protect and delete environments (with preview lifetimes); create apps, workers, scheduled jobs and databases; deploy from GitHub, a public Git URL or a prebuilt image (folders go through the CLI); edit variables at every level (paste a .env file); change start and pre-deploy commands, healthchecks, schedules and replicas; link databases; add volumes, domains and alerts; edit engine settings, read replicas and backup schedules; restore backups. Plus deployments with cancel, redeploy and rollback, build and runtime logs, and configuration snapshots.
 - Apps keep serving if the API is down, and the API reconciles routes when it restarts.
 
 **Your app's one requirement:** listen for HTTP on the port in the `PORT` environment variable (apps only).
 
-**Laravel** works with no setup beyond an `APP_KEY`: link Postgres or MySQL, deploy, and Railpack's start script runs the migrations.
+**Laravel** works with no setup beyond an `APP_KEY`: add Postgres or MySQL, deploy, and Railpack's start script runs the migrations.
 
 ## Walkthrough
 
@@ -100,11 +100,11 @@ cd ~/code/shop                                  # a Laravel app
 tarmac link -p shop -s web                         # creates the project
 tarmac vars set --shared APP_ENV=production LOG_CHANNEL=stderr
 tarmac vars set --shared APP_KEY                  # secrets: a hidden prompt (or stdin, or --file .env), not the arguments
-tarmac db create postgres --link web               # provisions, links, injects DB_*
-tarmac db create valkey cache --link web           # REDIS_*
+tarmac db create postgres                          # provisions; DB_* etc. go in the environment
+tarmac db create valkey cache                      # REDIS_*
 tarmac deploy                                      # → http://web-shop.localhost
 
-tarmac add seaweedfs media --link web             # S3 bucket: AWS_BUCKET, AWS_ENDPOINT, ...
+tarmac add seaweedfs media                        # S3 bucket: AWS_BUCKET, AWS_ENDPOINT, ...
 tarmac config set healthcheck /up                  # Laravel's health route
 
 tarmac service create scheduler --cron "* * * * *" --start "php artisan schedule:run"
@@ -124,7 +124,6 @@ tarmac preview pr-42 --from staging --ttl 48h      # a throwaway copy of staging
 tarmac promote <staging-deployment> --to production   # same source, production's config
 
 tarmac service create worker --worker --start "php artisan queue:work"
-tarmac db link postgres --to worker
 tarmac deploy -s worker                            # same code, runs as a worker
 
 tarmac env clone production staging               # web, worker, postgres, cache
@@ -166,7 +165,7 @@ Add `.tools/bin` to your `PATH` to run `tarmac` from any folder:
 export PATH="$HOME/Developer/ideas/tarmac/.tools/bin:$PATH"
 ```
 
-Try the examples: `tarmac deploy examples/node-hello`, `examples/php-hello`, `examples/docker-hello`, `examples/node-db` (then `tarmac add postgres --link node-db -p node-db`), and `examples/node-files` (then `tarmac volume add /data -p node-files` and `tarmac redeploy -p node-files`).
+Try the examples: `tarmac deploy examples/node-hello`, `examples/php-hello`, `examples/docker-hello`, `examples/node-db` (then `tarmac add postgres -p node-db`), and `examples/node-files` (then `tarmac volume add /data -p node-files` and `tarmac redeploy -p node-files`).
 
 ## Testing
 
@@ -179,7 +178,7 @@ Try the examples: `tarmac deploy examples/node-hello`, `examples/php-hello`, `ex
 ```
 tarmac deploy ──tar.gz──► API (:8080) ── project/env/service/deployment in Postgres (versioned migrations)
                          │
-                         ├─ config:  resolve variables (project → env → links → service → platform), snapshot them
+                         ├─ config:  resolve variables (project → env → service → platform, references resolved), snapshot them
                          ├─ build:   Dockerfile → docker build
                          │           otherwise  → railpack prepare → BuildKit (variables as secrets + secrets-hash)
                          ├─ run:     the runtime (Docker today) starts it on the environment's network, under the service's name
@@ -214,7 +213,7 @@ The Docker runtime talks to each node's Docker over the Engine API ([internal/do
 
 ### Adding a database, cache, queue or storage engine
 
-Write one file in [services/api/engines](services/api/engines) that implements `Engine`: its category, image and versions, how credentials are generated, its ready check, and the variables it injects. Then register it in `init`. Provisioning, private networking, linking, variable injection, environment cloning, the API, CLI and dashboard are shared and don't change. Engines can also implement optional interfaces for more: `BuildHinter` (build-time extras, like PHP's `pdo_pgsql`), `Initializer` (setup once ready, like creating a bucket), `Backuper` (backups and restore), `Configurable` (settings), and `Replicable` (read replicas).
+Write one file in [services/api/engines](services/api/engines) that implements `Engine`: its category, image and versions, how credentials are generated, its ready check, and the variables it offers for reference. Then register it in `init`. Provisioning, private networking, variable references, environment cloning, the API, CLI and dashboard are shared and don't change. Engines can also implement optional interfaces for more: `BuildHinter` (build-time extras, like PHP's `pdo_pgsql`), `Initializer` (setup once ready, like creating a bucket), `Backuper` (backups and restore), `Configurable` (settings), and `Replicable` (read replicas).
 
 ### Things to know
 

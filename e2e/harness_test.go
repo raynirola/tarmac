@@ -267,10 +267,16 @@ func (e *env) service(name string) service {
 }
 
 // createEngine starts provisioning a database (or cache, queue, bucket) and returns at once.
+// pg and cache add their variables to the environment as references; the others don't.
 func (e *env) createEngine(engine, name string) {
 	e.t.Helper()
-	e.mustAPI("POST", "/v1/projects/"+e.project+"/environments/production/services",
-		map[string]string{"engine": engine, "name": name}, nil)
+	req := map[string]any{"engine": engine, "name": name}
+	if name != "pg" && name != "cache" {
+		// Engines that offer the same keys (DATABASE_URL, REDIS_URL...) would race for
+		// the environment's; only pg and cache add theirs, for the source deploy.
+		req["env_variables"] = []string{}
+	}
+	e.mustAPI("POST", "/v1/projects/"+e.project+"/environments/production/services", req, nil)
 }
 
 // waitReady waits for an engine-backed service to be ready.

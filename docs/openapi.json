@@ -57,11 +57,26 @@
       },
       "CreateServiceRequest": {
         "properties": {
+          "backup_retention": {
+            "type": "integer"
+          },
+          "cpu_limit": {
+            "type": "number"
+          },
           "engine": {
             "type": "string"
           },
+          "env_variables": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "healthcheck_path": {
             "type": "string"
+          },
+          "memory_limit_mb": {
+            "type": "integer"
           },
           "name": {
             "type": "string"
@@ -255,20 +270,6 @@
         },
         "type": "object"
       },
-      "Link": {
-        "properties": {
-          "engine": {
-            "type": "string"
-          },
-          "prefix": {
-            "type": "string"
-          },
-          "target": {
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
       "MetricPoint": {
         "properties": {
           "cpu_pct": {
@@ -380,6 +381,12 @@
       },
       "Service": {
         "properties": {
+          "added_variables": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "backup_retention": {
             "type": "integer"
           },
@@ -423,20 +430,14 @@
           "id": {
             "type": "string"
           },
-          "latest": {
-            "$ref": "#/components/schemas/Deployment"
-          },
-          "linked_by": {
+          "kept_variables": {
             "items": {
               "type": "string"
             },
             "type": "array"
           },
-          "links": {
-            "items": {
-              "$ref": "#/components/schemas/Link"
-            },
-            "type": "array"
+          "latest": {
+            "$ref": "#/components/schemas/Deployment"
           },
           "live": {
             "$ref": "#/components/schemas/Deployment"
@@ -536,6 +537,12 @@
           },
           "url": {
             "type": "string"
+          },
+          "used_by": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "version": {
             "type": "string"
@@ -3439,133 +3446,6 @@
         "tags": [
           "keys"
         ]
-      }
-    },
-    "/v1/projects/{project}/environments/{env}/services/{service}/links": {
-      "post": {
-        "operationId": "post_projects_environments_services_links",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "env",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "service",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "properties": {
-                  "prefix": {
-                    "type": "string"
-                  },
-                  "target": {
-                    "type": "string"
-                  }
-                },
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "An error"
-          }
-        },
-        "summary": "Link a database, cache, queue or bucket: its variables are injected",
-        "tags": [
-          "services"
-        ],
-        "x-tarmac-audit-action": "service.link"
-      }
-    },
-    "/v1/projects/{project}/environments/{env}/services/{service}/links/{target}": {
-      "delete": {
-        "operationId": "delete_projects_environments_services_links_item",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "env",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "service",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "target",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Deleted"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "An error"
-          }
-        },
-        "tags": [
-          "services"
-        ],
-        "x-tarmac-audit-action": "service.unlink"
       }
     },
     "/v1/projects/{project}/environments/{env}/services/{service}/logs": {

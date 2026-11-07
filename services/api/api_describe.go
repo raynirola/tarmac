@@ -42,26 +42,23 @@ func (s *server) describe(ctx context.Context, svc Service, single bool) (Servic
 	if svc.Domains, err = s.customDomains(ctx, svc.ID); err != nil {
 		return svc, err
 	}
-	if svc.Repo, err = s.repoLink(ctx, svc.ID); err != nil {
-		return svc, err
-	}
-	svc.Links, err = s.links(ctx, svc)
+	svc.Repo, err = s.repoLink(ctx, svc.ID)
 	return svc, err
 }
 
 // describeEngine fills in an engine-backed service's derived fields: its node, the
-// services linked to it, its settings and, when single and the caller is a developer,
+// services that use it, its settings and, when single and the caller is a developer,
 // a connection URL from this machine.
 func (s *server) describeEngine(ctx context.Context, svc Service, single bool) (Service, error) {
 	if svc.Container != "" {
 		svc.RunsOn = []string{fleet.node(svc.NodeID).ID}
 	}
-	users, err := s.linkedBy(ctx, svc.ID)
+	users, err := s.usersOf(ctx, svc)
 	if err != nil {
 		return svc, err
 	}
 	for _, u := range users {
-		svc.LinkedBy = append(svc.LinkedBy, u.Name)
+		svc.UsedBy = append(svc.UsedBy, u.Name)
 	}
 	if e, ok := engines.Get(svc.Engine); ok {
 		if single && svc.HostPort > 0 && !fleet.node(svc.NodeID).remote() && need(ctx, roleDeveloper) == nil {

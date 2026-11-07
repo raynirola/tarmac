@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -17,14 +18,17 @@ import (
 // or an engine-backed service {"engine", "name"?, "version"?, "link"?, "prefix"?}.
 func (s *server) handleCreateService(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name, Type, Engine, Version, Link, Prefix, Schedule string
-		StartCommand                                        string `json:"start_command"`
-		PreDeploy                                           string `json:"pre_deploy"`
-		HealthcheckPath                                     string `json:"healthcheck_path"`
+		Name, Type, Engine, Version, Schedule string
+		StartCommand                          string `json:"start_command"`
+		PreDeploy                             string `json:"pre_deploy"`
+		HealthcheckPath                       string `json:"healthcheck_path"`
 		// Engines only: a size to start at, instead of the defaults.
 		CPULimit        *float64 `json:"cpu_limit"`
 		MemoryLimitMB   *int     `json:"memory_limit_mb"`
 		BackupRetention *int     `json:"backup_retention"`
+		// Engines only: which of its variables to add to the environment as
+		// references; all when left out, none when empty.
+		EnvVariables *[]string `json:"env_variables"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, err)
@@ -39,7 +43,11 @@ func (s *server) handleCreateService(w http.ResponseWriter, r *http.Request) {
 	var svc Service
 	if req.Engine != "" {
 		size := serviceSettings{CPULimit: req.CPULimit, MemoryLimitMB: req.MemoryLimitMB, BackupRetention: req.BackupRetention}
-		svc, err = s.createEngineService(ctx, e, req.Engine, req.Name, req.Version, req.Link, req.Prefix, size)
+		var keys []string // nil: all
+		if req.EnvVariables != nil {
+			keys = append([]string{}, *req.EnvVariables...)
+		}
+		svc, err = s.createEngineService(ctx, e, req.Engine, req.Name, req.Version, keys, size)
 	} else {
 		svc, err = s.createCodeService(ctx, e, Service{Name: req.Name, Type: req.Type, StartCommand: req.StartCommand,
 			PreDeploy: req.PreDeploy, Schedule: req.Schedule, HealthcheckPath: req.HealthcheckPath})
@@ -266,8 +274,8 @@ func derefOr[T any](p *T, fallback T) T {
 }
 
 // handleDeleteService deletes a service and what it runs. Deleting an engine-backed
-// service (its data goes with it) needs an admin, and is refused while services are
-// linked to it or it's still provisioning; services in protected environments stay.
+// service (its data goes with it) needs an admin, and is refused while a service's own
+// variables reference it or it's still provisioning; services in protected environments stay.
 func (s *server) handleDeleteService(w http.ResponseWriter, r *http.Request) {
 	svc, err := s.pathService(r)
 	if err == nil {
@@ -293,25 +301,40 @@ func (s *server) deleteService(ctx context.Context, svc Service) error {
 	if err := s.teardownService(ctx, svc); err != nil {
 		return err
 	}
+	if svc.engineBacked() {
+		if err := s.dropEngineReferences(ctx, svc.env, svc.Name); err != nil {
+			return err
+		}
+	}
 	return s.deleteServiceRow(ctx, svc.ID)
 }
 
 // checkEngineDelete fails unless an engine-backed service may be deleted: by an admin,
-// with nothing linked to it, once it's provisioned.
+// once it's provisioned, with no service referencing it in its own variables. (The
+// environment-wide references it added go with it.)
 func (s *server) checkEngineDelete(ctx context.Context, svc Service) error {
 	if err := need(ctx, roleAdmin); err != nil { // its data goes with it
 		return err
 	}
-	users, err := s.linkedBy(ctx, svc.ID)
+	var names []string
+	all, err := s.listServices(ctx, svc.env)
 	if err != nil {
 		return err
 	}
-	if len(users) > 0 {
-		var names []string
-		for _, u := range users {
-			names = append(names, u.Name)
+	for _, u := range all {
+		own, err := s.variables(ctx, scopeService, u.ID)
+		if err != nil {
+			return err
 		}
-		return conflictf("%s is linked to %s; unlink it first", svc.Name, strings.Join(names, ", "))
+		for k, v := range own {
+			if strings.Contains(v, "${{"+svc.Name+".") {
+				names = append(names, u.Name+"'s "+k)
+			}
+		}
+	}
+	if len(names) > 0 {
+		slices.Sort(names)
+		return conflictf("%s is referenced by %s; change those variables first", svc.Name, strings.Join(names, ", "))
 	}
 	if svc.Status == svcProvisioning {
 		return conflictf("%s is still provisioning; try again once it's ready", svc.Name)

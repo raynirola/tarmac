@@ -228,7 +228,7 @@ func runningReplicas(ctx context.Context, svc Service) int {
 }
 
 // setReadReplicas starts or removes read replicas until svc.ReadReplicas are running,
-// then redeploys linked services, whose read variables appear or disappear.
+// then redeploys the services that use it, whose read variables appear or disappear.
 func (s *server) setReadReplicas(ctx context.Context, svc Service) error {
 	e, _ := engines.Get(svc.Engine)
 	rep, ok := e.(engines.Replicable)
@@ -250,7 +250,7 @@ func (s *server) setReadReplicas(ctx context.Context, svc Service) error {
 		removeReplica(ctx, svc, i)
 	}
 	if (have == 0) != (svc.ReadReplicas == 0) {
-		return s.releaseLinkedToEngine(ctx, svc, "read replicas of "+svc.Name+" changed")
+		return s.releaseUsersOfEngine(ctx, svc, "read replicas of "+svc.Name+" changed")
 	}
 	return nil
 }

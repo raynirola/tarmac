@@ -6,11 +6,9 @@ package main
 
 import (
 	"fmt"
-	"maps"
 	"math"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 )
@@ -24,8 +22,7 @@ func (s *server) actionCreateService(w http.ResponseWriter, r *http.Request) {
 		body = map[string]string{"name": name, "type": kind, "start_command": strings.TrimSpace(r.FormValue("start_command")),
 			"schedule": strings.TrimSpace(r.FormValue("schedule")), "healthcheck_path": strings.TrimSpace(r.FormValue("healthcheck_path"))}
 	} else {
-		body = map[string]string{"engine": kind, "name": name, "version": r.FormValue("version"), "link": r.FormValue("link"),
-			"prefix": strings.TrimSpace(r.FormValue("prefix"))}
+		body = map[string]string{"engine": kind, "name": name, "version": r.FormValue("version")}
 	}
 	req := map[string]any{}
 	for k, v := range body {
@@ -33,6 +30,9 @@ func (s *server) actionCreateService(w http.ResponseWriter, r *http.Request) {
 	}
 	if p, ok := enginePresets[r.FormValue("preset")]; ok && !runsCode(kind) {
 		req["cpu_limit"], req["memory_limit_mb"], req["backup_retention"] = p.CPU, p.MemoryMB, p.Backups
+	}
+	if r.FormValue("from") == "modal" && !runsCode(kind) { // the dialog lists which to add
+		req["env_variables"] = append([]string{}, r.Form["env"]...)
 	}
 	var svc Service
 	back := pathURL(r) + "/services/new?kind=" + url.QueryEscape(kind)
@@ -43,12 +43,9 @@ func (s *server) actionCreateService(w http.ResponseWriter, r *http.Request) {
 		done(w, r, back, err, "")
 		return
 	}
-	// From the add-resource dialog: its variables, as references, become the
-	// environment's, so every service can use them (and any can reference others).
-	var added, kept []string
-	if !runsCode(kind) && (len(r.Form["env"]) > 0 || len(r.Form["rec"]) > 0) {
-		var err error
-		if added, kept, err = s.addEnvReferences(r, svc.Name, r.Form["env"], r.Form["rec"]); err != nil {
+	// Settings the add-resource dialog recommends for Laravel, environment-wide.
+	if recs := r.Form["rec"]; len(recs) > 0 && !runsCode(kind) {
+		if err := s.setEnvDefaults(r, recs); err != nil {
 			done(w, r, pathURL(r), err, "")
 			return
 		}
@@ -64,21 +61,17 @@ func (s *server) actionCreateService(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	msg := "Created " + svc.Name + ". Deploy its code below."
-	if svc.Engine != "" && r.FormValue("from") == "modal" {
-		msg = svc.Name + " is provisioning."
-		if len(added) > 0 {
-			msg += fmt.Sprintf(" Added %d variables to %s; services get them on their next deploy.", len(added), r.PathValue("env"))
-		}
-		if len(kept) > 0 {
-			msg += " Already set, so left as they were: " + strings.Join(kept, ", ") + "."
-		}
-		done(w, r, pathURL(r), nil, msg)
-		return
-	}
 	if svc.Engine != "" {
-		msg = "Creating " + svc.Name + "; it's ready in a few seconds."
-		if l := r.FormValue("link"); l != "" {
-			msg += " " + l + " gets its variables once it is."
+		msg = svc.Name + " is provisioning."
+		if n := len(svc.AddedVars); n > 0 {
+			msg += fmt.Sprintf(" Added %d variables to %s; live services redeploy with them once it's ready.", n, r.PathValue("env"))
+		}
+		if len(svc.KeptVars) > 0 {
+			msg += " Already set, so left as they were: " + strings.Join(svc.KeptVars, ", ") + "."
+		}
+		if r.FormValue("from") == "modal" {
+			done(w, r, pathURL(r), nil, msg)
+			return
 		}
 	}
 	to := pathURL(r) + "/" + svc.Name
@@ -103,43 +96,32 @@ var enginePresets = map[string]enginePreset{
 	"scale": {CPU: 4, MemoryMB: 16384, Backups: 14},
 }
 
-// addEnvReferences sets environment-wide variables for a new engine-backed service
-// called name: each key in keys as a reference to its own (${{name.KEY}}), and each
-// KEY=value in recs as is. Keys the environment already has are kept, and listed.
-// Nothing redeploys: services pick them up on their next deploy, once it's ready.
-func (s *server) addEnvReferences(r *http.Request, name string, keys, recs []string) (added, kept []string, err error) {
+// setEnvDefaults sets the KEY=value variables in recs environment-wide, except keys
+// the environment already has. Nothing redeploys.
+func (s *server) setEnvDefaults(r *http.Request, recs []string) error {
 	e, err := s.pathEnv(r)
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
 	have, err := s.variables(r.Context(), scopeEnvironment, e.ID)
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
 	set := map[string]string{}
-	for _, k := range keys {
-		set[k] = "${{" + name + "." + k + "}}"
-	}
 	for _, kv := range recs {
 		if k, v, ok := strings.Cut(kv, "="); ok {
-			set[k] = v
-		}
-	}
-	for _, k := range slices.Sorted(maps.Keys(set)) {
-		if _, ok := have[k]; ok {
-			kept = append(kept, k)
-			delete(set, k)
-		} else {
-			added = append(added, k)
+			if _, taken := have[k]; !taken {
+				set[k] = v
+			}
 		}
 	}
 	if len(set) == 0 {
-		return added, kept, nil
+		return nil
 	}
 	if err := checkVariables(set, nil); err != nil {
-		return nil, nil, err
+		return err
 	}
-	return added, kept, s.updateVariables(r.Context(), scopeEnvironment, e.ID, set, nil)
+	return s.updateVariables(r.Context(), scopeEnvironment, e.ID, set, nil)
 }
 
 // actionDeleteService deletes a service and returns to its environment.
@@ -215,22 +197,6 @@ func parseDotenv(text string) (map[string]string, error) {
 		vars[strings.TrimSpace(key)] = value
 	}
 	return vars, nil
-}
-
-// actionLink links a database to a service. From an app's page, "target" names the
-// database; from a database's page, "service" names the app.
-func (s *server) actionLink(w http.ResponseWriter, r *http.Request) {
-	prefix := strings.TrimSpace(r.FormValue("prefix"))
-	var err error
-	var msg string
-	if app := r.FormValue("service"); app != "" {
-		err = s.viaAPI(r, s.handleLink, map[string]string{"target": r.PathValue("service"), "prefix": prefix}, nil, "service", app)
-		msg = "Linked to " + app + "; it redeploys with the variables if it's live."
-	} else {
-		err = s.viaAPI(r, s.handleLink, map[string]string{"target": r.FormValue("target"), "prefix": prefix}, nil)
-		msg = "Linked " + r.FormValue("target") + "; this service redeploys with its variables if it's live."
-	}
-	done(w, r, pathURL(r)+"#links", err, msg)
 }
 
 // actionAddVolume adds a volume to a service, mounted from its next deploy.

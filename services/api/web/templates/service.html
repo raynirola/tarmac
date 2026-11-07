@@ -16,7 +16,7 @@
 </div>{{end}}
 {{if .Svc.Engine}}<dialog class="modal wide" id="connect" aria-labelledby="connect-title"><h2 id="connect-title">Connect to {{.Svc.Name}}</h2>
 <div class="form"><div class="full"><strong>From a service in {{.Svc.Environment}}</strong>
-  <p class="hint">Link them, under Used by, to give a service every variable{{with .Injects}} ({{len .}}){{end}}; or reference one in its variables:</p>
+  <p class="hint">Every service in {{.Svc.Environment}} can use its variables{{with .Injects}} ({{len .}}){{end}} by reference, from the environment's variables or its own:</p>
   {{with .RefKey}}<div class="copyline"><code>${{"{{"}}{{$.Svc.Name}}.{{.}}}}</code><button type="button" class="link" data-copy="${{"{{"}}{{$.Svc.Name}}.{{.}}}}">Copy</button></div>{{end}}
   <p class="hint">Inside {{.Svc.Environment}} it's at <code>{{.Svc.PrivateHost}}</code>, on its private network only.</p></div></div>
 <div class="form"><div class="full"><strong>From your machine</strong>
@@ -99,8 +99,7 @@
   {{if .Svc.HealthcheckPath}}<dt>Healthcheck</dt><dd><code>{{.Svc.HealthcheckPath}}</code></dd>{{end}}
   {{if .Svc.Volumes}}<dt>Volumes</dt><dd class="vol-list">{{range .Svc.Volumes}}<div><strong>{{.Name}}</strong> <span class="muted">at</span> <code>{{.Path}}</code> {{template "meter" .}}</div>{{end}}</dd>{{end}}
   {{if .Svc.PreDeploy}}<dt>Pre-deploy</dt><dd><code>{{.Svc.PreDeploy}}</code></dd>{{end}}
-  {{if .Svc.Links}}<dt>Linked to</dt><dd>{{range $i, $l := .Svc.Links}}{{if $i}}, {{end}}<a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$l.Target}}">{{$l.Target}}</a>{{if $l.Prefix}} <span class="muted">({{$l.Prefix}}_*)</span>{{end}}{{end}}</dd>{{end}}
-  {{if .Svc.Engine}}<dt>Used by</dt><dd>{{range $i, $u := .Svc.LinkedBy}}{{if $i}}, {{end}}<a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$u}}">{{$u}}</a>{{else}}<span class="muted">nothing linked yet</span>{{end}}</dd>{{end}}
+  {{if .Svc.Engine}}<dt>Used by</dt><dd>{{range $i, $u := .Svc.UsedBy}}{{if $i}}, {{end}}<a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$u}}">{{$u}}</a>{{else}}<span class="muted">no service references it yet</span>{{end}}</dd>{{end}}
 </dl></div>
 {{if .Runs}}
 <h2 id="runs">Runs</h2>
@@ -136,17 +135,11 @@
   <div class="tile-head"><div><div class="label">{{.Label}}</div><div class="value">{{.Value}}</div></div>
     {{if .Peak}}<dl class="range-stats"><dt>avg</dt><dd>{{.Avg}}</dd><dt>peak</dt><dd>{{.Peak}}</dd></dl>{{end}}</div>
   {{.Chart}}</div>{{end}}</div>{{end}}
-{{if .Svc.Engine}}<div class="section-head"><h2 id="links">Used by</h2>{{if and .CanEdit .LinkChoices}}<button type="button" data-modal="link-app">Link a service</button>{{end}}</div>
-<div class="card">{{if .Svc.LinkedBy}}<table>{{range .Svc.LinkedBy}}<tr><td><a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{.}}">{{.}}</a></td>
-  {{if $.CanEdit}}<td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions">⋯</summary><div class="menu-body"><form method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{.}}/links/{{$.Svc.Name}}/remove" onsubmit="return confirm('Unlink ' + {{.}} + '? It loses the variables and redeploys if it\'s live.')"><input type="hidden" name="back" value="{{$svc}}"><button class="link bad">Unlink</button></form></div></details></td>{{end}}</tr>{{end}}</table>
-{{else}}<p class="pad muted">No service is linked yet.</p>{{end}}
-{{with .Injects}}<div class="pad"><p class="muted" style="margin:0 0 .4rem">Linked services get</p><div class="chips">{{range .}}<code>{{.}}</code>{{end}}</div></div>{{end}}
-</div>{{if and .CanEdit .LinkChoices}}<dialog class="modal" id="link-app" aria-labelledby="link-app-title"><form class="form" method="post" action="{{$svc}}/links">
-  <h2 id="link-app-title">Give {{.Svc.Name}}'s variables to a service</h2>
-  <label>Service<select name="service">{{range .LinkChoices}}<option>{{.}}</option>{{end}}</select></label>
-  <label>Variable prefix (optional)<input name="prefix" placeholder="e.g. CACHE"></label>
-  <p class="hint">It redeploys with the connection variables if it's live.</p>
-  {{template "modal-actions" "Link"}}</form></dialog>{{end}}{{end}}
+{{if .Svc.Engine}}<div class="section-head"><h2 id="links">Used by</h2></div>
+<div class="card">{{if .Svc.UsedBy}}<table>{{range .Svc.UsedBy}}<tr><td><a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{.}}">{{.}}</a></td></tr>{{end}}</table>
+{{else}}<p class="pad muted">No service references it yet.</p>{{end}}
+{{with .Injects}}<div class="pad"><p class="muted" style="margin:0 0 .4rem">It offers these; reference one as <code>${{"{{"}}{{$.Svc.Name}}.KEY}}</code> in the <a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}#vars">environment's variables</a> or a service's own.</p><div class="chips">{{range .}}<code>{{.}}</code>{{end}}</div></div>{{end}}
+</div>{{end}}
 </section>
 {{if or .MY .MYErr}}<section class="tab" data-tab="stats">
 {{with .MYErr}}<p class="err">{{.}}</p>{{end}}
@@ -267,18 +260,7 @@
 {{if not .Svc.Engine}}<section class="tab" data-tab="vars">
 {{template "vars" (dict "Vars" .OwnVars "Edit" .CanEdit "Action" (print $svc "/variables") "Back" $svc "What" "service"
   "ID" "service-vars" "Level" "h2" "Title" "Variables" "Inherited" .Inherited "EnvName" .Svc.Environment)}}
-<div class="section-head"><h2 id="links">Databases and caches</h2>{{if and .CanEdit .LinkChoices}}<button type="button" data-modal="link-db">Link</button>{{end}}</div>
-<div class="card">{{if .Svc.Links}}<table class="kv">{{range .Svc.Links}}<tr><td><a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{.Target}}">{{.Target}}</a></td>
-  <td class="muted">{{.Engine}}{{if .Prefix}} · variables prefixed {{.Prefix}}_{{end}}</td>
-  {{if $.CanEdit}}<td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions">⋯</summary><div class="menu-body"><form method="post" action="{{$svc}}/links/{{.Target}}/remove" onsubmit="return confirm('Unlink ' + {{.Target}} + '? This service loses its variables and redeploys if it\'s live.')"><button class="link bad">Unlink</button></form></div></details></td>{{end}}</tr>{{end}}</table>
-{{else}}<p class="pad muted">Nothing linked. Linking a database gives this service its connection variables (<code>DATABASE_URL</code>, <code>REDIS_URL</code>, Laravel's <code>DB_*</code>...).</p>{{end}}
-{{if and .CanEdit (not .LinkChoices)}}<p class="pad muted" style="border-top:1px solid var(--line)">Create a database on the <a href="/p/{{.Svc.Project}}/{{.Svc.Environment}}/services/new?kind=postgres&amp;link={{.Svc.Name}}">{{.Svc.Environment}} page</a> to link it here.</p>{{end}}</div>
-{{if and .CanEdit .LinkChoices}}<dialog class="modal" id="link-db" aria-labelledby="link-db-title"><form class="form" method="post" action="{{$svc}}/links">
-  <h2 id="link-db-title">Link a database or cache</h2>
-  <label>Service<select name="target">{{range .LinkChoices}}<option>{{.}}</option>{{end}}</select></label>
-  <label>Variable prefix (optional)<input name="prefix" placeholder="e.g. CACHE"></label>
-  <p class="hint">{{.Svc.Name}} gets its connection variables, and redeploys if it's live.</p>
-  {{template "modal-actions" "Link"}}</form></dialog>{{end}}
+<p class="muted">Databases and caches in {{.Svc.Environment}} reach it through variables that reference them, like <code>DATABASE_URL=${{"{{"}}postgres.DATABASE_URL}}</code>: added to the environment when they're created, or set here. Turn on Inherited to see them.</p>
 </section>{{end}}
 {{if or .CanPITR .CanBackup}}<section class="tab" data-tab="data">
 {{if .CanPITR}}<h2 id="pitr">Point-in-time restore</h2>
@@ -290,7 +272,7 @@
 {{if .Earliest}}<form class="form" method="post" action="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{$.Svc.Name}}/pitr/restore">
   <label>Restore to (UTC)<input type="datetime-local" name="time" value="{{$.RestoreDefault}}" step="1" required></label>
   <label class="grow">New database name (optional)<input name="name" placeholder="{{$.Svc.Name}}-MMDD-HHMM"></label><button class="primary">Restore into a new database</button>
-  <p class="hint">The restore is a new database in this environment; {{$.Svc.Name}} keeps running unchanged. Link it to a service once it looks right.</p></form>{{end}}
+  <p class="hint">The restore is a new database in this environment; {{$.Svc.Name}} keeps running unchanged. Point your variables at it once it looks right.</p></form>{{end}}
 {{else}}<p class="pad err">{{.PITRErr}}</p>{{end}}
 <form class="form" method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/pitr" onsubmit="return confirm('Turn off point-in-time restore? Its archive is deleted.')"><input type="hidden" name="enabled" value="0"><button class="link">Turn off point-in-time restore</button></form>
 {{else}}<p class="pad">Archive the log continuously, so this database can be restored to any moment of the last week (to within a minute), not just its backups.</p>
@@ -349,16 +331,16 @@
 {{if or (eq .Svc.Engine "mysql") (eq .Svc.Engine "mongodb")}}<h2 id="credentials">Credentials</h2>
 <div class="card rows">
 <div class="row"><div class="what"><strong>User</strong><span><code>{{index .Svc.Credentials "user"}}</code> on database <code>{{index .Svc.Credentials "database"}}</code></span></div></div>
-<div class="row"><div class="what"><strong>Password</strong><span>Regenerating it changes it live and redeploys linked services with the new one; connections already open keep working.</span></div>
-  {{if .CanAdmin}}<form class="how" method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/password/rotate" onsubmit="return confirm('Give ' + {{.Svc.Name}} + ' a new password? Linked services redeploy with it.')"><button>Regenerate</button></form>{{end}}</div></div>{{end}}
+<div class="row"><div class="what"><strong>Password</strong><span>Regenerating it changes it live and redeploys the services that use it with the new one; connections already open keep working.</span></div>
+  {{if .CanAdmin}}<form class="how" method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/password/rotate" onsubmit="return confirm('Give ' + {{.Svc.Name}} + ' a new password? The services that use it redeploy with it.')"><button>Regenerate</button></form>{{end}}</div></div>{{end}}
 {{if .KVEngine}}<h2 id="credentials">Credentials</h2>
-<div class="card rows"><div class="row"><div class="what"><strong>Password</strong><span>Regenerating it restarts {{.Svc.Name}} with the new one (a few seconds) and redeploys linked services with it.</span></div>
-  {{if .CanAdmin}}<form class="how" method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/password/rotate" onsubmit="return confirm('Give ' + {{.Svc.Name}} + ' a new password? It restarts, and linked services redeploy.')"><button>Regenerate</button></form>{{end}}</div></div>{{end}}
+<div class="card rows"><div class="row"><div class="what"><strong>Password</strong><span>Regenerating it restarts {{.Svc.Name}} with the new one (a few seconds) and redeploys the services that use it.</span></div>
+  {{if .CanAdmin}}<form class="how" method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/password/rotate" onsubmit="return confirm('Give ' + {{.Svc.Name}} + ' a new password? It restarts, and the services that use it redeploy.')"><button>Regenerate</button></form>{{end}}</div></div>{{end}}
 {{if eq .Svc.Engine "postgres"}}<h2 id="credentials">Credentials</h2>
 <div class="card rows">
 <div class="row"><div class="what"><strong>User</strong><span><code>{{index .Svc.Credentials "user"}}</code> on database <code>{{index .Svc.Credentials "database"}}</code></span></div></div>
-<div class="row"><div class="what"><strong>Password</strong><span>Regenerating it redeploys linked services with the new one; connections already open keep working until they close.</span></div>
-  {{if .CanAdmin}}<form class="how" method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/password/rotate" onsubmit="return confirm('Give ' + {{.Svc.Name}} + ' a new password? Linked services redeploy with it.')"><button>Regenerate</button></form>{{end}}</div>
+<div class="row"><div class="what"><strong>Password</strong><span>Regenerating it redeploys the services that use it with the new one; connections already open keep working until they close.</span></div>
+  {{if .CanAdmin}}<form class="how" method="post" action="/p/{{.Svc.Project}}/{{.Svc.Environment}}/{{.Svc.Name}}/password/rotate" onsubmit="return confirm('Give ' + {{.Svc.Name}} + ' a new password? The services that use it redeploy with it.')"><button>Regenerate</button></form>{{end}}</div>
 </div>
 {{with .Extensions}}<div class="section-head"><h2 id="extensions">Extensions</h2>{{if $.CanEdit}}<button type="button" data-modal="add-extension">Add extension</button>{{end}}</div>
 <div class="card"><table class="kv">{{range .}}{{if .Installed}}<tr><td><code>{{.Name}}</code></td><td class="muted wrap">{{.Comment}} <span class="muted">· v{{.Installed}}</span></td>
@@ -371,11 +353,11 @@
 <div class="modal-actions"><button type="button" data-close>Close</button></div></dialog>{{end}}{{end}}
 {{end}}
 {{if eq .Svc.Engine "postgres"}}<h2 id="replicas">Read replicas</h2>
-<div class="card"><p class="pad">{{if .Svc.ReadReplicas}}{{.Svc.ReadReplicas}} streaming at <code>{{.Svc.Name}}-replica</code>; linked services get <code>DATABASE_READ_URL</code> and <code>DB_READ_HOST</code>.{{else}}<span class="muted">None. Hot standbys take read queries off the primary.</span>{{end}}</p>
+<div class="card"><p class="pad">{{if .Svc.ReadReplicas}}{{.Svc.ReadReplicas}} streaming at <code>{{.Svc.Name}}-replica</code>; services can reference <code>DATABASE_READ_URL</code> and <code>DB_READ_HOST</code>.{{else}}<span class="muted">None. Hot standbys take read queries off the primary.</span>{{end}}</p>
 {{if .CanEdit}}<form class="form" method="post" action="{{$svc}}/settings"><label>Replicas<input name="read_replicas" type="number" min="0" max="5" value="{{.Svc.ReadReplicas}}" style="width:6rem"></label><button>Save</button></form>{{end}}
 {{if .CanEdit}}<form class="form" method="post" action="{{$svc}}/settings"><input type="hidden" name="failover" value="{{if .Svc.Failover}}0{{else}}1{{end}}">
   <p class="hint" style="flex-basis:auto;margin:0;flex:1"><strong style="color:var(--fg)">Automatic failover: {{if .Svc.Failover}}on{{else}}off{{end}}.</strong>
-  {{if .Svc.Failover}}If {{.Svc.Name}} stops answering for 30 seconds, a replica is promoted in its place; linked services reconnect to it by the same name.{{else}}Promote a replica when {{.Svc.Name}} stops answering.{{if not .Svc.ReadReplicas}} Needs a replica.{{end}}{{end}}</p>
+  {{if .Svc.Failover}}If {{.Svc.Name}} stops answering for 30 seconds, a replica is promoted in its place; services reconnect to it by the same name.{{else}}Promote a replica when {{.Svc.Name}} stops answering.{{if not .Svc.ReadReplicas}} Needs a replica.{{end}}{{end}}</p>
   <button{{if and (not .Svc.Failover) (not .Svc.ReadReplicas)}} disabled{{end}}>{{if .Svc.Failover}}Turn off{{else}}Turn on{{end}}</button></form>{{end}}</div>{{end}}
 {{if .GitHub}}<div class="section-head"><h2 id="github">GitHub</h2>{{if and (not .Svc.Repo) .CanLink}}<button type="button" data-modal="link-repo">Link repository</button>{{end}}
   {{if and .Svc.Repo .CanEdit}}<details class="menu row-menu"><summary class="kebab" aria-label="GitHub actions">⋯</summary><div class="menu-body">
@@ -480,7 +462,7 @@
   {{template "modal-actions" "Add alert"}}</form></dialog>{{end}}{{end}}
 {{if or (and .CanEdit (not .Svc.Engine)) .CanAdmin}}<h2 id="delete">Danger zone</h2>
 <div class="card rows danger"><form class="row" method="post" action="{{$svc}}/delete" onsubmit="return confirm('Delete ' + {{.Svc.Name}} + '?{{if .Svc.Engine}} Its data and backups are deleted.{{else}} It stops serving, and its volumes are deleted.{{end}}')">
-  <div class="what"><strong>Delete {{.Svc.Name}}</strong><span>{{if .Svc.Engine}}With its data and backups. Unlink it from every service first.{{else}}It stops serving; its volumes are deleted.{{end}}</span></div>
+  <div class="what"><strong>Delete {{.Svc.Name}}</strong><span>{{if .Svc.Engine}}With its data and backups, and the environment variables that reference it.{{else}}It stops serving; its volumes are deleted.{{end}}</span></div>
   <div class="how"><button class="danger">Delete service</button></div></form></div>{{end}}
 </section>
 <section class="tab" data-tab="output">

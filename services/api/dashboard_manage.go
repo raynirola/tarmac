@@ -38,8 +38,6 @@ func (s *server) manageRoutes(mux *router) {
 	mux.HandleFunc(svc+"/settings", s.actionServiceSettings)
 	mux.HandleFunc(svc+"/delete", s.actionDeleteService)
 	mux.HandleFunc(svc+"/variables", s.actionVariables(scopeService))
-	mux.HandleFunc(svc+"/links", s.actionLink)
-	mux.HandleFunc(svc+"/links/{target}/remove", s.simpleAction(s.handleUnlink, "Unlinked."))
 	mux.HandleFunc(svc+"/volumes", s.actionAddVolume)
 	mux.HandleFunc(svc+"/volumes/remove", s.simpleAction(s.handleRemoveVolume, "Volume removed; its data is deleted."))
 	mux.HandleFunc(svc+"/volumes/update", s.actionUpdateVolume)

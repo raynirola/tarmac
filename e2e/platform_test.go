@@ -59,7 +59,7 @@ func TestPlatform(t *testing.T) {
 		t.Run("deploy an image with a volume and a multi-line secret", func(t *testing.T) { testImageDeploy(t, e) })
 	}
 	if only("source") {
-		t.Run("build from source with linked databases", func(t *testing.T) { testSourceDeploy(t, e) })
+		t.Run("build from source using the environment's database references", func(t *testing.T) { testSourceDeploy(t, e) })
 	}
 	if only("databases") {
 		t.Run("every engine: ready, backups, restore, rotation", func(t *testing.T) { testDatabases(t, e) })
@@ -114,16 +114,14 @@ func testImageDeploy(t *testing.T, e *env) {
 	}
 }
 
-// testSourceDeploy builds examples/node-db from source, linked to the pg and
-// cache databases and with a variable set from stdin, and checks it reaches both
+// testSourceDeploy builds examples/node-db from source, with the pg and cache
+// variables the environment got as references and one set from stdin, and checks it reaches both
 // databases, its log has a build then a deploy, and the variable arrives.
 func testSourceDeploy(t *testing.T, e *env) {
 	e = e.on(t)
 	e.cli("service", "create", "node-db")
 	e.waitReady("pg", 5*time.Minute)
 	e.waitReady("cache", 5*time.Minute)
-	e.cli("db", "link", "pg", "--to", "node-db")
-	e.cli("db", "link", "cache", "--to", "node-db")
 	secret := "build-e2e-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	e.secrets.add(secret)
 	// On stdin: "tarmac vars set KEY=value" would put the value in the CLI's arguments,

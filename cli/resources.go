@@ -36,12 +36,11 @@ type service struct {
 	Volumes      []struct {
 		Path string `json:"path"`
 	} `json:"volumes"`
-	Live   *deployment `json:"live"`
-	Latest *deployment `json:"latest"`
-	Links  []struct {
-		Target, Engine, Prefix string
-	} `json:"links"`
-	LinkedBy       []string          `json:"linked_by"`
+	Live           *deployment       `json:"live"`
+	Latest         *deployment       `json:"latest"`
+	UsedBy         []string          `json:"used_by"`
+	AddedVars      []string          `json:"added_variables"`
+	KeptVars       []string          `json:"kept_variables"`
 	Domains        []string          `json:"domains"`
 	Replicas       int               `json:"replicas"`
 	Port           int               `json:"port"`
@@ -125,12 +124,8 @@ func status(args []string) error {
 	if svc.Live != nil {
 		fmt.Printf("Live:     %s, deployed %s\n", svc.Live.ID, ago(svc.Live.CreatedAt))
 	}
-	for _, l := range svc.Links {
-		as := ""
-		if l.Prefix != "" {
-			as = " as " + l.Prefix + "_*"
-		}
-		fmt.Printf("Linked:   %s (%s)%s\n", l.Target, l.Engine, as)
+	if len(svc.UsedBy) > 0 {
+		fmt.Printf("Used by:  %s\n", strings.Join(svc.UsedBy, ", "))
 	}
 	fmt.Printf("Dashboard: %s/p/%s/%s/%s\n", apiURL, t.Project, t.Environment, t.Service)
 	return nil

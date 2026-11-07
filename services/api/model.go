@@ -124,9 +124,10 @@ type Service struct {
 	PrivateHost string            `json:"private_host"` // name other services in the environment use
 	Live        *Deployment       `json:"live,omitempty"`
 	Latest      *Deployment       `json:"latest,omitempty"`
-	Links       []Link            `json:"links,omitempty"`
-	LinkedBy    []string          `json:"linked_by,omitempty"`
-	ConnURL     string            `json:"connection_url,omitempty"` // engine-backed, from this machine; single reads only
+	UsedBy      []string          `json:"used_by,omitempty"`         // engine-backed: services whose variables reference it
+	AddedVars   []string          `json:"added_variables,omitempty"` // engine-backed, when created: added to its environment
+	KeptVars    []string          `json:"kept_variables,omitempty"`  // ...and those it already had, left alone
+	ConnURL     string            `json:"connection_url,omitempty"`  // engine-backed, from this machine; single reads only
 	Volumes     []Volume          `json:"volumes,omitempty"`
 	Domains     []string          `json:"domains,omitempty"`      // custom hostnames
 	NextRun     *time.Time        `json:"next_run,omitempty"`     // scheduled jobs
@@ -145,14 +146,6 @@ func (s Service) engineBacked() bool { return s.Engine != "" }
 
 // listenPort is the port an app's containers listen on.
 func (s Service) listenPort() int { return cmpOr(s.Port, appPort) }
-
-// Link injects an engine-backed service's variables into a service, optionally prefixed.
-type Link struct {
-	Target string  `json:"target"`
-	Engine string  `json:"engine"`
-	Prefix string  `json:"prefix,omitempty"`
-	target Service // full record, for building env
-}
 
 // DeployConfig is the configuration a deployment ran with. Rolling back restores it.
 type DeployConfig struct {

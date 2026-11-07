@@ -56,13 +56,15 @@ func (s *server) handleEngines(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, infos)
 }
 
-// createEngineService creates and starts provisioning an engine-backed service. With
-// linkTo it also links the service to that app or worker, creating it if needed, so
-// its first deploy already has the connection variables.
+// createEngineService creates and starts provisioning an engine-backed service, and
+// adds its variables to env as references (see engine_refs.go): the keys in envKeys,
+// all it offers when nil, none when empty. Live services redeploy with them once it's
+// ready. What was added, and kept because env had it already, is in AddedVars and
+// KeptVars.
 //
 // size sets its CPU and memory limits and backup retention before it first starts
 // (nil fields keep the defaults).
-func (s *server) createEngineService(ctx context.Context, env Environment, engine, name, version, linkTo, prefix string, size serviceSettings) (Service, error) {
+func (s *server) createEngineService(ctx context.Context, env Environment, engine, name, version string, envKeys []string, size serviceSettings) (Service, error) {
 	e, ok := engines.Get(engine)
 	if !ok {
 		return Service{}, badRequestf("unknown engine %q; available: %s", engine, strings.Join(engines.Types(), ", "))
@@ -78,20 +80,6 @@ func (s *server) createEngineService(ctx context.Context, env Environment, engin
 	if err := checkName("service", name); err != nil {
 		return Service{}, err
 	}
-	var user Service
-	if linkTo != "" {
-		if err := checkName("service", linkTo); err != nil {
-			return Service{}, err
-		}
-		var err error
-		if user, err = s.getService(ctx, env, linkTo); errors.Is(err, errNotFound) {
-			user, err = s.createService(ctx, env, Service{Name: linkTo, Type: typeApp})
-		}
-		if err != nil {
-			return Service{}, err
-		}
-	}
-
 	svc, err := s.createService(ctx, env, Service{Name: name, Type: e.Category(), Engine: e.Type(), Version: version,
 		Status: svcProvisioning, Credentials: e.NewCredentials(name)})
 	if errors.Is(err, errExists) {
@@ -104,10 +92,9 @@ func (s *server) createEngineService(ctx context.Context, env Environment, engin
 		s.deleteServiceRow(ctx, svc.ID)
 		return svc, err
 	}
-	if linkTo != "" {
-		// The target isn't ready, so this only records the link; provisionEngine
-		// redeploys the linked service once it is.
-		if _, err := s.linkServices(ctx, user, svc, prefix); err != nil {
+	if envKeys == nil || len(envKeys) > 0 {
+		svc.env = env
+		if svc.AddedVars, svc.KeptVars, err = s.addEngineReferences(ctx, env, svc, envKeys); err != nil {
 			s.deleteServiceRow(ctx, svc.ID)
 			return svc, err
 		}
@@ -204,18 +191,18 @@ func (s *server) startEngineRetrying(ctx context.Context, id string) (Service, b
 }
 
 // finishEngineProvisioning brings up what follows a running database (its read
-// replicas, a branch's data, the connection pooler), redeploys the services linked to
+// replicas, a branch's data, the connection pooler), redeploys the services that use
 // it, and marks it ready. Failures along the way are logged; it's marked ready anyway.
 func (s *server) finishEngineProvisioning(ctx context.Context, id string, svc Service) {
 	var err error
-	// Redeploy linked services before reporting ready, so a client that sees "ready"
-	// also sees their redeploys. Check again afterwards for links made in between;
-	// links made after that see "ready" and redeploy themselves.
+	// Redeploy the services that use it before reporting ready, so a client that sees
+	// "ready" also sees their redeploys. Check again afterwards for references made in
+	// between; later ones take effect on the services' next deploys.
 	handled := map[string]bool{}
 	redeployUsers := func() {
-		users, err := s.linkedBy(ctx, id)
+		users, err := s.usersOf(ctx, svc)
 		if err != nil {
-			slog.Error("listing linked services", "service", id, "err", err)
+			slog.Error("listing the services that use it", "service", id, "err", err)
 			return
 		}
 		for _, u := range users {
@@ -225,7 +212,7 @@ func (s *server) finishEngineProvisioning(ctx context.Context, id string, svc Se
 			handled[u.ID] = true
 			u.env = svc.env
 			if _, err := s.release(ctx, u, svc.Name+" is ready"); err != nil {
-				slog.Error("redeploying linked service", "service", u.ID, "err", err)
+				slog.Error("redeploying a service that uses it", "service", u.ID, "err", err)
 			}
 		}
 	}

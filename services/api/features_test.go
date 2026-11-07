@@ -178,10 +178,10 @@ func TestPoolerSettingsStayOutOfPostgres(t *testing.T) {
 	if !poolingOn(Service{Engine: "postgres", SettingOverrides: map[string]string{"pooling": "on"}}) || poolingOn(Service{Engine: "postgres"}) {
 		t.Error("pooling should follow the setting, off by default")
 	}
-	env := linkEnv(Service{Name: "db", Engine: "postgres", Version: "18", SettingOverrides: map[string]string{"pooling": "on"},
-		Credentials: engines.Credentials{"user": "u", "password": "p", "database": "d"}}, "")
+	env := engineEnv(Service{Name: "db", Engine: "postgres", Version: "18", SettingOverrides: map[string]string{"pooling": "on"},
+		Credentials: engines.Credentials{"user": "u", "password": "p", "database": "d"}})
 	if !strings.Contains(env["DATABASE_POOL_URL"], "@db-pooler:5432/") || !strings.Contains(env["DATABASE_URL"], "@db:5432/") {
-		t.Errorf("linked services should get the pooler and keep the direct URL: %v / %v", env["DATABASE_POOL_URL"], env["DATABASE_URL"])
+		t.Errorf("services should be offered the pooler and keep the direct URL: %v / %v", env["DATABASE_POOL_URL"], env["DATABASE_URL"])
 	}
 }
 

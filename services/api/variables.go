@@ -64,7 +64,7 @@ func (s *server) resolveEnv(ctx context.Context, svc Service, depth int) ([]EnvV
 }
 
 // envSources merges a service's variables by key, later sources winning: project
-// (shared) → environment → linked services → the service's own → platform. References
+// (shared) → environment → the service's own → platform. References
 // are left as they are.
 func (s *server) envSources(ctx context.Context, svc Service) (map[string]EnvVar, error) {
 	byKey := map[string]EnvVar{}
@@ -82,13 +82,6 @@ func (s *server) envSources(ctx context.Context, svc Service) (map[string]EnvVar
 			return nil, err
 		}
 		add(vars, scope.source)
-	}
-	links, err := s.links(ctx, svc)
-	if err != nil {
-		return nil, err
-	}
-	for _, l := range links {
-		add(linkEnv(l.target, l.Prefix), "link:"+l.Target)
 	}
 	own, err := s.variables(ctx, scopeService, svc.ID)
 	if err != nil {
@@ -137,7 +130,7 @@ func (s *server) refValue(ctx context.Context, svc Service, name, key string, de
 		return "", fmt.Sprintf("no service named %s in %s", name, svc.env.Name)
 	}
 	if target.engineBacked() {
-		if v, ok := linkEnv(target, "")[key]; ok {
+		if v, ok := engineEnv(target)[key]; ok {
 			return v, ""
 		}
 		return "", fmt.Sprintf("%s doesn't provide %s", name, key)
@@ -160,9 +153,10 @@ func (s *server) refValue(ctx context.Context, svc Service, name, key string, de
 	return "", fmt.Sprintf("%s has no variable %s", name, key)
 }
 
-// linkEnv is what an engine-backed service injects into a service linked to it.
-// Services reach it on their environment's private network by its name.
-func linkEnv(target Service, prefix string) map[string]string {
+// engineEnv is what an engine-backed service offers for reference: its connection
+// variables, and its read replicas' and pooler's when it has them. Services reach it
+// on their environment's private network by its name.
+func engineEnv(target Service) map[string]string {
 	e, ok := engines.Get(target.Engine)
 	if !ok {
 		return nil
@@ -175,14 +169,7 @@ func linkEnv(target Service, prefix string) map[string]string {
 	if pool, ok := e.(engines.Poolable); ok && poolingOn(target) {
 		maps.Copy(env, pool.PoolerEnv(target.Credentials, poolerHost(target), port))
 	}
-	if prefix == "" {
-		return env
-	}
-	prefixed := make(map[string]string, len(env))
-	for k, v := range env {
-		prefixed[prefix+"_"+k] = v
-	}
-	return prefixed
+	return env
 }
 
 // handleGetVariables lists a scope's variables. For a service that's everything it

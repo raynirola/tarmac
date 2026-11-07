@@ -37,7 +37,7 @@ projects and environments (name environments whatever you like)
   tarmac project delete <name> [--yes]
   tarmac env                                 list the project's environments (★ = default)
   tarmac env create <name> [--from env] [--default] [--cluster c]   the cluster: which nodes it runs on
-  tarmac env clone <from> <name> [--default] [--data]   copy services, variables and links; fresh
+  tarmac env clone <from> <name> [--default] [--data]   copy services and variables; fresh
                                           databases, or with --data a copy of their data
   tarmac env rename <name> <new-name>        its apps' URLs follow
   tarmac env default <name>                  short URLs, and used when -e is omitted
@@ -69,13 +69,12 @@ variables (values can reference others: ${{postgres.DATABASE_URL}}, ${{shared.KE
 
 databases, caches, queues and storage
   tarmac db types                            engines: postgres, mysql, mongodb, redis, valkey, rabbitmq, seaweedfs (S3)
-  tarmac add <engine> [name] [--link service] [--prefix P] [--version v]
-                                          same as tarmac db create
+  tarmac add <engine> [name] [--version v] [--no-env]
+                                          same as tarmac db create: its variables go in the
+                                          environment as ${{name.KEY}} references (--no-env: not)
   tarmac db info <name>                      connection details
   tarmac db connect <name> [--tunnel]        open psql (or the engine's client) through a tunnel;
                                           --tunnel keeps a local port open for GUI clients
-  tarmac db link <name> [--to service] [--prefix P]   give a service its variables, and redeploy
-  tarmac db unlink <name> [--from service]
   tarmac db backup <name>                    back up now (Postgres, MySQL)
   tarmac db backups <name>                   list backups
   tarmac db restore <backup> [-e env --into database] [--yes]   replace a database's data
@@ -86,7 +85,7 @@ databases, caches, queues and storage
   tarmac db restart <name>                   start a database again on its data (e.g. after it failed)
   tarmac db failover <name> on|off           promote the read replica if the primary's node goes down (Postgres)
   tarmac db upgrade <name> [--to 18]         the newest image of its version, or a newer major one
-  tarmac db password <name>                  a new password; linked services redeploy with it
+  tarmac db password <name>                  a new password; the services that use it redeploy
   tarmac db pitr <name> [on | off]           point-in-time restore: archive the log continuously (Postgres)
   tarmac db restore <name> --to-time "2026-11-04 08:39:09" [--into name] [--to-env env]
                                           a new database with the data as it was then (UTC)

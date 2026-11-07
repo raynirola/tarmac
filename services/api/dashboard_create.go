@@ -20,7 +20,7 @@ import (
 type engineChoice struct {
 	Type, Name, Category string
 	Versions             []string
-	VarKeys              []string // what linking it injects, e.g. DATABASE_URL
+	VarKeys              []string // what it offers for reference, e.g. DATABASE_URL
 }
 
 // engineChoices lists every engine, in the order engines.All gives them.
@@ -108,6 +108,6 @@ func (s *server) pageNewService(w http.ResponseWriter, r *http.Request) {
 	}
 	s.render(w, r, newServicePage, map[string]any{
 		"Title": "New service · " + p.Name + " · " + e.Name, "Project": p, "Env": e, "Kind": kind,
-		"CodeKinds": codeKinds, "Engines": choices, "Categories": engineCategories(choices), "Apps": codeServiceNames(svcs), "Link": r.URL.Query().Get("link"),
+		"CodeKinds": codeKinds, "Engines": choices, "Categories": engineCategories(choices), "Apps": codeServiceNames(svcs),
 	})
 }

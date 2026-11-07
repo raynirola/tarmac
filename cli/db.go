@@ -1,5 +1,5 @@
 // tarmac db (and tarmac add): its shared flags, the verb table, and the verbs
-// that create, describe and link databases. Backups and point-in-time restore
+// that create and describe databases. Backups and point-in-time restore
 // are in db_backup.go, engine settings and upkeep in db_manage.go, and
 // tarmac db connect in db_connect.go.
 
@@ -10,7 +10,6 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 )
@@ -22,9 +21,9 @@ type dbArgs struct {
 	pos []string
 	t   target
 
-	version, linkTo, to, from, prefix, into, toTime, toEnv string
-	keep, localPort                                        int
-	yes, tunnelOnly                                        bool
+	version, to, into, toTime, toEnv string
+	keep, localPort                  int
+	yes, tunnelOnly, noEnv           bool
 }
 
 // db is the database called name in the invocation's project and environment.
@@ -33,7 +32,6 @@ func (a dbArgs) db(name string) target { return target{a.t.Project, a.t.Environm
 // dbVerbs maps each tarmac db verb to the function that runs it.
 var dbVerbs = map[string]func(dbArgs) error{
 	"types": dbTypes, "create": dbCreate, "connect": dbConnectCmd, "info": dbInfo,
-	"link": dbLink, "unlink": dbLink,
 	"backup": dbBackup, "backups": dbBackups, "restore": dbRestore, "backup-schedule": dbBackupSchedule,
 	"pitr": dbPITR, "settings": dbSettings, "set": dbSettings, "replicas": dbReplicas,
 	"restart": dbRestart, "failover": dbFailover, "upgrade": dbUpgrade, "password": dbPassword,
@@ -43,7 +41,7 @@ var dbVerbs = map[string]func(dbArgs) error{
 // target resolved before the verb is looked up, whatever the verb.
 func dbCmd(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: tarmac db <types|create|info|link|unlink> (see tarmac help)")
+		return errors.New("usage: tarmac db <types|create|info|connect|...> (see tarmac help)")
 	}
 	a := parseDBArgs(args[0], args[1:])
 	run, ok := dbVerbs[a.sub]
@@ -58,10 +56,8 @@ func parseDBArgs(sub string, args []string) dbArgs {
 	flags := flag.NewFlagSet("db "+sub, flag.ExitOnError)
 	tf := addTargetFlags(flags)
 	version := flags.String("version", "", "version (default: the newest supported)")
-	linkTo := flags.String("link", "", "service to link the new database to")
-	to := flags.String("to", "", "service to link to (default: this folder's service)")
-	from := flags.String("from", "", "service to unlink from (default: this folder's service)")
-	prefix := flags.String("prefix", "", "prefix for the injected variables, e.g. CACHE")
+	to := flags.String("to", "", "upgrade: the version to upgrade to")
+	noVars := flags.Bool("no-env", false, "create: don't add its variables to the environment")
 	into := flags.String("into", "", "restore into this database instead (same engine; -e for another environment)")
 	keep := flags.Int("keep", 0, "scheduled backups to keep")
 	yes := flags.Bool("yes", false, "don't ask for confirmation")
@@ -72,7 +68,7 @@ func parseDBArgs(sub string, args []string) dbArgs {
 	pos := parseFlags(flags, args)
 	return dbArgs{
 		sub: sub, pos: pos, t: tf.resolve("."),
-		version: *version, linkTo: *linkTo, to: *to, from: *from, prefix: *prefix, into: *into,
+		version: *version, to: *to, noEnv: *noVars, into: *into,
 		toTime: *toTime, toEnv: *toEnv, keep: *keep, localPort: *localPort, yes: *yes, tunnelOnly: *tunnelOnly,
 	}
 }
@@ -107,20 +103,30 @@ func dbTypes(dbArgs) error {
 	return tw.Flush()
 }
 
-// dbCreate creates a database, waits for it to be ready, and with --link follows
-// the linked service's redeploy.
+// dbCreate creates a database and waits for it to be ready. Its variables are added
+// to the environment as references (unless --no-env), so every service there gets
+// them; live ones redeploy with them once it's ready.
 func dbCreate(a dbArgs) error {
 	t, pos := a.t, a.pos
 	if len(pos) < 1 || len(pos) > 2 {
-		return errors.New("usage: tarmac db create <engine> [name] [--link service] [--prefix P] [--version v] (see tarmac db types)")
+		return errors.New("usage: tarmac db create <engine> [name] [--version v] [--no-env] (see tarmac db types)")
 	}
-	req := map[string]string{"engine": pos[0], "version": a.version, "link": a.linkTo, "prefix": a.prefix}
+	req := map[string]any{"engine": pos[0], "version": a.version}
+	if a.noEnv {
+		req["env_variables"] = []string{}
+	}
 	if len(pos) == 2 {
 		req["name"] = pos[1]
 	}
 	var svc service
 	if err := sendJSON(http.MethodPost, t.envPath()+"/services", req, &svc); err != nil {
 		return err
+	}
+	if len(svc.AddedVars) > 0 {
+		fmt.Printf("Added to %s's variables: %s (as ${{%s.KEY}} references)\n", t.Environment, strings.Join(svc.AddedVars, ", "), svc.Name)
+	}
+	if len(svc.KeptVars) > 0 {
+		fmt.Printf("Already set in %s, so left as they were: %s\n", t.Environment, strings.Join(svc.KeptVars, ", "))
 	}
 	fmt.Printf("Creating %s (%s %s) in %s/%s", svc.Name, svc.Engine, svc.Version, t.Project, t.Environment)
 	db := a.db(svc.Name)
@@ -136,12 +142,10 @@ func dbCreate(a dbArgs) error {
 		return fmt.Errorf("%s failed: %s", svc.Name, svc.Error)
 	}
 	fmt.Printf("✓ %s is ready; services in %s reach it at %s\n", svc.Name, t.Environment, svc.PrivateHost)
-	if a.linkTo == "" {
-		fmt.Printf("Link it to a service with: tarmac db link %s --to <service>\n", svc.Name)
-		return nil
+	if len(svc.UsedBy) > 0 {
+		fmt.Printf("Redeploying with its variables: %s\n", strings.Join(svc.UsedBy, ", "))
 	}
-	fmt.Printf("Linked to %s.\n", a.linkTo)
-	return followLatest(a.db(a.linkTo))
+	return nil
 }
 
 // dbConnectCmd runs tarmac db connect <name>.
@@ -152,7 +156,7 @@ func dbConnectCmd(a dbArgs) error {
 	return dbConnect(a.db(a.pos[0]), a.tunnelOnly, a.localPort)
 }
 
-// dbInfo prints a database's connection details, links and settings.
+// dbInfo prints a database's connection details, who uses it, and its settings.
 func dbInfo(a dbArgs) error {
 	t, pos := a.t, a.pos
 	if len(pos) != 1 {
@@ -173,7 +177,7 @@ func dbInfo(a dbArgs) error {
 	if svc.ConnURL != "" {
 		fmt.Fprintf(tw, "From this machine:\t%s\n", svc.ConnURL)
 	}
-	fmt.Fprintf(tw, "Linked to:\t%s\n", orDash(strings.Join(svc.LinkedBy, ", ")))
+	fmt.Fprintf(tw, "Used by:\t%s\n", orDash(strings.Join(svc.UsedBy, ", ")))
 	if svc.ReadReplicas > 0 {
 		fmt.Fprintf(tw, "Read replicas:\t%d, at %s-replica\n", svc.ReadReplicas, svc.Name)
 	}
@@ -184,37 +188,6 @@ func dbInfo(a dbArgs) error {
 		fmt.Fprintf(tw, "%s:\t%s\n", d.Key, orQuote(svc.Settings[d.Key]))
 	}
 	return tw.Flush()
-}
-
-// dbLink runs tarmac db link and tarmac db unlink: it gives a service a
-// database's variables, or takes them away, and follows the redeploy.
-func dbLink(a dbArgs) error {
-	sub, pos := a.sub, a.pos
-	if len(pos) != 1 {
-		return fmt.Errorf("usage: tarmac db %s <name> [--%s service]", sub, map[string]string{"link": "to", "unlink": "from"}[sub])
-	}
-	user := a.t
-	if a.to != "" {
-		user.Service = a.to
-	}
-	if a.from != "" {
-		user.Service = a.from
-	}
-	var resp struct{ Deployment *deployment }
-	var err error
-	if sub == "link" {
-		err = sendJSON(http.MethodPost, user.servicePath()+"/links", map[string]string{"target": pos[0], "prefix": a.prefix}, &resp)
-	} else {
-		err = sendJSON(http.MethodDelete, user.servicePath()+"/links/"+url.PathEscape(pos[0]), nil, &resp)
-	}
-	if err != nil {
-		return err
-	}
-	fmt.Printf("%sed %s and %s.\n", map[string]string{"link": "Link", "unlink": "Unlink"}[sub], pos[0], user)
-	if resp.Deployment == nil {
-		return followAll(nil, user.Service)
-	}
-	return follow(*resp.Deployment)
 }
 
 // followLatest follows a service's newest deployment if it's still in progress.
