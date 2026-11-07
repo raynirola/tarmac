@@ -11,8 +11,9 @@ import (
 
 // imageInspect is the part of an image's inspection the runtime reads.
 type imageInspect struct {
-	Id     string
-	Config ImageConfig
+	Id          string
+	RepoDigests []string
+	Config      ImageConfig
 }
 
 // inspectImage inspects an image on the context's node (or the node an instance of that
@@ -35,6 +36,12 @@ func (dockerRuntime) HasImage(ctx context.Context, image string) bool {
 func (dockerRuntime) ImageID(ctx context.Context, image string) string {
 	ii, _ := inspectImage(ctx, image)
 	return ii.Id
+}
+
+// ImageDigests are the name@digest references an image was pulled as, from inspecting it.
+func (dockerRuntime) ImageDigests(ctx context.Context, image string) []string {
+	ii, _ := inspectImage(ctx, image)
+	return ii.RepoDigests
 }
 
 // ImageConfig is an image's default environment and command, from inspecting it.

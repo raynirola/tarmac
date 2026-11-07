@@ -1,8 +1,9 @@
 // Deploying a prebuilt image: `tarmac deploy --image ghcr.io/acme/web:1.4` runs a public
-// image as is, with no build. Each node pulls it itself (images built here are copied
-// instead, nodes.go), and redeploys, config changes and rollbacks pull it again where it's
-// missing. Images that listen on their own port, not $PORT, set it with
-// `tarmac config set port 80`.
+// image as is, with no build. The reference is checked and normalised (image_ref.go),
+// each node pulls it itself by its full name (images built here are copied instead,
+// nodes.go), and the deployment is pinned to the digest the first pull got, which
+// redeploys, scaling and rollbacks pull again where it's missing. Images that listen on
+// their own port, not $PORT, set it with `tarmac config set port 80`.
 
 package main
 
@@ -38,8 +39,9 @@ func (s *server) handleDeployImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Image = strings.TrimSpace(req.Image)
-	if !imageRef.MatchString(req.Image) || builtHere(req.Image) { // before creating anything
-		writeErr(w, badRequestf("%q isn't an image to pull, e.g. nginx:1.27 or ghcr.io/acme/web:1.4", req.Image))
+	image, err := checkPullImage(r.Context(), req.Image) // before creating anything
+	if err != nil {
+		writeErr(w, err)
 		return
 	}
 	svc, err := s.pathOrNewService(r, "deploys can create apps and workers; create scheduled jobs first")
@@ -53,7 +55,7 @@ func (s *server) handleDeployImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d, err := s.startDeployment(context.WithoutCancel(r.Context()), svc, triggerImage, "",
-		deployPlan{Image: req.Image, Pull: true, Reason: "deploying image " + req.Image})
+		deployPlan{Image: image, Pull: true, Reason: "deploying image " + req.Image})
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -61,13 +63,41 @@ func (s *server) handleDeployImage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, d)
 }
 
-// pullImage pulls an image on a node, retrying a registry or network hiccup. A missing
-// image or tag fails at once.
-func pullImage(ctx context.Context, n *node, image string, log io.Writer) error {
-	nctx := withNode(ctx, n)
-	if runner.HasImage(nctx, image) {
+// pullUserImage gets a user's registry image onto node n by pulling it by its full
+// name from its public registry, never by matching an image the node already holds (a
+// node holds every workspace's builds, and Docker reads short names as local tags and
+// hex strings as image IDs). An image pinned to a digest that the node already has under
+// that name needs no pull: a digest names its content. A missing image or tag fails at
+// once.
+func pullUserImage(ctx context.Context, n *node, image string, log io.Writer) error {
+	r, err := normaliseImageRef(image)
+	if err != nil {
+		return err
+	}
+	if err := checkRegistryHost(ctx, r, image); err != nil {
+		return err
+	}
+	ref := r.String()
+	if r.Digest != "" && runner.HasImage(withNode(ctx, n), ref) {
 		return nil
 	}
+	return fetchImage(ctx, n, ref, shownImage(ref), log)
+}
+
+// pullImage pulls one of the platform's own public images (a database engine's, say)
+// on a node, unless it's there already, retrying a registry or network hiccup. A missing
+// image or tag fails at once. Users' images go through pullUserImage.
+func pullImage(ctx context.Context, n *node, image string, log io.Writer) error {
+	if runner.HasImage(withNode(ctx, n), image) {
+		return nil
+	}
+	return fetchImage(ctx, n, image, image, log)
+}
+
+// fetchImage runs docker pull for image on node n, retrying a registry or network
+// hiccup; a missing image or tag fails at once. shown names the image in messages.
+func fetchImage(ctx context.Context, n *node, image, shown string, log io.Writer) error {
+	nctx := withNode(ctx, n)
 	start := time.Now()
 	notFound := false
 	err := retry(ctx, 3, "pulling "+image+" on "+n.ID, func() error {
@@ -78,13 +108,13 @@ func pullImage(ctx context.Context, n *node, image string, log io.Writer) error 
 		}
 		return err
 	})
-	if err == nil && notFound && !runner.HasImage(nctx, image) {
-		return fmt.Errorf("image %s wasn't found (is it public, and is the tag right?)", image)
+	if err == nil && notFound { // not by falling back on an image of that name the node has
+		return fmt.Errorf("image %s wasn't found (is it public, and is the tag right?)", shown)
 	}
 	if err != nil {
-		return infra(fmt.Errorf("pulling %s: %w", image, err))
+		return infra(fmt.Errorf("pulling %s: %w", shown, err))
 	}
-	fmt.Fprintf(log, "==> pulled %s in %s\n", image, time.Since(start).Round(100*time.Millisecond))
+	fmt.Fprintf(log, "==> pulled %s in %s\n", shown, time.Since(start).Round(100*time.Millisecond))
 	return nil
 }
 

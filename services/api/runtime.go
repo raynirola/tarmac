@@ -136,6 +136,9 @@ type RuntimeImages interface {
 	PullImage(ctx context.Context, image string) error
 	// ImageID identifies an image's current content ("" if it isn't there).
 	ImageID(ctx context.Context, image string) string
+	// ImageDigests are the name@digest references an image was pulled as (none if it
+	// isn't there).
+	ImageDigests(ctx context.Context, image string) []string
 	// RemoveImage deletes an image, even if instances use it; a missing one is fine.
 	RemoveImage(ctx context.Context, image string) error
 	// ImageConfig is what an image runs by default.

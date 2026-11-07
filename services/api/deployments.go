@@ -156,6 +156,9 @@ func (s *server) rollback(ctx context.Context, id string) (*Deployment, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkServiceImage(svc, d.Image); err != nil {
+		return nil, conflictf("%s's image can't be deployed again: %v", id, err)
+	}
 	cfg := d.Config
 	return s.startDeployment(ctx, svc, "rollback", d.ID,
 		deployPlan{Image: d.Image, SourceKey: d.SourceKey, Config: &cfg, Reason: "rolling back to deployment " + d.ID})

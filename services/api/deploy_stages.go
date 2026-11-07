@@ -59,6 +59,11 @@ func (s *server) deploy(ctx context.Context, d Deployment, serviceID string, pla
 	if err != nil {
 		return err
 	}
+	if ro.image != image { // pinned to the digest it was pulled at
+		if err := s.setImage(ctx, d.ID, ro.image); err != nil {
+			return err
+		}
+	}
 	if err := runPreDeploy(ctx, ro, log); err != nil {
 		return err
 	}
@@ -135,6 +140,12 @@ func (s *server) deployImage(ctx context.Context, d Deployment, svc Service, pla
 	if err != nil {
 		return "", err
 	}
+	// Rollbacks, redeploys and resumed deployments reuse a stored image: it must still
+	// be this service's own build, or a registry image anyone may pull.
+	if err := checkServiceImage(svc, image); err != nil {
+		return "", err
+	}
+	image = runImage(image) // a registry image in full, as it's pulled and run
 	if err := s.setImage(ctx, d.ID, image); err != nil {
 		return "", err
 	}
@@ -192,7 +203,7 @@ func (s *server) prepareRollout(ctx context.Context, svc Service, image, contain
 	if err != nil {
 		return nil, infra(fmt.Errorf("preparing volumes: %w", err))
 	}
-	if err := ensureImageOnNodes(ctx, placement, image, log); err != nil {
+	if image, err = ensureImageOnNodes(ctx, placement, image, log); err != nil {
 		return nil, err
 	}
 	previous, err := s.liveDeployment(ctx, svc.ID)
@@ -203,14 +214,19 @@ func (s *server) prepareRollout(ctx context.Context, svc Service, image, contain
 		replicas: replicas, placement: placement, previous: previous}, nil
 }
 
-// ensureImageOnNodes makes sure every node in placement has the image.
-func ensureImageOnNodes(ctx context.Context, placement []*node, image string, log deployLog) error {
-	for _, n := range distinctNodes(placement) {
+// ensureImageOnNodes makes sure every node in placement has the image, and returns the
+// image to run: a registry image is pinned to the digest its first pull got, so the
+// other nodes pull, and every replica runs, exactly that.
+func ensureImageOnNodes(ctx context.Context, placement []*node, image string, log deployLog) (string, error) {
+	for i, n := range distinctNodes(placement) {
 		if err := ensureImage(ctx, n, image, log); err != nil {
-			return err
+			return "", err
+		}
+		if i == 0 && !builtHere(image) {
+			image = pinnedImage(withNode(ctx, n), image)
 		}
 	}
-	return nil
+	return image, nil
 }
 
 // runPreDeploy runs the config's pre-deploy command, if it has one, to completion on
@@ -309,7 +325,7 @@ func (s *server) startRolloutReplicas(ctx context.Context, d Deployment, ro *dep
 		if ro.placement, err = s.placeReplicas(ctx, ro.svc, ro.replicas); err != nil {
 			return nil, infra(err)
 		}
-		if err := ensureImageOnNodes(ctx, ro.placement, ro.image, log); err != nil {
+		if _, err := ensureImageOnNodes(ctx, ro.placement, ro.image, log); err != nil { // already pinned
 			return nil, err
 		}
 	}
