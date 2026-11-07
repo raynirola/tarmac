@@ -103,7 +103,7 @@ func waitReplicaHealthy(ctx context.Context, svc Service, in Instance, i, of int
 // (via /bin/sh -c) replaces the image's command when set.
 func codeSpec(svc Service, name, image, envFile string, vols []Volume, startCmd string, labels ...string) InstanceSpec {
 	cpu, mem := svc.limits()
-	spec := InstanceSpec{Name: name, Image: image, EnvFile: envFile, Network: envNetwork(svc.env), Aliases: []string{svc.Name},
+	spec := InstanceSpec{Name: name, Image: runImage(image), EnvFile: envFile, Network: envNetwork(svc.env), Aliases: []string{svc.Name},
 		Labels: labelsOf(svc, labels...), CPU: cpu, MemoryMB: mem}
 	for _, v := range vols {
 		spec.Mounts = append(spec.Mounts, Mount{Volume: volumeName(v), Path: v.Path})
