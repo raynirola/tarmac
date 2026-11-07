@@ -262,6 +262,13 @@ func testVolumes(t *testing.T, e *env) {
 	channel := e.project + "-hook"
 	e.cli("notify", "add", fmt.Sprintf("http://%s/hook", ln.Addr()), "--events", "volume.full", "--name", channel)
 	defer e.run("", "notify", "rm", channel)
+	// Webhooks reach this machine only with WEBHOOK_ALLOW_PRIVATE=true; without it, the
+	// notification can't arrive, so only the usage is checked.
+	out, err := e.run("", "notify", "test", channel)
+	private := err != nil && strings.Contains(out, "private address")
+	if err != nil && !private {
+		t.Fatalf("the test notification wasn't delivered:\n%s", out)
+	}
 
 	e.shell("web", "dd if=/dev/urandom of=/usr/share/nginx/html/files/blob bs=1M count=95 2>/dev/null")
 	var used int64
@@ -275,13 +282,24 @@ func testVolumes(t *testing.T, e *env) {
 	}) {
 		t.Fatalf("the volume's usage reads %d bytes after writing 95 MB", used)
 	}
-	select {
-	case ev := <-events:
-		if !strings.HasPrefix(ev, "volume.full ") || !strings.Contains(ev, "/usr/share/nginx/html/files") {
-			t.Errorf("unexpected notification: %.200s", ev)
+	if private {
+		t.Skip("the platform's webhooks can't reach this machine, so volume.full wasn't checked; set WEBHOOK_ALLOW_PRIVATE=true in .env and restart just dev to check it")
+	}
+	timeout := time.After(4 * time.Minute)
+	for {
+		select {
+		case ev := <-events:
+			if strings.HasPrefix(ev, "test ") {
+				continue // the test notification
+			}
+			if !strings.HasPrefix(ev, "volume.full ") || !strings.Contains(ev, "/usr/share/nginx/html/files") {
+				t.Errorf("unexpected notification: %.200s", ev)
+			}
+			return
+		case <-timeout:
+			t.Error("no volume.full notification within 4 minutes")
+			return
 		}
-	case <-time.After(4 * time.Minute):
-		t.Error("no volume.full notification within 4 minutes")
 	}
 }
 

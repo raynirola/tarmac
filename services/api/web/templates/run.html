@@ -10,5 +10,5 @@
   {{with .Run.ExitCode}}<dt>Exit code</dt><dd>{{.}}</dd>{{end}}
 </dl></div>
 <h2>Output</h2>
-<pre class="log" data-log="run-logs:{{.Run.ID}}" data-offset="{{len .Log}}" data-title="Run output">{{or .LogText "Starting..."}}</pre>
+<pre class="log" data-log="run-logs:{{.Run.ID}}" data-offset="{{.Offset}}" data-title="Run output">{{or .LogText "Starting..."}}</pre>
 {{end}}

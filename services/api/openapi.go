@@ -50,19 +50,36 @@ var apiDocs = map[string]apiDoc{
 	"GET /v1/deployments/{id}":                {Summary: "Get a deployment", Response: Deployment{}},
 	svcDoc("GET", "/{service}/operations"):    {Summary: "List a database's deployments: each start, restart, settings change, upgrade, restore or failover", Response: []ServiceOp{}},
 	"GET /v1/operations/{id}":                 {Summary: "Get one of a database's deployments", Response: ServiceOp{}},
-	"GET /v1/operations/{id}/logs":            {Summary: "A database deployment's log, as plain text"},
 	"POST /v1/deployments/{id}/cancel":        {Summary: "Cancel a deployment in progress"},
 	"POST /v1/deployments/{id}/rollback":      {Summary: "Roll back to a deployment's image and configuration", Response: Deployment{}},
 	"POST /v1/deployments/{id}/approve":       {Summary: "Approve a deployment waiting in a protected environment", Response: Deployment{}},
 	"GET /v1/me":                              {Summary: "The signed-in account", Response: User{}},
 	"POST /v1/me/verify":                      {Summary: "Email a new link to confirm the account's address", Response: map[string]string{}},
 	"POST /v1/auth/verify":                    {Summary: "Confirm an account's email with its link's token; without that account's token, also set a new password, which signs it out everywhere", Request: struct{ Token, Password string }{}, Response: User{}},
+	"POST /v1/auth/password/reset":            {Summary: "Set a new password with a reset link's token, which signs the account out everywhere", Request: struct{ Token, Password string }{}, Response: resetResult{}},
 	"GET /v1/workspaces":                      {Summary: "Workspaces you belong to", Response: []Workspace{}},
+	"GET /v1/tokens":                          {Summary: "Your API tokens that haven't expired", Response: []APIToken{}},
+	"POST /v1/tokens":                         {Summary: "Make an API token (full or read-only, expiring); a token can't make one broader or longer-lived than itself", Request: createTokenRequest{}, Response: createdToken{}},
+	"GET /v1/suspended-workspaces":            {Summary: "Suspended workspaces, for operators", Response: []SuspendedWorkspace{}},
+	"POST /v1/suspended-workspaces/{workspace}/restore": {Summary: "Restore a suspended workspace to an owner, for operators; its services start again",
+		Request: restoreRequest{}, Response: SuspendedWorkspace{}},
+	"DELETE /v1/suspended-workspaces/{workspace}": {Summary: "Delete a suspended workspace and everything in it, for operators"},
 
 	svcDoc("POST", "/{service}/domains"): {Summary: "Add a custom domain; it's served once its TXT record is verified",
 		Request: struct{ Hostname string }{}, Response: CustomDomain{}},
 	svcDoc("POST", "/{service}/domains/{hostname}/verify"): {Summary: "Check a pending domain's TXT record and start serving it", Response: CustomDomain{}},
+
+	// Logs come a page at a time: from offset, or the last tail bytes. X-Next-Offset is
+	// where the next page starts, and X-More-Log says there's more already.
+	"GET /v1/deployments/{id}/logs":         {Summary: "A page of a deployment's build and deploy log, as plain text", Query: []string{"offset", "tail"}},
+	"GET /v1/runs/{id}/logs":                {Summary: "A page of a job run's log, as plain text", Query: []string{"offset", "tail"}},
+	"GET /v1/operations/{id}/logs":          {Summary: "A page of a database deployment's log, as plain text", Query: []string{"offset", "tail"}},
+	svcDoc("GET", "/{service}/logs/search"): {Summary: "Search a service's output, newest first; X-Next-Before is the next page's before", Response: []LogEntry{}, Query: logSearchQuery},
+	envDoc("GET", "/{env}/logs/search"):     {Summary: "Search every service's output in an environment, newest first; X-Next-Before is the next page's before", Response: []LogEntry{}, Query: logSearchQuery},
 }
+
+// logSearchQuery are the log searches' query parameters.
+var logSearchQuery = []string{"q", "since", "stream", "deployment", "before", "limit"}
 
 // apiDoc describes one operation: its summary, bodies and query parameters.
 type apiDoc struct {
@@ -91,7 +108,7 @@ type createEnvRequest struct {
 	From    string `json:"from,omitempty"`    // clone this environment
 	Data    bool   `json:"data,omitempty"`    // with from: copy its databases' data
 	TTL     string `json:"ttl,omitempty"`     // a preview, deleted after e.g. 48h
-	Cluster string `json:"cluster,omitempty"` // the nodes it runs on
+	Cluster string `json:"cluster,omitempty"` // the nodes it runs on; platform operators only
 	Default bool   `json:"default,omitempty"`
 }
 

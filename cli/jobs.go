@@ -79,6 +79,9 @@ func followRun(id string) error {
 		io.Copy(os.Stdout, resp.Body)
 		resp.Body.Close()
 		offset = resp.Header.Get("X-Next-Offset")
+		if resp.Header.Get("X-More-Log") == "true" { // the log comes a page at a time
+			continue
+		}
 		switch resp.Header.Get("X-Run-Status") {
 		case "succeeded":
 			fmt.Println("\n✓ run succeeded")

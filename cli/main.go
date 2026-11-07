@@ -164,7 +164,11 @@ func decode(resp *http.Response, v any) error {
 	if v == nil {
 		return nil
 	}
-	return json.NewDecoder(resp.Body).Decode(v)
+	// An empty body (204, or an older server's reply) leaves v as it was.
+	if err := json.NewDecoder(resp.Body).Decode(v); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
 }
 
 // unreachable wraps a failed request's error with where the CLI looked for the API.

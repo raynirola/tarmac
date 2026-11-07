@@ -32,7 +32,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/crypto/bcrypt"
 )
 
 // Confirmation settings: how long a link works, and what links and tokens look like.
@@ -101,14 +100,14 @@ func verifyToken(s string) string {
 }
 
 // sendVerification emails u a new confirmation link, unless u is confirmed already.
-// Callers check the limits first (mayEmail).
+// Callers check the limits first (mayEmail); the address's limit holds even for
+// requests racing each other (recordVerification).
 func (s *server) sendVerification(ctx context.Context, u User) error {
 	if u.EmailVerified {
 		return nil
 	}
 	token, hash := newSecret(verifyTokenPref)
-	if _, err := s.db.Exec(ctx, `INSERT INTO email_verifications (token_hash, user_id, email, expires_at) VALUES ($1, $2, $3, $4)`,
-		hash, u.ID, u.Email, time.Now().Add(verifyLifetime)); err != nil {
+	if err := s.recordVerification(ctx, u, hash); err != nil {
 		return err
 	}
 	subject, body := verifyEmail(s.dashboardURL + verifyLinkPath + token)
@@ -149,11 +148,25 @@ func (s *server) linkAccount(ctx context.Context, token string) (User, error) {
 
 // confirmEmail uses a confirmation token as c may (confirmRule): it confirms the
 // account's address and retires its links. When recovered, it has also recovered the
-// account for c (recoverAccount).
+// account for c (recoverAccount), and the workspaces that suspended are stopped.
 func (s *server) confirmEmail(ctx context.Context, token string, c confirmation) (u User, recovered bool, err error) {
-	var hash []byte
-	if c.NewPassword != "" && len(c.NewPassword) >= minPasswordLen {
-		if hash, err = bcrypt.GenerateFromPassword([]byte(c.NewPassword), 12); err != nil {
+	// The link, and whether using it recovers the account, are checked, and attempts on
+	// its account limited, before the new password is hashed: hashing takes a while, and
+	// anyone can send any token.
+	if u, err = s.linkAccount(ctx, token); err != nil {
+		return u, false, err
+	}
+	if c.NewPassword != "" {
+		if err = s.authLimits.account(u.ID); err != nil {
+			return u, false, err
+		}
+	}
+	if recovered, err = confirmRule(u.ID, c); err != nil {
+		return u, recovered, err
+	}
+	var hash string
+	if recovered {
+		if hash, err = hashPassword(ctx, c.NewPassword); err != nil {
 			return u, false, err
 		}
 	}
@@ -176,14 +189,21 @@ func (s *server) confirmEmail(ctx context.Context, token string, c confirmation)
 		if recovered, err = confirmRule(u.ID, c); err != nil {
 			return err
 		}
+		if recovered && hash == "" {
+			return errBadVerification // the link changed hands since it was checked
+		}
 		if err := markVerified(ctx, tx, &u); err != nil {
 			return err
 		}
 		if !recovered {
 			return nil
 		}
-		return recoverAccount(ctx, tx, &u, string(hash))
+		return recoverAccount(ctx, tx, &u, hash)
 	})
+	if err == nil && recovered {
+		s.revoked(u.ID)
+		go s.stopSuspendedWorkspaces()
+	}
 	return u, recovered, err
 }
 
@@ -214,9 +234,10 @@ func recoverAccount(ctx context.Context, tx querier, u *User, hash string) error
 
 // leaveWorkspacesSQL takes account $1, if it's recoverable (an unconfirmed password
 // signup: whoever made it may not own its address), out of every workspace it's in.
-// Those it leaves with no members are suspended: nobody sees them any more, and their
+// Those it leaves with no members are suspended: nobody sees them any more, their
 // GitHub installations, notification channels and pending invitations go, so nothing
-// more is deployed or sent from them. An account that had one suspended may create a
+// more is deployed or sent from them, and their services are stopped (suspend.go). The
+// invitations it sent to the others are expired: their sender is no longer a member. An account that had one suspended may create a
 // workspace of its own, even on an invite-only install, so its owner isn't left with
 // none. It answers how many were suspended, and whether the account may create one.
 const leaveWorkspacesSQL = `WITH left_ws AS (
@@ -232,6 +253,10 @@ const leaveWorkspacesSQL = `WITH left_ws AS (
 		DELETE FROM notification_channels WHERE workspace_id IN (SELECT id FROM suspended)
 	), invites AS (
 		DELETE FROM invitations WHERE workspace_id IN (SELECT id FROM suspended) AND accepted_at IS NULL
+	), sent AS (
+		UPDATE invitations SET expires_at = now()
+		WHERE invited_by = $1 AND workspace_id IN (SELECT workspace_id FROM left_ws) AND workspace_id NOT IN (SELECT id FROM suspended)
+		  AND accepted_at IS NULL AND expires_at > now()
 	), allow AS (
 		UPDATE users SET creates_workspaces = true WHERE id = $1 AND EXISTS (SELECT 1 FROM suspended)
 	)
@@ -263,10 +288,10 @@ func markVerified(ctx context.Context, tx pgx.Tx, u *User) error {
 	return nil
 }
 
-// signedInAs is the ID of the account request r is signed in as (by API token or
-// session), or "" if none. Public routes use it; they aren't signed in by protect.
-func (s *server) signedInAs(r *http.Request) string {
-	if u, _, _, err := s.userForRequest(r); err == nil {
+// signedInAs is the ID of the account request r, to a public dashboard or API route, is
+// signed in as for acting on (publicUser), or "" if none.
+func (s *server) signedInAs(r *http.Request, dashboard bool) string {
+	if u, err := s.publicUser(r, dashboard); err == nil {
 		return u.ID
 	}
 	return ""
@@ -281,7 +306,7 @@ func (s *server) handleVerifyEmail(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	u, recovered, err := s.confirmEmail(r.Context(), req.Token, confirmation{SignedInAs: s.signedInAs(r), NewPassword: req.Password})
+	u, recovered, err := s.confirmEmail(r.Context(), req.Token, confirmation{SignedInAs: s.signedInAs(r, false), NewPassword: req.Password})
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -324,7 +349,7 @@ func (s *server) pageVerify(w http.ResponseWriter, r *http.Request) {
 		pageErr(w, err)
 		return
 	}
-	s.renderVerify(w, r.PathValue("token"), u, s.signedInAs(r) == u.ID, "")
+	s.renderVerify(w, r.PathValue("token"), u, s.signedInAs(r, true) == u.ID, "")
 }
 
 // renderVerify draws a confirmation link's page for account u; mine says the browser
@@ -338,7 +363,7 @@ func (s *server) renderVerify(w http.ResponseWriter, token string, u User, mine 
 // account chooses a new password, is signed in with it, and the account's other sessions
 // and tokens end; a refused password shows the form again.
 func (s *server) actionVerify(w http.ResponseWriter, r *http.Request) {
-	token, me := r.PathValue("token"), s.signedInAs(r)
+	token, me := r.PathValue("token"), s.signedInAs(r, true)
 	u, recovered, err := s.confirmEmail(r.Context(), token, confirmation{SignedInAs: me, NewPassword: r.FormValue("password")})
 	var ae *apiError
 	if errors.As(err, &ae) && (ae == errConfirmNeedsPassword || ae.status == http.StatusBadRequest) {

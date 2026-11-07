@@ -18,11 +18,11 @@ tarmac deploy
 Sign up first; each account gets a workspace of its own:
 
 ```bash
-tarmac signup --email you@example.com      # prompts for a password; or open http://localhost:8080
+tarmac signup --email you@example.com      # prompts for a password; or open http://tarmac.localhost:8080
 tarmac whoami
 ```
 
-Then `tarmac login` on other machines, and an API token (`tarmac tokens create github-actions`, used as `TARMAC_TOKEN`) in CI.
+Then `tarmac login` on other machines, and an API token (`tarmac tokens create github-actions`, used as `TARMAC_TOKEN`) in CI. A token made from the CLI expires no later than your login; make longer-lived ones in the dashboard.
 
 ## The model
 
@@ -64,7 +64,7 @@ Workspace ─► Project ─► Environment ─► Service ─► Deployment
 - **Builds** reuse cached layers (the deploy log says how many steps were reused), with dependency caches kept per project. Old images and build cache are cleaned up hourly, keeping each service's latest 5 builds for rollbacks.
 - **Network logs and metrics** (in ClickHouse, kept 7 days): `tarmac requests` lists recent requests with status, duration and which replica served them; `tarmac metrics` shows CPU, memory, requests, p95 latency and 5xx per minute. The dashboard shows the same as sparkline tiles and tables.
 - **Alerts**: `tarmac alert add error_rate 5 --for 5 --webhook https://hooks.slack.com/...` fires when the 5xx rate is above 5% over five minutes, records the state change and POSTs it (Slack-compatible). Metrics: `cpu`, `memory`, `error_rate`, `latency_p95`.
-- **Protected environments**: `tarmac env protect production` makes every deployment there, including variable-triggered redeploys, wait for `tarmac approve <id>` (or the dashboard's Approve button), and refuses deletes and restores until it's unprotected.
+- **Protected environments**: `tarmac env protect production` makes every deployment there, including variable-triggered redeploys, wait for `tarmac approve <id>` (or the dashboard's Approve button), refuses deletes (services, volumes, old data) and restores until it's unprotected, and only admins copy its data or secret values elsewhere (clones, point-in-time restores).
 - **Preview environments**: `tarmac preview pr-42 --from staging --ttl 48h` clones an environment that deletes itself, databases and all, when its lifetime ends.
 - **Database branching**: `--data` on `tarmac env clone` and `tarmac preview` gives each cloned Postgres or MySQL database a copy of its source's data, streamed straight across before it's reported ready (admins only, like restores).
 - **Promotion**: every upload's source is archived, so `tarmac promote <deployment> --to production` rebuilds exactly that code with production's config, and `tarmac rebuild` rebuilds in place (e.g. after adding a database that needs a PHP extension).
@@ -72,7 +72,7 @@ Workspace ─► Project ─► Environment ─► Service ─► Deployment
 - **Engine settings**: `tarmac db settings cache` lists what an engine can do, and `tarmac db set cache maxmemory=256mb maxmemory-policy=allkeys-lru` changes it: cache eviction and persistence (Valkey), retries via delivery limits plus dead letters, TTLs and max lengths (RabbitMQ), and bucket lifecycle via `object_ttl` (S3).
 - **Point-in-time restore**: `tarmac db pitr db on` archives a Postgres database's log continuously; `tarmac db restore db --to-time "2026-11-04 08:39:09"` makes a new database with its data as it was then (any moment of the last week, to within a minute), leaving the original running.
 - **Multiple hosts**: list nodes in `var/nodes.json` (Docker hosts reached over SSH; see `deploy/nodes.example.json`) and environments in their cluster spread replicas across them, keep databases with their data, and reach each other over Swarm overlay networks. `tarmac nodes` shows them; `tarmac env create staging --cluster mini` picks where an environment runs. Built images reach nodes through the registry when `relay.registry` is set: a node fetches only the layers it lacks (usually just the app's own), so a redeploy's image arrives in under a second instead of ~50 s for a whole-image copy, which is the fallback. Each hour the registry drops images no deployment needs (the same ones pruned from the nodes: all but the live, in-flight and last five per service) and frees their layers; its compose service has `REGISTRY_STORAGE_DELETE_ENABLED` for that.
-- **Isolation between workspaces**: each environment builds in its own BuildKit builder, stores point-in-time archives in its own bucket with its own storage account, and its containers can't reach the platform's services or other workspaces' ports. The master key lives in a KMS (OpenBao).
+- **Isolation between workspaces**: each environment builds in its own BuildKit builder, stores point-in-time archives in its own bucket (each database with a storage account reaching only its own archive), and its containers can't reach the platform's services or other workspaces' ports. The master key lives in a KMS (OpenBao).
 - **Encryption at rest**: variables, database credentials, deployment snapshots, webhook URLs, backups and source archives are encrypted with a key per workspace, wrapped by a master key in `var/keys/master.key` (back it up; rotate by adding a new key first).
 - **Read replicas**: `tarmac db replicas db 2` adds Postgres hot standbys at `db-replica`, and services can reference `DATABASE_READ_URL` and `DB_READ_HOST`.
 - **Connection pooling**: `tarmac db set db pooling=on` runs PgBouncer at `db-pooler` (`pool_mode` transaction or session, `pool_size`), and services can reference `DATABASE_POOL_URL` and `DB_POOL_HOST`; `DATABASE_URL` stays direct, for migrations. Prepared statements work in transaction mode.
@@ -85,8 +85,8 @@ Workspace ─► Project ─► Environment ─► Service ─► Deployment
 - **Console**: `tarmac shell` opens an interactive shell in the live container (`--replica n`, or `-- <command>` for one command, also into databases), and the dashboard has a run-a-command console.
 - **Workers**: same codebase, different start command, e.g. `php artisan queue:work`.
 - **Environment management**: create (`tarmac env create qa`), clone (`tarmac env clone production qa` copies services and variables, with fresh, empty databases), rename (`tarmac env rename qa test`, which moves the URLs live without restarting anything), change the default (`tarmac env default test`), and delete. A project always keeps at least one environment; deleting the default promotes the oldest remaining one.
-- **Pre-deploy commands** (e.g. migrations) run in a one-off container before traffic switches.
-- **Dashboard** at http://localhost:8080 does what the CLI does, so you can sign in and deploy without it: create and delete projects; create, clone, rename, protect and delete environments (with preview lifetimes); create apps, workers, scheduled jobs and databases; deploy from GitHub, a public Git URL or a prebuilt image (folders go through the CLI); edit variables at every level (paste a .env file); change start and pre-deploy commands, healthchecks, schedules and replicas; add volumes, domains and alerts; edit engine settings, read replicas and backup schedules; restore backups. Plus deployments with cancel, redeploy and rollback, build and runtime logs, and configuration snapshots.
+- **Pre-deploy commands** (e.g. migrations) run in a one-off container before traffic switches, with the service's CPU and memory limits and a time limit (`PRE_DEPLOY_TIMEOUT`, default 30m).
+- **Dashboard** at http://tarmac.localhost:8080 does what the CLI does, so you can sign in and deploy without it: create and delete projects; create, clone, rename, protect and delete environments (with preview lifetimes); create apps, workers, scheduled jobs and databases; deploy from GitHub, a public Git URL or a prebuilt image (folders go through the CLI); edit variables at every level (paste a .env file); change start and pre-deploy commands, healthchecks, schedules and replicas; add volumes, domains and alerts; edit engine settings, read replicas and backup schedules; restore backups. Plus deployments with cancel, redeploy and rollback, build and runtime logs, and configuration snapshots.
 - Apps keep serving if the API is down, and the API reconciles routes when it restarts.
 
 **Your app's one requirement:** listen for HTTP on the port in the `PORT` environment variable (apps only).
@@ -159,7 +159,9 @@ just up          # Postgres, NATS, ClickHouse, Valkey, registry, S3
 just dev         # API + dashboard on :8080, edge router on :80
 ```
 
-To open the dashboard from your phone or another computer on the same network, set `DASHBOARD_HOSTS=tarmac.local` in `.env`. `just dev` then announces `tarmac.local` over Bonjour, and the edge router serves the dashboard at http://tarmac.local, while the API itself still listens on loopback only. iPhones, iPads and Macs resolve `.local` names; Android's support varies by app and version. Sign-in with GitHub still returns to `DASHBOARD_URL`, so use email sign-in there.
+The dashboard is at http://tarmac.localhost:8080 (`DASHBOARD_URL`), a host of its own: cookies ignore ports, so on `localhost` its sign-in cookie would also go to every app published on a localhost port. Opening http://localhost:8080 in a browser takes you there (removing the cookies that came to localhost, which sign nobody in there). Apps published on 127.0.0.1 still get cookies sent to `tarmac.localhost`, so a session only counts on the scheme and host it was made on, and only this machine reaches the plain-HTTP one; `TARMAC_PUBLISH_IP=127.0.0.2` keeps apps' ports off that address altogether (see `.env.example`). Upgrading signs everyone out of the dashboard once. Existing `.env` files: run `bash scripts/env-keys.sh` to move `DASHBOARD_URL` and generate `EDGE_SECRET`, and point the GitHub App's callback and setup URLs at the new host.
+
+To open the dashboard from your phone or another computer on the same network, set `DASHBOARD_HOSTS=tarmac.local` in `.env`. `just dev` then announces `tarmac.local` over Bonjour, and the edge router serves the dashboard at https://tarmac.local (plain HTTP is redirected, and browsers are told to stick to HTTPS there; bookmark the https:// address, and treat a plain http://tarmac.local page asking for your password as an impostor), while the API itself still listens on loopback only. The edge proves itself to the API with `EDGE_SECRET`; without it the dashboard isn't served there. Bonjour names can be announced by anyone on the network, so trust the local CA on each device and heed certificate warnings: copy `var/edge-ca/ca.crt` to it yourself (AirDrop, a cable; not over the network you're protecting), compare `openssl x509 -noout -fingerprint -sha256 -in var/edge-ca/ca.crt` with what the device shows, then on iOS install the profile (Settings, General, VPN & Device Management) and turn it on under Settings, General, About, Certificate Trust Settings; on macOS add it to the System keychain and set it to Always Trust; on Android install it under Security, Encryption & credentials. Keep `var/edge-ca/ca.key` private: it can sign a certificate for any site those devices trust. iPhones, iPads and Macs resolve `.local` names; Android's support varies by app and version. GitHub returns to `DASHBOARD_URL` only, so sign-in and connecting with GitHub are refused elsewhere; use email sign-in there. https://tarmac.localhost is sent to `DASHBOARD_URL` unless that is the https one.
 
 Add `.tools/bin` to your `PATH` to run `tarmac` from any folder:
 
@@ -173,7 +175,7 @@ Try the examples: `tarmac deploy examples/node-hello`, `examples/php-hello`, `ex
 
 `go test ./...` in each module runs the unit tests (CI runs them, with `gofmt` and `go vet`, on every push).
 
-`just e2e` runs the end-to-end suite against the running platform (`just dev`), in about 8 minutes, in a project of its own that it deletes afterwards. It deploys an image and an example app from source, provisions every engine, backs up, restores and rotates passwords, fills a volume until `volume.full` fires, scales through the edge router, and samples this machine's process list for any secret it set (with a canary, so the check can't pass by seeing nothing). `E2E_ONLY=deploy,source,databases,volumes,scaling` runs some parts; `E2E_KEEP=1` keeps the project. Run it before and after changes to how services run. Details in [e2e/doc.go](e2e/doc.go).
+`just e2e` runs the end-to-end suite against the running platform (`just dev`), in about 8 minutes, in a project of its own that it deletes afterwards. It deploys an image and an example app from source, provisions every engine, backs up, restores and rotates passwords, fills a volume until `volume.full` fires (its webhook is on this machine, so that check needs `WEBHOOK_ALLOW_PRIVATE=true` in `.env`; without it, it is skipped), scales through the edge router, and samples this machine's process list for any secret it set (with a canary, so the check can't pass by seeing nothing). `E2E_ONLY=deploy,source,databases,volumes,scaling` runs some parts; `E2E_KEEP=1` keeps the project. Run it before and after changes to how services run. Details in [e2e/doc.go](e2e/doc.go).
 
 ## How it works
 
@@ -229,21 +231,21 @@ Write one file in [services/api/engines](services/api/engines) that implements `
 
 | Service | Port(s) | Notes |
 |---|---|---|
-| Dashboard / API | 127.0.0.1:8080 | sign in first; loopback only (plain HTTP) |
+| Dashboard / API | 127.0.0.1:8080 | dashboard at `tarmac.localhost:8080` (its own host, so apps on localhost ports never get its cookies); loopback only (plain HTTP) |
 | Edge router | 80, 443 | serves `*.localhost` and custom domains; HTTPS via the local CA in `var/edge-ca` |
 | Postgres 18 | 5432 | platform database; user `tarmac`, `POSTGRES_PASSWORD`; `just psql` |
-| NATS (JetStream) | 4222, monitor 8222 | holds the routes bucket; user `tarmac`, `NATS_PASSWORD` |
+| NATS (JetStream) | 4222 | holds the routes bucket; user `tarmac`, `NATS_PASSWORD`; monitoring (8222) inside its container only |
 | ClickHouse | 8123, 9000 | user `tarmac`, `CLICKHOUSE_PASSWORD`; network logs and metrics |
 | Valkey | 6379 | `VALKEY_PASSWORD` |
 | OCI registry | 5050 | user `tarmac`, `REGISTRY_PASSWORD`; 5000 is taken by macOS AirPlay |
-| SeaweedFS S3 | 8333, 9333 | no auth locally; holds source archives (`tarmac-sources`) and backups (`tarmac-backups`) |
+| SeaweedFS S3 | 8333, 9333 | 4.48 or later (pinned); holds source archives (`tarmac-sources`), backups (`tarmac-backups`) and each workspace's bucket |
 | Mailpit | SMTP 1025, web 8025 | catches all email (invitations, password resets): http://localhost:8025 |
 | OpenBao (KMS) | 8200 | holds the master key; the platform initializes and unseals it (`var/kms/`, back it up) |
-| Image mirrors | 5051 (ghcr.io), 5052 (Docker Hub) | pull-through caches for the workspace builders |
+| Image mirrors | 5051 (ghcr.io), 5052 (Docker Hub) | pull-through caches for the workspace builders, which reach them from their own network (`tarmac-builds`) |
 
 ### Service passwords
 
-Postgres, NATS, ClickHouse, Valkey and the registry each have a password of their own in `.env`, generated by `scripts/env-keys.sh` (part of `just bootstrap`). `compose.yaml` gives them to the services, and `DATABASE_URL`, `NATS_URL`, `CLICKHOUSE_URL` and `VALKEY_URL` carry them to the API and the edge router, which refuse to start without them (`PLATFORM_ALLOW_INSECURE=true` allows it, for development only). The API runs its docker CLI with configs of its own, made from `DOCKER_CONFIG`: `var/docker`, without any registry credentials, for builds and everything else, and `var/docker-registry`, with the registry's account for `127.0.0.1:5050` only, for the push, pull and tag commands that send images to nodes. Credentials for private base images in `DOCKER_CONFIG` don't reach builds.
+Postgres, NATS, ClickHouse, Valkey and the registry each have a password of their own in `.env`, generated by `scripts/env-keys.sh` (part of `just bootstrap`). `compose.yaml` gives them to the services, and `DATABASE_URL`, `NATS_URL`, `CLICKHOUSE_URL` and `VALKEY_URL` carry them to the API and the edge router, which refuse to start without them (`PLATFORM_ALLOW_INSECURE=true` allows it, for development only). The API runs its docker CLI with configs of its own, made from `DOCKER_CONFIG`: `var/docker`, without any registry credentials, for builds and everything else, and `var/docker-registry`, with the registry's account for `127.0.0.1:5050` only, for the push, pull and tag commands that send images to nodes. Registry credentials in `DOCKER_CONFIG` (for private base images, or a Docker Hub login) reach no docker command the platform runs, builds above all: pulls outside the builders' mirrors, such as an app deployed from a public image, are anonymous, within Docker Hub's anonymous rate limit.
 
 On an install from before these passwords (its URLs still say `tarmac:tarmac` or have none), once:
 

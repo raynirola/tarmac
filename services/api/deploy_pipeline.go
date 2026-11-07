@@ -13,7 +13,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"slices"
 )
 
@@ -36,6 +35,7 @@ type deployPlan struct {
 	Resumes      int           `json:"resumes,omitempty"` // times an API restart interrupted it (failsafe.go)
 	Pull         bool          `json:"pull,omitempty"`    // Image is a registry image to pull (image.go)
 	Scrub        *secretScrub  `json:"scrub,omitempty"`   // run the live config less these (github_preview_secrets.go)
+	Live         bool          `json:"live,omitempty"`    // run the live config, unchanged (maintenance)
 }
 
 // inFlightDeploy is a running deployment's entry in server.inFlight: its service, and
@@ -48,14 +48,15 @@ type inFlightDeploy struct {
 // deployLog is the build-and-deploy log a user sees in the CLI and dashboard.
 type deployLog struct{ io.Writer }
 
-// step writes a "==> " line to the log, marking a stage of the deployment.
+// step writes a "==> " line to the log, marking a stage of the deployment. A live log
+// keeps it even just past its cap (liveLog.writeStep).
 func (l deployLog) step(format string, args ...any) {
-	fmt.Fprintf(l, "==> "+format+"\n", args...)
-}
-
-// logPath is where deployment id's build-and-deploy log is kept.
-func (s *server) logPath(id string) string {
-	return filepath.Join(s.dataDir, "logs", id+".log")
+	line := fmt.Sprintf("==> "+format+"\n", args...)
+	if live, ok := l.Writer.(*liveLog); ok {
+		live.writeStep([]byte(line))
+		return
+	}
+	io.WriteString(l, line)
 }
 
 // lockService waits until no other deploy of the service is running, or ctx ends.
@@ -74,6 +75,9 @@ func (s *server) lockService(ctx context.Context, serviceID string) (unlock func
 // In a protected environment (or a preview of one) it waits for approval instead (see
 // approvals.go).
 func (s *server) startDeployment(ctx context.Context, svc Service, trigger, rollbackOf string, plan deployPlan) (*Deployment, error) {
+	if err := s.refuseSuspended(ctx, svc.env.project.WorkspaceID); err != nil {
+		return nil, err
+	}
 	gated, err := s.needsApproval(ctx, svc.env)
 	if err != nil {
 		return nil, err
@@ -104,8 +108,8 @@ func (s *server) startDeployment(ctx context.Context, svc Service, trigger, roll
 }
 
 // skipsApproval reports whether deployments with trigger start without approval even
-// where they'd need it: maintenance restarts run what's live, unchanged, and secret
-// clean-ups run it less some variables. Neither runs anything new.
+// where they'd need it: maintenance restarts run what's live, unchanged (their plans
+// are Live), and secret clean-ups run it less some variables. Neither runs anything new.
 func skipsApproval(trigger string) bool {
 	return trigger == triggerMaintenance || trigger == triggerSecretCleanup
 }
@@ -154,7 +158,7 @@ func (s *server) runDeployment(ctx context.Context, d Deployment, serviceID stri
 		defer os.RemoveAll(plan.Src)
 	}
 	defer s.clearPlan(bg, d.ID)
-	f, err := os.OpenFile(s.logPath(d.ID), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	f, err := createLog(s.deployLogPath(d.ID))
 	if err != nil {
 		s.setStatus(bg, d.ID, statusFailed, platformFault(err.Error()))
 		return
@@ -174,9 +178,25 @@ func (s *server) runDeployment(ctx context.Context, d Deployment, serviceID stri
 			s.skipSuperseded(bg, d, newer, log)
 			return
 		}
-		err = s.deploy(ctx, d, serviceID, plan, log)
+		if err = s.mayRun(ctx, d, plan); err == nil {
+			err = s.deploy(ctx, d, serviceID, plan, log)
+		}
 	}
 	s.recordDeployResult(ctx, d, err, log)
+}
+
+// mayRun fails unless deployment d may still run now, whenever it was started (held for
+// approval, or resumed after a restart): its workspace isn't suspended, and a commit
+// it builds from GitHub came through an installation still connected to its workspace,
+// usable for its repository (checkGitSource).
+func (s *server) mayRun(ctx context.Context, d Deployment, plan deployPlan) error {
+	if err := s.refuseSuspended(ctx, d.WorkspaceID); err != nil {
+		return err
+	}
+	if plan.Git != nil {
+		return s.checkGitSource(ctx, d.WorkspaceID, *plan.Git)
+	}
+	return nil
 }
 
 // skipSuperseded ends deployment d, cancelled, because deployment newer replaces it.

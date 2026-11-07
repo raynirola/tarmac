@@ -41,11 +41,18 @@ func insertSession(ctx context.Context, db querier, u User, hash string, expires
 	return credentialWritten(tag, err)
 }
 
-// insertAPIToken stores a named API token (its hash) for u, if u is still at the epoch
-// it was read at.
-func insertAPIToken(ctx context.Context, db querier, u User, id, name, hash string) error {
-	tag, err := db.Exec(ctx, `INSERT INTO api_tokens (id, user_id, name, token_hash)
-		SELECT $1, id, $3, $4 FROM users WHERE id = $2 AND credentials_epoch = $5 FOR SHARE`, id, u.ID, name, hash, u.Epoch)
+// newToken is an API token to store: its ID, name, secret's hash, scope and expiry.
+type newToken struct {
+	ID, Name, Hash string
+	Scope          tokenScope
+	Expires        time.Time
+}
+
+// insertAPIToken stores API token t for u, if u is still at the epoch it was read at.
+func insertAPIToken(ctx context.Context, db querier, u User, t newToken) error {
+	tag, err := db.Exec(ctx, `INSERT INTO api_tokens (id, user_id, name, token_hash, scope, expires_at)
+		SELECT $1, id, $3, $4, $6, $7 FROM users WHERE id = $2 AND credentials_epoch = $5 FOR SHARE`,
+		t.ID, u.ID, t.Name, t.Hash, u.Epoch, string(t.Scope), t.Expires)
 	return credentialWritten(tag, err)
 }
 

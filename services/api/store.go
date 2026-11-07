@@ -91,9 +91,14 @@ func (s *server) listProjects(ctx context.Context) ([]Project, error) {
 	return projects, nil
 }
 
-// deleteProjectRow deletes a project's row; the database cascades to what's in it.
+// deleteProjectRow deletes a project's row; the database cascades to what's in it, and
+// its logs go too.
 func (s *server) deleteProjectRow(ctx context.Context, id string) error {
+	logs := s.logsOf(ctx, logsOfProject, id)
 	_, err := s.db.Exec(ctx, `DELETE FROM projects WHERE id = $1`, id)
+	if err == nil {
+		removeLogFiles(logs)
+	}
 	return err
 }
 
@@ -168,8 +173,12 @@ func (s *server) setDefaultEnvironment(ctx context.Context, projectID, id string
 }
 
 // deleteEnvironmentRow deletes an environment's row; the database cascades to what's
-// in it.
+// in it, and its logs go too.
 func (s *server) deleteEnvironmentRow(ctx context.Context, id string) error {
+	logs := s.logsOf(ctx, logsOfEnvironment, id)
 	_, err := s.db.Exec(ctx, `DELETE FROM environments WHERE id = $1`, id)
+	if err == nil {
+		removeLogFiles(logs)
+	}
 	return err
 }

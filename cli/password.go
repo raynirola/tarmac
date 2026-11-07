@@ -14,6 +14,10 @@ import (
 	"golang.org/x/term"
 )
 
+// recoveredNote explains a reset that recovered an account whose address wasn't
+// confirmed, as the dashboard's page does.
+const recoveredNote = "This account is no longer in the workspaces it was in before, so nothing someone else set up comes with it. After signing in: tarmac workspace create <name>"
+
 // passwordCmd asks for a reset link, or uses one.
 func passwordCmd(args []string) error {
 	flags := flag.NewFlagSet("password", flag.ExitOnError)
@@ -48,10 +52,14 @@ func passwordCmd(args []string) error {
 				return errors.New("the passwords don't match")
 			}
 		}
-		if err := sendJSON(http.MethodPost, "/v1/auth/password/reset", map[string]string{"token": pos[1], "password": password}, nil); err != nil {
+		var res struct{ Recovered bool }
+		if err := sendJSON(http.MethodPost, "/v1/auth/password/reset", map[string]string{"token": pos[1], "password": password}, &res); err != nil {
 			return err
 		}
 		fmt.Println("Password changed. You're signed out everywhere and your API tokens are revoked; sign in again with tarmac login.")
+		if res.Recovered {
+			fmt.Println(recoveredNote)
+		}
 		return nil
 	}
 	return errors.New("usage: tarmac password forgot [--email e] | tarmac password reset <link>")

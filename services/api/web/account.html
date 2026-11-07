@@ -1,7 +1,7 @@
 {{define "crumbs"}}<span class="sep">/</span><span>Account</span>{{end}}
 {{define "content"}}
 <h1>Account</h1>
-{{with .NewToken}}<p class="flash">New API token "{{$.NewTokenName}}". Copy it now; it isn't shown again:<br><code>{{.}}</code><br>Use it as <code>TARMAC_TOKEN</code> in CI.</p>{{end}}
+{{with .NewToken}}<p class="flash">New API token "{{$.NewTokenName}}". Copy it now; it isn't shown again:<br><code>{{.}}</code><br>Use it as <code>TARMAC_TOKEN</code> in CI. It expires {{utc $.NewTokenExpires}}.</p>{{end}}
 <h2>Profile</h2>
 <div class="card rows">
 <form class="row" method="post" action="/account/profile">
@@ -20,14 +20,16 @@
   <p class="hint">You're signed out everywhere else, and your API tokens are revoked.</p>
   {{template "modal-actions" "Save password"}}</form></dialog>
 <div class="section-head"><h2 id="tokens">API tokens</h2><button type="button" data-modal="new-token">Create token</button></div>
-{{if .Tokens}}<div class="card"><table><tr><th>Token</th><th>Created</th><th>Last used</th><th></th></tr>
-{{range .Tokens}}<tr><td>{{.Name}} <code class="muted">{{.ID}}</code></td><td class="muted">{{ago .CreatedAt}}</td><td class="muted">{{with .LastUsedAt}}{{ago .}}{{else}}never{{end}}</td>
+{{if .Tokens}}<div class="card"><table><tr><th>Token</th><th>Created</th><th>Last used</th><th>Expires</th><th></th></tr>
+{{range .Tokens}}<tr><td>{{.Name}} <code class="muted">{{.ID}}</code>{{if eq .Scope "read"}} <span class="muted">read-only</span>{{end}}</td><td class="muted">{{ago .CreatedAt}}</td><td class="muted">{{with .LastUsedAt}}{{ago .}}{{else}}never{{end}}</td><td class="muted">{{utc .ExpiresAt}}</td>
 <td class="end"><details class="menu row-menu"><summary class="kebab" aria-label="Actions for {{.Name}}">⋯</summary><div class="menu-body">
   <form method="post" action="/account/tokens/{{.ID}}/revoke" onsubmit="return confirm('Revoke ' + {{.Name}} + '? Anything using it stops working.')"><button class="link bad">Revoke</button></form></div></details></td></tr>{{end}}
 </table></div>{{else}}<p class="muted">No tokens yet. Create one for CI, or sign in from a terminal with <code>tarmac login</code>.</p>{{end}}
 <dialog class="modal" id="new-token" aria-labelledby="new-token-title"><form class="form" method="post" action="/account/tokens">
   <h2 id="new-token-title">Create an API token</h2>
   <label>Name<input name="name" placeholder="e.g. github-actions"></label>
-  <p class="hint">It acts as you. It's shown once, right after.</p>
+  <label>Access<select name="scope"><option value="full">full: acts as you</option><option value="read">read-only: sees what you see, changes nothing</option></select></label>
+  <label>Expires after (days)<input name="days" type="number" min="1" max="{{.TokenMaxDays}}" value="{{.TokenDays}}"></label>
+  <p class="hint">It's shown once, right after.</p>
   {{template "modal-actions" "Create token"}}</form></dialog>
 {{end}}

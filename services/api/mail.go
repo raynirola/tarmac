@@ -73,11 +73,17 @@ func (m mailer) sendAsync(to, subject, body string) {
 	}()
 }
 
-// inviteEmail is the subject and body of an invitation to workspace, as role, from
-// inviter.
-func inviteEmail(inviter, workspace, role, link string) (subject, body string) {
-	return fmt.Sprintf("%s invited you to %s on tarmac", inviter, workspace),
-		fmt.Sprintf(`%s invited you to join %s on tarmac, as %s.
+// inviteEmail is the subject and body of an invitation to workspace, as role. The text
+// is fixed: the only words an inviter chooses are the workspace's name, in the body,
+// without anything that looks like a link or an address (mailSafeName), so an
+// invitation can't carry someone else's message.
+func inviteEmail(workspace, role, link string) (subject, body string) {
+	where := "a workspace"
+	if name := mailSafeName(workspace); name != "" {
+		where = "the workspace “" + name + "”"
+	}
+	return "You're invited to a workspace on tarmac",
+		fmt.Sprintf(`You're invited to join %s on tarmac, as %s.
 
 Accept the invitation:
 
@@ -87,7 +93,7 @@ The link works once and expires in 7 days. If you don't have an account yet, you
 create one with this email address. From the CLI: tarmac join %s
 
 If you weren't expecting this, you can ignore it.
-`, inviter, workspace, role, link, link)
+`, where, role, link, link)
 }
 
 // resetEmail is the subject and body of a password reset email with its link.

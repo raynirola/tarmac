@@ -86,13 +86,13 @@ type scaleState struct {
 	lowSince, changed time.Time
 }
 
-// runAutoscaler checks every autoscaled app and worker every autoscaleEvery, for as
-// long as the API runs.
+// runAutoscaler checks every autoscaled app and worker outside suspended workspaces
+// every autoscaleEvery, for as long as the API runs.
 func (s *server) runAutoscaler() {
 	states := map[string]*scaleState{}
 	for range time.Tick(autoscaleEvery) {
 		ctx, cancel := context.WithTimeout(context.Background(), autoscaleEvery)
-		rows, err := s.db.Query(ctx, `SELECT id FROM services WHERE max_replicas > 0 AND NOT sleeping AND type IN ('app', 'worker')`)
+		rows, err := s.db.Query(ctx, `SELECT s.id FROM services s WHERE s.max_replicas > 0 AND NOT s.sleeping AND s.type IN ('app', 'worker') AND `+activeServiceSQL)
 		var ids []string
 		if err == nil {
 			for rows.Next() {

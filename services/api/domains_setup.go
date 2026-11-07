@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 
@@ -33,7 +34,8 @@ func (s *server) setupDomains(ctx context.Context) {
 	}
 }
 
-// removeSquattedDomains deletes the custom domains squatted lists.
+// removeSquattedDomains deletes the custom domains squatted lists, and the route of
+// each one that was verified. It runs at start-up and with every domain check.
 func (s *server) removeSquattedDomains(ctx context.Context) error {
 	owner := ` JOIN services s ON s.id = x.service_id JOIN environments e ON e.id = s.environment_id JOIN projects p ON p.id = e.project_id`
 	custom, err := s.domainClaims(ctx, `SELECT x.hostname, x.service_id, p.workspace_id FROM domains x`+owner)
@@ -48,8 +50,19 @@ func (s *server) removeSquattedDomains(ctx context.Context) error {
 		return err
 	}
 	for _, c := range squatted(custom, generated) {
-		if _, err := s.db.Exec(ctx, `DELETE FROM domains WHERE hostname = $1 AND service_id = $2`, c.host, c.serviceID); err != nil {
+		var verified bool
+		err := s.db.QueryRow(ctx, `DELETE FROM domains WHERE hostname = $1 AND service_id = $2 RETURNING verified_at IS NOT NULL`,
+			c.host, c.serviceID).Scan(&verified)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue // removed meanwhile
+		}
+		if err != nil {
 			return err
+		}
+		if verified && s.routes != nil {
+			if err := s.routes.Delete(ctx, c.host); err != nil {
+				slog.Error("removing a squatted domain's route", "host", c.host, "err", err)
+			}
 		}
 		slog.Warn("removed a custom domain that takes another app's generated domain", "host", c.host, "service", c.serviceID)
 	}

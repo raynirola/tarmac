@@ -173,46 +173,6 @@ func publicHostName(host string) bool {
 	return tld != "" && strings.Trim(tld, "abcdefghijklmnopqrstuvwxyz") == ""
 }
 
-// nonPublicPrefixes are address ranges beyond netip's own classes that aren't the
-// public internet: this network, carrier-grade NAT (and Tailscale), IETF protocol
-// assignments, benchmarking, documentation, reserved, and IPv6 documentation and
-// discard prefixes.
-var nonPublicPrefixes = func() []netip.Prefix {
-	var ps []netip.Prefix
-	for _, s := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15",
-		"198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "100::/64", "2001:db8::/32", "fec0::/10"} {
-		ps = append(ps, netip.MustParsePrefix(s))
-	}
-	return ps
-}()
-
-// nat64Prefix is the well-known NAT64 prefix, whose addresses carry an IPv4 one.
-var nat64Prefix = netip.MustParsePrefix("64:ff9b::/96")
-
-// publicAddr reports whether an address is on the public internet: not loopback,
-// private, link-local (cloud metadata), multicast, unspecified or reserved, also when
-// wrapped in IPv6.
-func publicAddr(ip netip.Addr) bool {
-	ip = ip.Unmap()
-	if nat64Prefix.Contains(ip) {
-		b := ip.As16()
-		ip = netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})
-	}
-	if !ip.IsValid() || ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() || ip.IsMulticast() {
-		return false
-	}
-	if ip.Is4() && ip == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
-		return false
-	}
-	for _, p := range nonPublicPrefixes {
-		if p.Contains(ip) {
-			return false
-		}
-	}
-	return true
-}
-
 // wellKnownRegistries are public registries whose names aren't looked up before a
 // pull: they're public by definition, and it saves a lookup per pull.
 var wellKnownRegistries = map[string]bool{

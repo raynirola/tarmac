@@ -79,39 +79,105 @@ func (s *server) handleShell(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	auditNote(r.Context(), "command", command)
+	auditNote(r.Context(), "command", commandName(command))
 	if command == "" {
 		command = defaultShell
 	}
+	// One place per user and workspace (shells.open for one on a terminal, which the host
+	// has few of; commands.open for a plain command), and a long-lived connection
+	// watched for revocation (openLive).
 	tty := r.URL.Query().Get("tty") == "1"
-	cmd := runner.ExecCommand(context.Background(), container, []string{"sh", "-c", command}, ExecOpts{Stdin: true, TTY: tty})
+	limits := commands
+	if tty {
+		limits = shells
+	}
+	release, err := limits.open(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	defer release()
+	_, live, releaseLive, err := s.openLive(r.Context(), liveShell, roleDeveloper)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	defer releaseLive()
 
 	conn, buf, err := http.NewResponseController(w).Hijack()
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	defer conn.Close()
 	fmt.Fprintf(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: %s\r\nConnection: Upgrade\r\n\r\n", shellUpgradeID)
 
-	if !tty {
-		cmd.Stdout, cmd.Stderr = conn, conn
-		if err := cmd.Run(); err != nil {
-			fmt.Fprintf(conn, "\r\n[tarmac] %s\r\n", shellError(err))
-		}
-		return
-	}
+	// A command without a terminal (a script, a migration) may print nothing for long
+	// stretches, so only an interactive shell ends when idle.
+	ss := newShellSessionIn(live, tty)
+	cmd := runner.ExecCommand(ss.ctx, container, []string{"sh", "-c", command}, ExecOpts{Stdin: true, TTY: tty})
 	rows, _ := strconv.Atoi(r.URL.Query().Get("rows"))
 	cols, _ := strconv.Atoi(r.URL.Query().Get("cols"))
-	f, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: uint16(max(rows, 24)), Cols: uint16(max(cols, 80))})
-	if err != nil {
-		fmt.Fprintf(conn, "[tarmac] %s\r\n", platformFault("starting a shell: "+err.Error()))
+	serveShell(ss, cmd, conn, buf.Reader, tty, rows, cols)
+}
+
+// shellNoteTimeout is how long the note saying why a shell ended may take to send; a
+// client that isn't reading doesn't get it.
+const shellNoteTimeout = 5 * time.Second
+
+// serveShell runs cmd, made with ss.ctx, connected to the hijacked conn (with input
+// already buffered at hijack), on a terminal of rows by cols if tty, until it's done;
+// then conn is closed. The shell, its docker exec and the connection all end together:
+// when the client goes or stops reading for the session's idle time, when the command
+// exits, when the session times out, or when the caller's access is revoked. Cancelling
+// ss.ctx is the one thing that kills the docker exec; it's reaped before this returns.
+func serveShell(ss *shellSession, cmd *exec.Cmd, conn net.Conn, buffered *bufio.Reader, tty bool, rows, cols int) {
+	cmd.WaitDelay = shellNoteTimeout // never wait on output nobody can take
+	closed := make(chan struct{})
+	go func() {
+		<-ss.ctx.Done()
+		if note := ss.endNote(); note != "" {
+			conn.SetWriteDeadline(time.Now().Add(shellNoteTimeout))
+			fmt.Fprintf(conn, "\r\n[tarmac] %s\r\n", note)
+		}
+		conn.Close()
+		close(closed)
+	}()
+	defer func() { ss.end(); <-closed }()
+	out := ss.clientWriter(conn)
+	if tty {
+		runShellTTY(ss, cmd, out, conn, buffered, rows, cols)
 		return
 	}
-	defer f.Close()
-	go copyInput(f, buf.Reader, conn)
-	io.Copy(conn, f)
+	go func() { // the command has no input: the client only ever closes
+		io.Copy(io.Discard, conn)
+		ss.end()
+	}()
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Run(); err != nil && ss.ctx.Err() == nil {
+		fmt.Fprintf(out, "\r\n[tarmac] %s\r\n", shellError(err))
+	}
+}
+
+// runShellTTY runs cmd on a pseudo-terminal of rows by cols (at least 24 by 80), its
+// output going to out and its input read from conn (after what was buffered at hijack),
+// until the shell exits or the session ends; then it reaps the shell's docker exec
+// (killed by the session ending) and closes the terminal.
+func runShellTTY(ss *shellSession, cmd *exec.Cmd, out io.Writer, conn net.Conn, buffered *bufio.Reader, rows, cols int) {
+	f, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: uint16(max(rows, 24)), Cols: uint16(max(cols, 80))})
+	if err != nil {
+		fmt.Fprintf(out, "[tarmac] %s\r\n", platformFault("starting a shell: "+err.Error()))
+		return
+	}
+	stop := context.AfterFunc(ss.ctx, func() { f.Close() }) // unblocks the output copy
+	defer stop()
+	go func() {
+		copyInput(activeWriter{f, ss}, buffered, conn)
+		ss.end() // the client went
+	}()
+	io.Copy(out, f)
+	ss.end() // the shell exited
 	cmd.Wait()
+	f.Close()
 }
 
 // checkCommand refuses a console command with a NUL byte: no shell command can hold
@@ -176,12 +242,13 @@ func (s *server) handleCA(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, s.caFile)
 }
 
-// guard only answers requests addressed to localhost or to a name in DASHBOARD_HOSTS
-// (e.g. tarmac.local, which the edge router forwards here from the local network), which
+// guard only answers requests addressed to localhost, the dashboard's host or a name in
+// DASHBOARD_HOSTS (e.g. tarmac.local, which the edge router forwards here from the local
+// network), which
 // defeats DNS rebinding, and refuses cross-site requests that change things (CSRF).
 func guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if host := requestHost(r); host != "localhost" && host != "127.0.0.1" && host != "::1" && !dashboardHosts[host] {
+		if !servedHost(requestHost(r)) {
 			http.Error(w, "tarmac: this address isn't served here", http.StatusForbidden)
 			return
 		}

@@ -57,29 +57,46 @@ func (s *server) dashboardAuthRoutes(rt *router) {
 	rt.HandleFunc("POST /workspace/notifications/{id}/remove", s.actionRemoveChannel)
 }
 
-// safeNext keeps post-login redirects on this site.
+// safeNext keeps post-login and post-form redirects on this site: next must be a path
+// (one leading slash, no scheme or host) of printable ASCII without spaces or
+// backslashes, or it's "/". Browsers drop tabs and newlines and read a backslash as a
+// slash, so "/\t/evil.example" or "/\\evil.example" would leave the site.
 func safeNext(next string) string {
-	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.Contains(next, "\\") {
+	for i := 0; i < len(next); i++ {
+		if c := next[i]; c <= ' ' || c >= 0x7f || c == '\\' {
+			return "/"
+		}
+	}
+	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") {
+		return "/"
+	}
+	u, err := url.Parse(next)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil || u.Opaque != "" || !strings.HasPrefix(u.Path, "/") {
 		return "/"
 	}
 	return next
 }
 
-// startSession signs u in: it creates a session and sets its cookie on w.
+// startSession signs u in: it creates a session, bound to where r was sent, and sets
+// its cookie on w. Nobody signs in where sessions aren't accepted (sessionScope).
 func (s *server) startSession(w http.ResponseWriter, r *http.Request, u User) error {
-	token, err := s.createSession(r.Context(), u)
+	scope, ok := sessionScope(r)
+	if !ok {
+		return badRequestf("sign in at %s", s.dashboardURL)
+	}
+	token, err := s.createSession(r.Context(), u, scope)
 	if err != nil {
 		return err
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
-		Secure: r.TLS != nil, MaxAge: int(sessionLifetime.Seconds())})
+	setCookie(w, r, &http.Cookie{Name: sessionCookie, Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		MaxAge: int(sessionLifetime.Seconds())})
 	return nil
 }
 
 // setWorkspaceCookie makes the workspace with this slug the one the browser works in,
 // for a year.
-func setWorkspaceCookie(w http.ResponseWriter, slug string) {
-	http.SetCookie(w, &http.Cookie{Name: workspaceCookie, Value: slug, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 365 * 24 * 3600})
+func setWorkspaceCookie(w http.ResponseWriter, r *http.Request, slug string) {
+	setCookie(w, r, &http.Cookie{Name: workspaceCookie, Value: slug, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 365 * 24 * 3600})
 }
 
 // pageLogin shows the sign-in form; ?next= is where it goes after.
@@ -100,7 +117,12 @@ func (s *server) actionLogin(w http.ResponseWriter, r *http.Request) {
 		fail("Too many failed sign-ins. Try again in a few minutes.")
 		return
 	}
-	u, err := s.authenticateUser(r.Context(), email, r.FormValue("password"))
+	u, err := s.authenticateUser(r.Context(), email, r.FormValue("password"), clientIP(r))
+	if err != nil && err != errBadLogin { // limited or busy: not a failed sign-in
+		w.WriteHeader(errStatus(err))
+		render(w, loginPage, map[string]any{"Title": "Sign in", "Next": next, "Email": email, "Err": userMessage(err), "GitHub": s.github != nil})
+		return
+	}
 	if err != nil {
 		s.logins.fail(key)
 		s.auditAs(r, User{Email: strings.ToLower(email)}, "", "account.login", email, http.StatusUnauthorized, nil)
@@ -153,10 +175,13 @@ func (s *server) actionSignup(w http.ResponseWriter, r *http.Request) {
 
 // actionLogout ends the browser's session and returns to the sign-in page.
 func (s *server) actionLogout(w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie(sessionCookie); err == nil {
-		s.db.Exec(r.Context(), `DELETE FROM sessions WHERE token_hash = $1`, hashSecret(c.Value))
+	if token := requestSession(r); token != "" {
+		s.db.Exec(r.Context(), `DELETE FROM sessions WHERE token_hash = $1`, hashSecret(token))
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1})
+	if p, ok := principalFrom(r.Context()); ok {
+		s.revoked(p.User.ID)
+	}
+	clearCookie(w, r, sessionCookie, "/")
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
@@ -169,7 +194,7 @@ func (s *server) pageForgot(w http.ResponseWriter, r *http.Request) {
 // says it was sent either way.
 func (s *server) actionForgot(w http.ResponseWriter, r *http.Request) {
 	email := strings.ToLower(strings.TrimSpace(r.FormValue("email")))
-	if err := s.requestReset(r.Context(), email); err != nil {
+	if err := s.requestReset(r.Context(), clientIP(r), email); err != nil {
 		pageErr(w, err)
 		return
 	}
@@ -188,10 +213,11 @@ func (s *server) pageReset(w http.ResponseWriter, r *http.Request) {
 }
 
 // actionReset sets a new password from a reset link and signs the user in. A password
-// that's refused shows the form again with the reason.
+// that's refused shows the form again with the reason; a reset that recovered the
+// account says what that changed, as confirming does.
 func (s *server) actionReset(w http.ResponseWriter, r *http.Request) {
 	token := r.PathValue("token")
-	u, err := s.resetPassword(r.Context(), token, r.FormValue("password"))
+	u, recovered, err := s.resetPassword(r.Context(), token, r.FormValue("password"))
 	var ae *apiError
 	if errors.As(err, &ae) && ae.status == http.StatusBadRequest {
 		w.WriteHeader(ae.status)
@@ -202,9 +228,13 @@ func (s *server) actionReset(w http.ResponseWriter, r *http.Request) {
 		pageErr(w, err)
 		return
 	}
-	s.auditAs(r, u, "", "account.password_reset", u.Email, http.StatusOK, nil)
+	s.auditAs(r, u, "", "account.password_reset", u.Email, http.StatusOK, resetDetails(recovered))
 	if err := s.startSession(w, r, u); err != nil {
 		pageErr(w, err)
+		return
+	}
+	if recovered { // say what came of it, as confirming does
+		render(w, verifyPage, map[string]any{"Title": "Password changed", "Done": u.Email, "Recovered": true})
 		return
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -216,7 +246,7 @@ func (s *server) pageInvite(w http.ResponseWriter, r *http.Request) {
 	var email, role, workspace string
 	err := s.db.QueryRow(r.Context(),
 		`SELECT i.email, i.role, w.name FROM invitations i JOIN workspaces w ON w.id = i.workspace_id
-		 WHERE i.token_hash = $1 AND i.accepted_at IS NULL AND i.expires_at > now()`, hashSecret(token)).Scan(&email, &role, &workspace)
+		 WHERE i.token_hash = $1 AND i.accepted_at IS NULL AND i.expires_at > now() AND `+inviterStillAllowed, hashSecret(token)).Scan(&email, &role, &workspace)
 	if errors.Is(err, pgx.ErrNoRows) {
 		pageErr(w, notFoundf("This invitation doesn't exist, was already used, or expired."))
 		return
@@ -225,7 +255,7 @@ func (s *server) pageInvite(w http.ResponseWriter, r *http.Request) {
 		pageErr(w, err)
 		return
 	}
-	u, _, _, uerr := s.userForRequest(r)
+	u, uerr := s.publicUser(r, true)
 	render(w, invitePage, map[string]any{"Title": "Invitation", "Token": token, "Email": email, "Role": role,
 		"Workspace": workspace, "SignedIn": uerr == nil, "Me": map[string]any{"User": u}, "Query": url.Values{"invite": {token}, "email": {email}}.Encode(),
 		"Flash": r.URL.Query().Get("flash"), "FormErr": r.URL.Query().Get("error")})
@@ -240,7 +270,7 @@ func (s *server) actionAcceptInvite(w http.ResponseWriter, r *http.Request) {
 		pageErr(w, err)
 		return
 	}
-	setWorkspaceCookie(w, ws.Slug)
+	setWorkspaceCookie(w, r, ws.Slug)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
@@ -252,7 +282,7 @@ func (s *server) actionSwitchWorkspace(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/workspaces/new", http.StatusSeeOther)
 		return
 	}
-	setWorkspaceCookie(w, slug)
+	setWorkspaceCookie(w, r, slug)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
@@ -273,12 +303,12 @@ func (s *server) pageNewWorkspace(w http.ResponseWriter, r *http.Request) {
 // actionNewWorkspace creates a workspace owned by the signed-in user and switches to it.
 func (s *server) actionNewWorkspace(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
-	name := strings.TrimSpace(r.FormValue("name"))
-	if name == "" {
-		render(w, newWorkspacePage, map[string]any{"Title": "New workspace", "Err": "Name the workspace."})
+	name, err := checkWorkspaceName(r.FormValue("name"))
+	if err != nil {
+		render(w, newWorkspacePage, map[string]any{"Title": "New workspace", "Err": userMessage(err)})
 		return
 	}
-	err := s.mayCreateWorkspace(r.Context(), p.User)
+	err = s.mayCreateWorkspace(r.Context(), p.User)
 	var ws Workspace
 	if err == nil {
 		ws, err = s.createWorkspace(r.Context(), p.User, name)
@@ -288,7 +318,7 @@ func (s *server) actionNewWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditAs(r, p.User, ws.ID, "workspace.create", ws.Slug, http.StatusCreated, nil)
-	setWorkspaceCookie(w, ws.Slug)
+	setWorkspaceCookie(w, r, ws.Slug)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
@@ -347,7 +377,7 @@ func (s *server) renderWorkspace(w http.ResponseWriter, r *http.Request, data ma
 // actionInvite invites an email address to the workspace with a role, and shows the
 // invitation's link.
 func (s *server) actionInvite(w http.ResponseWriter, r *http.Request) {
-	inv, err := s.invite(r.Context(), r.FormValue("email"), r.FormValue("role"))
+	inv, err := s.invite(r.Context(), clientIP(r), r.FormValue("email"), r.FormValue("role"))
 	if err != nil {
 		pageErr(w, err)
 		return
@@ -382,20 +412,32 @@ func (s *server) memberAction(w http.ResponseWriter, r *http.Request, roleName s
 	http.Redirect(w, r, "/workspace", http.StatusSeeOther)
 }
 
-// actionCreateToken creates an API token for the signed-in user and shows it once on
-// the account page. Without a name, it's named for today's date.
+// actionCreateToken creates an API token for the signed-in user, with the scope and
+// lifetime in days the form asks for (defaults when empty), and shows it once on the
+// account page. Without a name, it's named for today's date.
 func (s *server) actionCreateToken(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	name := strings.TrimSpace(r.FormValue("name"))
 	if name == "" {
 		name = "token " + time.Now().UTC().Format("2006-01-02")
 	}
-	_, token, err := s.createAPIToken(r.Context(), p.User, name)
+	scope, err := parseScope(r.FormValue("scope"))
+	days := 0
+	if v := strings.TrimSpace(r.FormValue("days")); err == nil && v != "" {
+		if days, err = strconv.Atoi(v); err != nil {
+			err = badRequestf("give the token's lifetime in days")
+		}
+	}
+	var t APIToken
+	var token string
+	if err == nil {
+		t, token, err = s.newTokenFor(r.Context(), p, name, tokenAsk{Scope: scope, Days: days})
+	}
 	if err != nil {
 		pageErr(w, err)
 		return
 	}
-	s.renderAccount(w, r, map[string]any{"NewToken": token, "NewTokenName": name})
+	s.renderAccount(w, r, map[string]any{"NewToken": token, "NewTokenName": name, "NewTokenExpires": t.ExpiresAt})
 }
 
 // actionDisconnectInstallation disconnects a GitHub App installation from the workspace.
@@ -444,7 +486,7 @@ func (s *server) actionRemoveChannel(w http.ResponseWriter, r *http.Request) {
 // actionRevokeToken deletes one of the signed-in user's API tokens.
 func (s *server) actionRevokeToken(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
-	s.db.Exec(r.Context(), `DELETE FROM api_tokens WHERE id = $1 AND user_id = $2`, r.PathValue("id"), p.User.ID)
+	s.revokeToken(r.Context(), p.User.ID, r.PathValue("id"))
 	http.Redirect(w, r, "/account#tokens", http.StatusSeeOther)
 }
 

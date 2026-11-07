@@ -5,7 +5,7 @@
 // services can be linked to the restored one once it looks right.
 //
 // The archive lives in the workspace's own bucket under the service's ID, reached with
-// credentials that can't reach any other bucket (storage_accounts.go), and encrypted by
+// an account that reaches nothing else (pitr_storage.go), and encrypted by
 // the archiver (libsodium) with a key derived from the workspace's data key. Database
 // containers reach object storage through their node's storage relay
 // (storage_relay.go), the only way to it that the node's network policy leaves open.
@@ -60,9 +60,23 @@ func pointInTime(svc Service) (engines.PointInTime, bool) {
 	return pit, ok
 }
 
-// archiveEnv is the archiver's environment for svc's archive.
+// archiveEnv is the archiver's environment for svc's archive, with svc's own account
+// (pitr_storage.go).
 func (s *server) archiveEnv(ctx context.Context, svc Service) (map[string]string, error) {
-	dek, err := s.keys.dek(ctx, svc.env.project.WorkspaceID)
+	return s.archiveEnvAs(ctx, svc, svc.ID, roleArchive)
+}
+
+// sourceArchiveEnv is the environment that reads src's archive for a restore into the
+// database restored, with restored's read-only account on it.
+func (s *server) sourceArchiveEnv(ctx context.Context, src Service, restored string) (map[string]string, error) {
+	return s.archiveEnvAs(ctx, src, restored, roleRestore)
+}
+
+// archiveEnvAs is the archiver's environment for svc's archive, reached with
+// account's account in role.
+func (s *server) archiveEnvAs(ctx context.Context, svc Service, account, role string) (map[string]string, error) {
+	ws := svc.env.project.WorkspaceID
+	dek, err := s.keys.dek(ctx, ws)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +84,11 @@ func (s *server) archiveEnv(ctx context.Context, svc Service) (map[string]string
 	if _, err := io.ReadFull(hkdf.New(sha256.New, dek, nil, []byte("tarmac pitr archive "+svc.ID)), key); err != nil {
 		return nil, err
 	}
-	bucket, creds, err := s.workspaceStorage(ctx, svc.env.project.WorkspaceID)
+	bucket, err := s.workspaceBucket(ctx, ws)
+	if err != nil {
+		return nil, err
+	}
+	creds, err := s.archiveAccount(ctx, ws, bucket, account, role, svc.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -194,6 +212,8 @@ func (s *server) deleteArchive(ctx context.Context, svc Service) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.withArchiver(ctx, svc, archive, pit.DeleteArchive())
-	return err
+	if _, err = s.withArchiver(ctx, svc, archive, pit.DeleteArchive()); err != nil {
+		return err
+	}
+	return s.removeArchiveAccount(ctx, svc.ID, roleArchive)
 }

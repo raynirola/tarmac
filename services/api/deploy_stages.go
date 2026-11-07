@@ -87,8 +87,8 @@ func shownImage(image string) string {
 }
 
 // resolveDeployConfig is the config deployment d runs with, saved on it: the plan's
-// exact one (a rollback), the live one less a secret clean-up's, or the service's
-// current one.
+// exact one (a rollback), the live one less a secret clean-up's, the live one as it is
+// (maintenance), or the service's current one.
 func (s *server) resolveDeployConfig(ctx context.Context, d Deployment, svc Service, plan deployPlan) (*DeployConfig, error) {
 	cfg := plan.Config
 	var err error
@@ -96,6 +96,8 @@ func (s *server) resolveDeployConfig(ctx context.Context, d Deployment, svc Serv
 	case cfg != nil:
 	case plan.Scrub != nil:
 		cfg, err = s.scrubbedLiveConfig(ctx, svc, *plan.Scrub)
+	case plan.Live:
+		cfg, err = s.liveConfig(ctx, svc)
 	default:
 		cfg, err = s.currentConfig(ctx, svc)
 	}
@@ -106,6 +108,17 @@ func (s *server) resolveDeployConfig(ctx context.Context, d Deployment, svc Serv
 		return nil, err
 	}
 	return cfg, nil
+}
+
+// liveConfig is the config svc's live deployment runs with. Read under the service's
+// deploy lock, it's what's running, not changes still waiting for approval.
+func (s *server) liveConfig(ctx context.Context, svc Service) (*DeployConfig, error) {
+	live, err := s.liveDeployment(ctx, svc.ID)
+	if err != nil {
+		return nil, fmt.Errorf("finding the live configuration: %w", err)
+	}
+	cfg := live.Config
+	return &cfg, nil
 }
 
 // currentConfig is what a service would deploy with now.
@@ -236,15 +249,22 @@ func ensureImageOnNodes(ctx context.Context, placement []*node, image string, lo
 }
 
 // runPreDeploy runs the config's pre-deploy command, if it has one, to completion on
-// the first replica's node. Its failure stops the deployment before anything changes.
+// the first replica's node, with the service's CPU and memory limits, for at most
+// preDeployTimeout. Its failure stops the deployment before anything changes.
 func runPreDeploy(ctx context.Context, ro *deployRollout, log deployLog) error {
 	if ro.cfg.PreDeploy == "" {
 		return nil
 	}
 	log.step("running pre-deploy command: %s", ro.cfg.PreDeploy)
 	once := codeSpec(ro.svc, ro.container+"-predeploy", ro.image, ro.envFile, ro.vols, ro.cfg.PreDeploy)
-	once.CPU, once.MemoryMB = 0, 0 // as before: one-off commands aren't limited
-	if err := runner.Run(withNode(ctx, ro.placement[0]), once, log); err != nil {
+	limit := preDeployTimeout()
+	runCtx, cancel := context.WithTimeout(withNode(ctx, ro.placement[0]), limit)
+	defer cancel()
+	err := runner.Run(runCtx, once, log)
+	if err != nil && ctx.Err() == nil && runCtx.Err() != nil {
+		return fmt.Errorf("pre-deploy command timed out after %s; the previous deployment keeps serving", limit)
+	}
+	if err != nil {
 		return fmt.Errorf("pre-deploy command failed (%w); the previous deployment keeps serving", err)
 	}
 	return nil

@@ -13,8 +13,14 @@ import (
 // volumes of the same paths and sizes) and links into dst, then starts provisioning
 // dst's engine-backed services. With data, each database starts with a copy of its
 // source's data (branch.go). Services of engines that no longer exist are skipped.
+// Secret variables of a protected src are copied only for an admin (mayCopyFrom); data
+// always takes one (cloneSource).
 func (s *server) cloneEnvironment(ctx context.Context, src, dst Environment, data bool) error {
-	return s.cloneEnvironmentWith(ctx, src, dst, cloneOptions{data: data, secrets: true})
+	secrets, err := s.mayCopyFrom(ctx, src)
+	if err != nil {
+		return err
+	}
+	return s.cloneEnvironmentWith(ctx, src, dst, cloneOptions{data: data, secrets: secrets})
 }
 
 // cloneOptions says what cloning an environment copies besides its settings.

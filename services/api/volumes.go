@@ -281,6 +281,9 @@ func (s *server) handleRemoveVolume(w http.ResponseWriter, r *http.Request) {
 	svc, err := s.pathService(r)
 	var mount string
 	if err == nil {
+		err = refuseIfProtected(svc.env, "remove volumes in it")
+	}
+	if err == nil {
 		mount, err = checkMountPath(r.URL.Query().Get("path"))
 	}
 	if err == nil {

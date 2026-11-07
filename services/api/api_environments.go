@@ -32,6 +32,7 @@ func (s *server) handleCreateEnvironment(w http.ResponseWriter, r *http.Request)
 		writeErr(w, err)
 		return
 	}
+	s.hideClusters(r.Context(), &e)
 	writeJSON(w, http.StatusCreated, e)
 }
 
@@ -54,8 +55,8 @@ func (s *server) newEnvironment(ctx context.Context, p Project, req createEnvReq
 	if expires != nil && req.Default {
 		return Environment{}, badRequestf("a preview environment (with a lifetime) can't be the default")
 	}
-	if req.Cluster != "" && fleet.clusters[req.Cluster] == nil {
-		return Environment{}, badRequestf("unknown cluster %q", req.Cluster)
+	if err := s.checkCluster(ctx, req.Cluster); err != nil {
+		return Environment{}, err
 	}
 	e, err := s.createEnvironment(ctx, p, req.Name)
 	if errors.Is(err, errExists) {
@@ -65,6 +66,44 @@ func (s *server) newEnvironment(ctx context.Context, p Project, req createEnvReq
 		return e, err
 	}
 	return s.setUpEnvironment(ctx, p, e, src, expires, req)
+}
+
+// checkCluster checks that the caller may place a new environment on cluster: choosing
+// one ("" is the default) is for the platform's operators, since a cluster can be the
+// control plane's own host or nodes meant for someone else.
+func (s *server) checkCluster(ctx context.Context, cluster string) error {
+	if cluster == "" {
+		return nil
+	}
+	if err := s.needOperator(ctx); err != nil {
+		return &apiError{http.StatusForbidden, "only the platform's operators choose where an environment runs; leave cluster out"}
+	}
+	if fleet.clusters[cluster] == nil {
+		return badRequestf("unknown cluster %q", cluster)
+	}
+	return nil
+}
+
+// hideClusters blanks the environments' clusters unless the caller is one of the
+// platform's operators: where tenants run is the platform's business.
+func (s *server) hideClusters(ctx context.Context, envs ...*Environment) {
+	if len(envs) == 0 || s.needOperator(ctx) == nil {
+		return
+	}
+	for _, e := range envs {
+		e.Cluster = ""
+	}
+}
+
+// hideProjectClusters is hideClusters for every environment of the projects.
+func (s *server) hideProjectClusters(ctx context.Context, projects ...*Project) {
+	var envs []*Environment
+	for _, p := range projects {
+		for i := range p.Environments {
+			envs = append(envs, &p.Environments[i])
+		}
+	}
+	s.hideClusters(ctx, envs...)
 }
 
 // cloneSource is the environment req.From names in p, or the zero Environment without
@@ -131,6 +170,7 @@ func (s *server) handleUpdateEnvironment(w http.ResponseWriter, r *http.Request)
 		writeErr(w, err)
 		return
 	}
+	s.hideClusters(r.Context(), &e)
 	writeJSON(w, http.StatusOK, e)
 }
 
@@ -159,6 +199,11 @@ func (s *server) updateEnvironment(ctx context.Context, e Environment, req updat
 		auditNote(ctx, "protected", *req.Protected)
 		if _, err := s.db.Exec(ctx, `UPDATE environments SET protected = $2 WHERE id = $1`, e.ID, *req.Protected); err != nil {
 			return e, err
+		}
+		if *req.Protected && !e.Protected {
+			if err := s.previewsOfProtected(ctx, e); err != nil {
+				return e, err
+			}
 		}
 		e.Protected = *req.Protected
 	}
@@ -274,6 +319,7 @@ func (s *server) handleGetEnvironment(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	s.hideClusters(r.Context(), &e)
 	writeJSON(w, http.StatusOK, e)
 }
 

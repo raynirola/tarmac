@@ -9,8 +9,11 @@ package main
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // The limits on confirmation emails.
@@ -34,20 +37,48 @@ func mayResend(lastHour, lastDay int) bool {
 }
 
 // mayEmail checks the limits before a confirmation email goes to email, asked for from
-// ip, and counts it against ip. One refused for the address doesn't count against ip.
+// ip, and counts it against ip's network (ipKey). One refused for the address doesn't
+// count against ip. The address's limit is checked again, atomically, when the link is
+// stored (recordVerification).
 func (s *server) mayEmail(ctx context.Context, ip, email string) error {
+	if err := checkVerifyCount(ctx, s.db, email); err != nil {
+		return err
+	}
+	if !s.verifyMails.take(ipKey(ip)) {
+		return errVerifyIPThrottled
+	}
+	return nil
+}
+
+// checkVerifyCount refuses another confirmation email to an address that had its share
+// in the last hour or day, counted through q.
+func checkVerifyCount(ctx context.Context, q querier, email string) error {
 	var lastHour, lastDay int
-	if err := s.db.QueryRow(ctx, `SELECT count(*) FILTER (WHERE created_at > now() - interval '1 hour'), count(*)
+	if err := q.QueryRow(ctx, `SELECT count(*) FILTER (WHERE created_at > now() - interval '1 hour'), count(*)
 		FROM email_verifications WHERE email = $1 AND created_at > now() - interval '1 day'`, email).Scan(&lastHour, &lastDay); err != nil {
 		return err
 	}
 	if !mayResend(lastHour, lastDay) {
 		return errVerifyThrottled
 	}
-	if !s.verifyMails.take(ip) {
-		return errVerifyIPThrottled
-	}
 	return nil
+}
+
+// recordVerification stores a confirmation link with token hash for u's address,
+// unless the address had its share of them: the count and the insert hold the
+// address's lock, so parallel requests can't all get under the limit.
+func (s *server) recordVerification(ctx context.Context, u User, hash string) error {
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if err := lockMailKeys(ctx, tx, "verify:"+strings.ToLower(u.Email)); err != nil {
+			return err
+		}
+		if err := checkVerifyCount(ctx, tx, u.Email); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO email_verifications (token_hash, user_id, email, expires_at) VALUES ($1, $2, $3, $4)`,
+			hash, u.ID, u.Email, time.Now().Add(verifyLifetime))
+		return err
+	})
 }
 
 // windowLimiter allows each key at most limit hits in any window. It forgets keys whose

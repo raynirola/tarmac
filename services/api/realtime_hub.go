@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"sync"
@@ -15,31 +16,79 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// liveLog is a log file whose writes are also published to NATS with their offsets.
+// liveLog is a log file whose writes are also published to NATS with their offsets. It
+// keeps at most max bytes of output (logFileMax), then a note that the rest was dropped;
+// the platform's own step lines get a little room past that (see writeStep).
 type liveLog struct {
 	f       *os.File
 	nc      *nats.Conn
 	subject string
+	max     int64
 	mu      sync.Mutex
 }
 
+// stepRoom is how far past its cap a log still takes the platform's step lines, so a
+// truncated log still ends with how its deploy or run went.
+const stepRoom = 64 << 10
+
 // liveLog wraps f, opened O_APPEND, so its writes are also published on subject.
 func (s *server) liveLog(f *os.File, subject string) *liveLog {
-	return &liveLog{f: f, nc: s.nc, subject: subject}
+	return &liveLog{f: f, nc: s.nc, subject: subject, max: logFileMax()}
 }
 
 // Write appends p to the file and publishes what was written with its offset. Writes
-// are serialized, so offsets match the file.
+// are serialized, so offsets match the file. Output past the cap is dropped (and
+// reported as written, so whatever produces it carries on): the write that reaches the
+// cap keeps what fits and adds a note.
 func (l *liveLog) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	size, err := l.size()
+	if err != nil {
+		return 0, err
+	}
+	switch room := l.max - size; {
+	case room <= 0:
+		return len(p), nil
+	case int64(len(p)) >= room:
+		note := fmt.Sprintf("\n[output truncated: logs keep up to %s]\n", humanBytes(l.max))
+		if _, err := l.append(size, append(p[:room:room], note...)); err != nil {
+			return 0, err
+		}
+		return len(p), nil
+	}
+	return l.append(size, p)
+}
+
+// writeStep is Write for one of the platform's step lines, which still fits up to
+// stepRoom past the cap.
+func (l *liveLog) writeStep(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	size, err := l.size()
+	if err != nil {
+		return 0, err
+	}
+	if size+int64(len(p)) > l.max+stepRoom {
+		return len(p), nil
+	}
+	return l.append(size, p)
+}
+
+// size is how long the file is: where the next write lands.
+func (l *liveLog) size() (int64, error) {
 	info, err := l.f.Stat()
 	if err != nil {
 		return 0, err
 	}
-	n, err := l.f.Write(p) // the file is opened O_APPEND: this lands at info.Size()
+	return info.Size(), nil
+}
+
+// append writes p at the end of the file, which is at offset, and publishes it.
+func (l *liveLog) append(offset int64, p []byte) (int, error) {
+	n, err := l.f.Write(p) // the file is opened O_APPEND: this lands at offset
 	if n > 0 && l.nc != nil {
-		b, _ := json.Marshal(logChunk{Offset: info.Size(), Text: string(p[:n])})
+		b, _ := json.Marshal(logChunk{Offset: offset, Text: string(p[:n])})
 		l.nc.Publish(l.subject, b)
 	}
 	return n, err
@@ -57,6 +106,7 @@ func serviceLogSubject(id string) string { return "tarmac.logs.svc." + id }
 // streamClient is one WebSocket stream: its outbox and its subscriptions.
 type streamClient struct {
 	ctx    context.Context // the request's: its principal authorizes subscriptions
+	live   *liveConn       // rechecked before each subscription (live.go)
 	out    chan streamMsg
 	lagged bool
 	mu     sync.Mutex        // guards lagged

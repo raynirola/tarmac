@@ -6,14 +6,28 @@
 // (registry_gc.go) send them too.
 //
 // Only the commands that move images through the registry get that config. Every other
-// docker command, builds above all, gets one without any registry credentials: during a
+// docker command, builds above all, gets one without any registry credentials, not even
+// the operator's own (DOCKER_CONFIG's logins, credential stores and helpers): during a
 // build BuildKit asks the buildx client for credentials for each registry the build
 // names, and inside a builder localhost is the builder's own, where a tenant's build can
-// serve a registry of its own at the platform registry's address.
+// serve a registry of its own at the platform registry's address. A pull outside the
+// builders' mirrors (an app deployed from a public image, the relays' image) is
+// therefore anonymous, within Docker Hub's anonymous rate limit.
 //
 // Docker hands a registry's credentials only to that registry's own host, so a public
 // registry that redirects a node's pull into the internal one gets nothing and is
 // refused, and an app that reaches a relay can't read, push or delete images.
+//
+// One account serves every workspace, on purpose. registry:3's htpasswd auth lets any
+// account reach every repository, so accounts per workspace would limit nothing; scoping
+// needs the registry's token auth (a service issuing signed, repository-scoped tokens),
+// a new component on every deploy's path. What it would protect against is narrow: no
+// container (app, job or build step) reaches the registry or its relays (the node
+// network policy) or holds the account, so only the control plane and a node's dockerd,
+// during a pull, see it. Someone with root on a node can take it from a pull, but root on
+// a node already reaches every container and volume there. Nodes pull by digest, so an
+// image changed in the registry isn't run. Token auth, with pull-only tokens for nodes,
+// is the follow-up once nodes run outside the operator's control.
 
 package main
 

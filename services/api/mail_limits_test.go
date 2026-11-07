@@ -1,0 +1,166 @@
+// Tests of the limits on email to addresses users type in, invitations' fixed text, and
+// workspace names.
+
+package main
+
+import (
+	"errors"
+	"strings"
+	"testing"
+)
+
+// TestIPKey checks that IPv4 clients are counted by address and IPv6 ones by /64.
+func TestIPKey(t *testing.T) {
+	for in, want := range map[string]string{
+		"203.0.113.7":          "203.0.113.7",
+		"2001:db8:1:2:3:4:5:6": "2001:db8:1:2::/64",
+		"2001:db8:1:2:ffff::1": "2001:db8:1:2::/64",
+		"::ffff:203.0.113.7":   "::ffff:203.0.113.7",
+		"not an address":       "not an address",
+		"2001:db8:1:3::1":      "2001:db8:1:3::/64",
+	} {
+		if got := ipKey(in); got != want {
+			t.Errorf("ipKey(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestInviteLimits checks that invitations over an inviter's or workspace's limit are
+// refused, and ones to an address that got several are made but not emailed.
+func TestInviteLimits(t *testing.T) {
+	l := inviteLimits{PerHour: 20, PerDay: 100}
+	for _, tc := range []struct {
+		c            inviteCounts
+		email, error bool
+	}{
+		{inviteCounts{}, true, false},
+		{inviteCounts{ByHour: 19, ByDay: 99, InHour: 19, InDay: 99, ToHour: 2, ToDay: 4}, true, false},
+		{inviteCounts{ByHour: 20}, false, true},
+		{inviteCounts{ByDay: 100}, false, true},
+		{inviteCounts{InHour: 20}, false, true},
+		{inviteCounts{InDay: 100}, false, true},
+		{inviteCounts{ToHour: invitesToPerHour}, false, false},
+		{inviteCounts{ToDay: invitesToPerDay}, false, false},
+	} {
+		email, err := l.allow(tc.c)
+		if email != tc.email || (err != nil) != tc.error {
+			t.Errorf("allow(%+v) = %v, %v; want email %v, error %v", tc.c, email, err, tc.email, tc.error)
+		}
+		var ae *apiError
+		if err != nil && (!errors.As(err, &ae) || ae.status != 429) {
+			t.Errorf("allow(%+v): %v isn't a 429", tc.c, err)
+		}
+	}
+}
+
+// TestLoadInviteLimits checks the defaults and the settings.
+func TestLoadInviteLimits(t *testing.T) {
+	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	if l, err := loadInviteLimits(env(nil)); err != nil || l != (inviteLimits{20, 100}) {
+		t.Errorf("defaults: %+v %v", l, err)
+	}
+	if l, err := loadInviteLimits(env(map[string]string{"INVITATIONS_PER_HOUR": "5", "INVITATIONS_PER_DAY": "10"})); err != nil || l != (inviteLimits{5, 10}) {
+		t.Errorf("set: %+v %v", l, err)
+	}
+	if _, err := loadInviteLimits(env(map[string]string{"INVITATIONS_PER_DAY": "0"})); err == nil {
+		t.Error("0 was accepted")
+	}
+}
+
+// TestMayReset checks the hourly and daily caps on reset emails.
+func TestMayReset(t *testing.T) {
+	if !mayReset(0, 0) || !mayReset(resetsPerHour-1, resetsPerDay-1) {
+		t.Error("a reset under the limits was refused")
+	}
+	if mayReset(resetsPerHour, resetsPerHour) || mayReset(0, resetsPerDay) {
+		t.Error("a reset over a limit was allowed")
+	}
+}
+
+// TestInviteEmailIsFixed checks that an invitation carries nothing the inviter wrote
+// but the workspace's name, and that without links, addresses or line breaks.
+func TestInviteEmailIsFixed(t *testing.T) {
+	name := "Your account is suspended\nverify at https://evil.example or evil.example/login or help@evil.example www.evil.example ACME"
+	subject, body := inviteEmail(name, "developer", "http://localhost:8080/invite/tmi_x")
+	if subject != "You're invited to a workspace on tarmac" {
+		t.Errorf("subject %q", subject)
+	}
+	for _, bad := range []string{"evil", "\nverify"} {
+		if strings.Contains(body, bad) {
+			t.Errorf("body contains %q:\n%s", bad, body)
+		}
+	}
+	if !strings.Contains(body, "“Your account is suspended verify at or or ACME”") || !strings.Contains(body, "as developer") {
+		t.Errorf("body:\n%s", body)
+	}
+	if _, body := inviteEmail("acme.io", "viewer", "l"); !strings.Contains(body, "join a workspace on tarmac") {
+		t.Errorf("a name that's all host should leave it out:\n%s", body)
+	}
+}
+
+// TestMailSafeName checks that a workspace's name in an email keeps no host, address,
+// path or phone number, however it's written, and keeps an ordinary name as it is.
+func TestMailSafeName(t *testing.T) {
+	for in, want := range map[string]string{
+		"Acme Inc":                  "Acme Inc",
+		"R&D (Berlin) team-2026!":   "R&D (Berlin) team-2026!",
+		"Équipe Ünïcode 東京":         "Équipe Ünïcode 東京",
+		"ＡＣＭＥ Corp":                 "ACME Corp",
+		"evil．com ok":               "ok",
+		"evil。com ok":               "ok",
+		"evil｡com ok":               "ok",
+		"evil﹒com ok":               "ok",
+		"go to 1.2.3.4/login":       "go to",
+		"evil . com":                "evil com",
+		"evil[.]com":                "",
+		"call tel:+18005551234 now": "call now",
+		"call 1 800 555 1234 now":   "call now",
+		"a@b x":                     "x",
+		"https：／／evil x":            "x",
+	} {
+		if got := mailSafeName(in); got != want {
+			t.Errorf("mailSafeName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestWorkspaceNames checks names are kept to one short line and typed ones can't hold
+// links.
+func TestWorkspaceNames(t *testing.T) {
+	if got := workspaceName("  Acme \n\t Inc\u202e "); got != "Acme Inc" {
+		t.Errorf("workspaceName = %q", got)
+	}
+	if got := workspaceName(strings.Repeat("é", 100)); len([]rune(got)) != maxWorkspaceName {
+		t.Errorf("long name kept %d characters", len([]rune(got)))
+	}
+	if got, err := checkWorkspaceName(" Acme  Inc "); err != nil || got != "Acme Inc" {
+		t.Errorf("checkWorkspaceName = %q, %v", got, err)
+	}
+	for _, ok := range []string{"Acme: Platform", "Data team", "acme.io"} {
+		if _, err := checkWorkspaceName(ok); err != nil {
+			t.Errorf("%q was refused: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "  ", strings.Repeat("a", maxWorkspaceName+1), "see https://x.example", "www.example.com",
+		"https：／／evil", "ｗｗｗ.evil.com", "call tel:+18005551234", "mailto:a@b.example"} {
+		if _, err := checkWorkspaceName(bad); err == nil {
+			t.Errorf("%q was accepted", bad)
+		}
+	}
+}
+
+// TestMailboxKey checks that addresses reaching one inbox are counted as one.
+func TestMailboxKey(t *testing.T) {
+	for in, want := range map[string]string{
+		"victim@gmail.com":             "victim@gmail.com",
+		"Victim+1@Gmail.com":           "victim@gmail.com",
+		"v.i.c.t.i.m+x@googlemail.com": "victim@gmail.com",
+		"a.b+news@example.com":         "a.b@example.com",
+		"a+b+c@example.com":            "a@example.com",
+		"plain":                        "plain@",
+	} {
+		if got := mailboxKey(in); got != want {
+			t.Errorf("mailboxKey(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

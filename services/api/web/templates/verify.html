@@ -10,7 +10,7 @@
 {{else if .Mine}}<h1>Confirm your email</h1>
 <form method="post" action="/verify/{{.Token}}"><button class="primary">Confirm my email</button></form>
 {{else}}<h1>Confirm your email</h1>
-<p class="muted">To confirm {{.Email}}, <a href="{{.SignIn}}">sign in to its account</a>, or choose a new password for it here. Choosing one signs the account out everywhere else, revokes its API tokens, and takes it out of the workspaces it's in.</p>
+<p class="muted">To confirm {{.Email}}, <a href="{{.SignIn}}">sign in to its account</a>, or choose a new password for it here. If you made this account, sign in: choosing a password signs it out everywhere else, revokes its API tokens, and takes it out of its workspaces, which stop running if nobody else is in them.</p>
 {{if .Err}}<p class="err">{{.Err}}</p>{{end}}
 <form method="post" action="/verify/{{.Token}}">
   <label>New password (10+ characters)<input name="password" type="password" autocomplete="new-password" minlength="10" required autofocus></label>

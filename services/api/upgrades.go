@@ -203,23 +203,46 @@ func (u *pgUpgrade) pauseWrites(ctx context.Context) error {
 	return nil
 }
 
-// startNewVersion runs a server of the new version on a new volume, off the network, and
-// waits until it's ready. The caller calls cleanup (never nil) once it's done with the
-// server, whether this failed or not.
+// startNewVersion runs a server of the new version on a new volume, alone on a network
+// of its own (upgradeNetwork), and waits until it's ready. The caller calls cleanup
+// (never nil) once it's done with the server, whether this failed or not.
 func (u *pgUpgrade) startNewVersion(ctx context.Context) (cleanup func(), err error) {
 	spec := u.e.Container(u.to, u.svc.Credentials)
-	envFile, cleanup, err := writeEnvFile(spec.Env)
+	envFile, removeEnv, err := writeEnvFile(spec.Env)
 	if err != nil {
 		return func() {}, err
+	}
+	network := upgradeNetwork(u.svc.ID)
+	cleanup = func() {
+		removeEnv()
+		runner.Remove(ctx, u.temp) // already gone after a switch-over or an undo
+		if err := runner.RemoveNetwork(ctx, network); err != nil {
+			slog.Warn("removing an upgrade's network", "network", network, "err", err)
+		}
 	}
 	if err := runner.CreateVolume(ctx, u.volume, "tarmac.service="+u.svc.ID); err != nil {
 		return cleanup, err
 	}
-	if err := runner.Start(ctx, InstanceSpec{Name: u.temp, Image: spec.Image, EnvFile: envFile, NoRestart: true,
+	if err := ensureNetworkOn(ctx, network, upgradeNetworkCreate(u.svc.ID)); err != nil {
+		return cleanup, err
+	}
+	if err := runner.Start(ctx, InstanceSpec{Name: u.temp, Image: spec.Image, EnvFile: envFile, NoRestart: true, Network: network,
 		Labels: []string{"tarmac.upgrade-of=" + u.svc.ID}, Mounts: []Mount{{Volume: u.volume, Path: spec.DataDir}}}, io.Discard); err != nil {
 		return cleanup, err
 	}
 	return cleanup, waitFor(ctx, u.temp, u.e.ReadyCheck(u.svc.Credentials), engineReadyTimeout)
+}
+
+// upgradeNetwork is the network a major upgrade's temporary server runs on alone: not
+// Docker's default bridge, which builders and other platform containers share, while
+// it holds a full copy of the data. The copy goes through exec, so it needs no peers.
+func upgradeNetwork(svcID string) string { return "tarmac-upgrade-" + svcID }
+
+// upgradeNetworkCreate is an upgrade network's create request: an internal bridge (no
+// route out), whose label keeps environment network clean-ups off it.
+func upgradeNetworkCreate(svcID string) map[string]any {
+	return map[string]any{"Driver": "bridge", "Internal": true,
+		"Labels": map[string]string{"tarmac.network": "upgrade", "tarmac.upgrade-of": svcID}}
 }
 
 // pgUpgradeCount lists every user table with its exact row count, to compare the copy
@@ -404,6 +427,9 @@ func (s *server) handleDeleteOldData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	svc, err := s.pathService(r)
+	if err == nil {
+		err = refuseIfProtected(svc.env, "delete old data in it")
+	}
 	if err != nil {
 		writeErr(w, err)
 		return

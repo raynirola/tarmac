@@ -52,17 +52,25 @@ type prEvent struct {
 }
 
 // onPullRequest deploys or deletes the previews of a pull request into a linked branch
-// as it opens, gets pushed to, or closes, then updates its comment. Forks get a comment
-// saying why there's no preview.
+// as it opens, gets pushed to, or closes (closePreviews), then updates its comment.
+// Forks get a comment saying why there's no preview. A private repository reached
+// through an unconfirmed installation gets nothing (eventRepoUsable), though its
+// previews still go when it closes.
 func (s *server) onPullRequest(ctx context.Context, body []byte) error {
 	var ev prEvent
 	if err := json.Unmarshal(body, &ev); err != nil {
 		return err
 	}
+	if ev.Action == "closed" {
+		return s.closePreviews(ctx, ev)
+	}
 	pr := ev.PullRequest
 	svcs, links, err := s.linkedServices(ctx, ev.Installation.ID, ev.Repository.ID, pr.Base.Ref, true)
 	if err != nil || len(svcs) == 0 {
 		return err
+	}
+	if !s.eventRepoUsable(ctx, ev.Installation.ID, ev.Repository) {
+		return nil // no preview made, and no comment written
 	}
 	inst, repo := ev.Installation.ID, ev.Repository
 	switch ev.Action {
@@ -81,16 +89,53 @@ func (s *server) onPullRequest(ctx context.Context, body []byte) error {
 				slog.Warn("pull request preview", "repo", repo.FullName, "pr", ev.Number, "service", svc.Name, "err", err)
 			}
 		}
-	case "closed":
-		for _, svc := range svcs {
-			if err := s.deletePreview(ctx, svc.env, repo.ID, ev.Number); err != nil {
-				slog.Warn("deleting pull request preview", "repo", repo.FullName, "pr", ev.Number, "err", err)
-			}
-		}
 	default:
 		return nil
 	}
-	return s.updatePRComment(ctx, inst, repo, ev.Number, ev.Action == "closed")
+	return s.updatePRComment(ctx, inst, repo, ev.Number, false)
+}
+
+// closePreviews deletes a closed pull request's previews, then says so on it. Deleting
+// only touches the platform's own environments, so every preview of the pull request
+// whose base environment is linked to its repository through the event's installation
+// goes, whatever that installation's workspace is now and whether or not the repository
+// may be used through it: previews made before those checks, or before the
+// installation moved, go too. Only the comment needs a usable repository
+// (eventRepoUsable). Previews in suspended workspaces wait for their operators.
+func (s *server) closePreviews(ctx context.Context, ev prEvent) error {
+	inst, repo := ev.Installation.ID, ev.Repository
+	ids, err := s.previewBaseServices(ctx, inst, repo.ID, ev.Number)
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	for _, id := range ids {
+		svc, err := s.serviceByID(ctx, id)
+		if err == nil {
+			err = s.deletePreview(ctx, svc.env, repo.ID, ev.Number)
+		}
+		if err != nil {
+			slog.Warn("deleting pull request preview", "repo", repo.FullName, "pr", ev.Number, "err", err)
+		}
+	}
+	if !s.eventRepoUsable(ctx, inst, repo) {
+		return nil // no comment written
+	}
+	return s.updatePRComment(ctx, inst, repo, ev.Number, true)
+}
+
+// previewBaseServices is, for each environment with a preview of pull request pr of
+// repository repoID, one of its services linked to that repository through
+// installation inst; none in suspended workspaces.
+func (s *server) previewBaseServices(ctx context.Context, inst, repoID int64, pr int) ([]string, error) {
+	rows, err := s.db.Query(ctx, `SELECT DISTINCT ON (x.base_env_id) s.id FROM pr_previews x
+		JOIN services s ON s.environment_id = x.base_env_id
+		JOIN service_repos sr ON sr.service_id = s.id AND sr.repo_id = x.repo_id
+		WHERE sr.installation_id = $1 AND x.repo_id = $2 AND x.pr = $3 AND `+activeServiceSQL+`
+		ORDER BY x.base_env_id, s.id`, inst, repoID, pr)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // previewFor finds or makes the pull request's preview of base, keeping it a week past

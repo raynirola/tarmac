@@ -70,7 +70,7 @@ type Environment struct {
 	IsDefault bool       `json:"default"`
 	Protected bool       `json:"protected"`            // deployments wait for approval; deletes are refused
 	ExpiresAt *time.Time `json:"expires_at,omitempty"` // preview environments are deleted after this
-	Cluster   string     `json:"cluster"`              // the nodes it runs on (nodes.go)
+	Cluster   string     `json:"cluster,omitempty"`    // the nodes it runs on (nodes.go); shown to operators only
 	CreatedAt time.Time  `json:"created_at"`
 	Services  []Service  `json:"services,omitempty"`
 	project   Project

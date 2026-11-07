@@ -140,12 +140,27 @@ func (s *server) setServiceDomain(ctx context.Context, id, domain string) error 
 	return err
 }
 
-// labelClaimed reports whether a custom domain (even a pending one) has the hostname
-// of generated label, so the label isn't handed out.
+// labelClaimed reports whether a custom domain (even a pending one) or the platform
+// (the dashboard's host, say) has the hostname of generated label, so the label isn't
+// handed out.
 func (s *server) labelClaimed(ctx context.Context, label string) (bool, error) {
+	if platformLabel(label, s.appsDomain, platformHosts(s.dashboardURL)) {
+		return true, nil
+	}
 	var claimed bool
 	err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM domains WHERE hostname = $1)`, label+"."+s.appsDomain).Scan(&claimed)
 	return claimed, err
+}
+
+// platformLabel reports whether label's generated hostname is one of the platform's
+// hosts or under one: an app there would get the dashboard's cookies.
+func platformLabel(label, appsDomain string, platform []string) bool {
+	for _, h := range platform {
+		if under(label+"."+appsDomain, h) {
+			return true
+		}
+	}
+	return false
 }
 
 // getService finds env's service named name; errNotFound if there's none.
@@ -236,15 +251,27 @@ func (s *server) setServiceState(ctx context.Context, id, status, errMsg string)
 	return err
 }
 
+// claimProvisioning marks an engine-backed service provisioning if its status is one of
+// from, and reports whether it was: no other operation can start on it in between.
+func (s *server) claimProvisioning(ctx context.Context, id string, from ...string) (bool, error) {
+	tag, err := s.db.Exec(ctx, `UPDATE services SET status = $2, error = '' WHERE id = $1 AND status = ANY($3)`, id, svcProvisioning, from)
+	return err == nil && tag.RowsAffected() == 1, err
+}
+
 // setServiceContainer records an engine-backed service's container and host port.
 func (s *server) setServiceContainer(ctx context.Context, id, container string, port int) error {
 	_, err := s.db.Exec(ctx, `UPDATE services SET container = $2, host_port = $3 WHERE id = $1`, id, container, port)
 	return err
 }
 
-// deleteServiceRow deletes a service's row; the database cascades to what's in it.
+// deleteServiceRow deletes a service's row; the database cascades to what's in it, and
+// its logs go too.
 func (s *server) deleteServiceRow(ctx context.Context, id string) error {
+	logs := s.logsOf(ctx, logsOfService, id)
 	_, err := s.db.Exec(ctx, `DELETE FROM services WHERE id = $1`, id)
+	if err == nil {
+		removeLogFiles(logs)
+	}
 	return err
 }
 

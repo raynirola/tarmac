@@ -12,9 +12,10 @@ account and workspace
   tarmac password reset <link>               choose a new password
   tarmac verify [<link>]                     confirm your email with its link, or email a new one
   tarmac workspace [list | create <name> | use <slug>]
+  tarmac workspace suspended [restore <slug> --owner <email> | delete <slug>]   operators: workspaces left by recovered accounts
   tarmac members [invite <email> --role developer | role <email> <role> | remove <email>]
   tarmac join <invitation link>
-  tarmac tokens [list | create <name> | revoke <id>]   API tokens, e.g. for CI
+  tarmac tokens [list | create <name> [--read-only] [--days 90] | revoke <id>]   API tokens, e.g. for CI
   tarmac audit [-n 30] [-p project]          who changed what
   tarmac usage [--days 30]                   CPU, memory, egress and storage per service
   tarmac notify [list]                       where the workspace's events go
@@ -107,7 +108,7 @@ operations
 deployments
   tarmac deployments                         the service's deployments
   tarmac logs [-f] [--deployment id | --run id]   runtime output
-  tarmac logs --search <text> [--since 6h] [--stream stderr] [--all]   search 7 days of output (--all: whole environment)
+  tarmac logs --search <text> [--since 6h] [--stream stderr] [--all] [--before t]   search 7 days of output (--all: whole environment)
   tarmac redeploy                            run the live image again with the current config
   tarmac restart [service]                   start it again: a database on its data (e.g. after a failure), an app redeployed
   tarmac rollback <deployment>               restore an earlier image and its exact config

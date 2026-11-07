@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"os"
 	"os/exec"
@@ -62,32 +63,43 @@ func (s *server) buildConfig(ctx context.Context, svc Service, vars map[string]s
 // which may be empty, and with Railpack is returned even if the build fails. It waits
 // its turn if the workspace already runs its most builds at once (buildQueue).
 func (s *server) build(ctx context.Context, image, src string, config []string, wsID, envID string, log deployLog) (string, error) {
-	done, err := builds.acquire(ctx, wsID, func() {
-		log.step("waiting for other builds in this workspace to finish")
+	var runtime string
+	waiting := func() { log.step("waiting for other builds in this workspace to finish") }
+	err := withBuilder(ctx, wsID, envID, waiting, func(builder string) (err error) {
+		if _, serr := os.Stat(filepath.Join(src, "Dockerfile")); serr == nil {
+			runtime, err = buildWithDockerfile(ctx, builder, image, src, log)
+			return err
+		}
+		log.step("no Dockerfile found, detecting the app with Railpack")
+		plan, detected, err := s.railpackPrepare(ctx, src, config, log)
+		if err != nil {
+			return err
+		}
+		runtime = detected
+		if err := scopeCaches(plan, envID); err != nil {
+			return fmt.Errorf("railpack plan: %w", err)
+		}
+		log.step("building image")
+		return railpackBuild(ctx, builder, image, src, plan, config, log)
 	})
+	return runtime, err
+}
+
+// withBuilder runs f with the environment's builder, once the workspace has a place
+// for another build (buildQueue; waiting is called first if it has to wait). The place
+// and the builder are released as f returns.
+func withBuilder(ctx context.Context, wsID, envID string, waiting func(), f func(builder string) error) error {
+	done, err := builds.acquire(ctx, wsID, waiting)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer done()
 	builder, release, err := ensureBuilder(ctx, wsID, envID)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer release()
-	if _, err := os.Stat(filepath.Join(src, "Dockerfile")); err == nil {
-		return buildWithDockerfile(ctx, builder, image, src, log)
-	}
-
-	log.step("no Dockerfile found, detecting the app with Railpack")
-	plan, runtime, err := s.railpackPrepare(ctx, src, config, log)
-	if err != nil {
-		return "", err
-	}
-	if err := scopeCaches(plan, envID); err != nil {
-		return "", fmt.Errorf("railpack plan: %w", err)
-	}
-	log.step("building image")
-	return runtime, railpackBuild(ctx, builder, image, src, plan, config, log)
+	return f(builder)
 }
 
 // buildWithDockerfile builds image from src's Dockerfile, and returns what the image
@@ -263,10 +275,32 @@ func writePrivate(path, v string) error {
 }
 
 // clearBuildSecrets removes secret files builds left behind when the API stopped in
-// the middle of one; it runs at start-up, before any build.
+// the middle of one; it runs at start-up, before any build, and fails if they can't
+// go. It also clears the directories earlier versions wrote them to, in the system's
+// temporary directory (clearLegacyBuildSecrets), which only logs what it can't remove:
+// another local user may own one there, and that mustn't keep the API from starting.
 func clearBuildSecrets() error {
-	return os.RemoveAll(buildSecretsDir())
+	if err := os.RemoveAll(buildSecretsDir()); err != nil {
+		return err
+	}
+	clearLegacyBuildSecrets()
+	return nil
 }
+
+// clearLegacyBuildSecrets removes what it can of the directories earlier versions
+// wrote builds' secret files to, logging what it can't.
+func clearLegacyBuildSecrets() {
+	old, _ := filepath.Glob(filepath.Join(os.TempDir(), legacyBuildSecrets))
+	for _, dir := range old {
+		if err := os.RemoveAll(dir); err != nil {
+			slog.Warn("removing an earlier version's build secrets", "dir", dir, "err", err)
+		}
+	}
+}
+
+// legacyBuildSecrets matches the directories, in the system's temporary directory,
+// where earlier versions wrote builds' secret files.
+const legacyBuildSecrets = "tarmac-build-secrets-*"
 
 // secretSpec is buildx's --secret value for the secret id read from source (env or
 // src) ref. buildx reads it as one CSV record, so the fields are quoted where they

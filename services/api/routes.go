@@ -76,13 +76,14 @@ func (s *server) deleteRoutes(ctx context.Context, svc Service) error {
 	return nil
 }
 
-// liveRoutes is what the routes bucket should hold: every hostname of every live app.
+// liveRoutes is what the routes bucket should hold: every hostname of every live app
+// outside suspended workspaces.
 func (s *server) liveRoutes(ctx context.Context) (map[string][]byte, error) {
 	rows, err := s.db.Query(ctx,
 		`SELECT s.id, s.domain, s.sleeping, d.id, d.instances,
 			ARRAY(SELECT hostname FROM domains WHERE service_id = s.id AND verified_at IS NOT NULL)
 		 FROM deployments d JOIN services s ON s.id = d.service_id
-		 WHERE d.status = 'live' AND s.type = 'app'`)
+		 WHERE d.status = 'live' AND s.type = 'app' AND `+activeServiceSQL)
 	if err != nil {
 		return nil, err
 	}

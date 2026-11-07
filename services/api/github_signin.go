@@ -41,20 +41,26 @@ type oauthState struct {
 func (s *server) githubRedirectURI() string { return s.dashboardURL + "/github/callback" }
 
 // startOAuth sends the browser to GitHub to authorize, remembering why.
+// It's only started at the dashboard's own URL: the browser has to bring the flow's
+// cookie back to where GitHub returns.
 func (s *server) startOAuth(w http.ResponseWriter, r *http.Request, st oauthState) {
+	if !atDashboardURL(s.dashboardURL, r) {
+		pageErr(w, badRequestf("GitHub can only be used from %s; open it there", s.dashboardURL))
+		return
+	}
 	nonce, _ := newSecret("")
 	st.expires = time.Now().Add(10 * time.Minute)
 	s.oauthStates.Store(nonce, st)
-	http.SetCookie(w, &http.Cookie{Name: oauthStateCookie, Value: nonce, Path: "/github", HttpOnly: true, SameSite: http.SameSiteLaxMode,
-		Secure: r.TLS != nil, MaxAge: 600})
+	setCookie(w, r, &http.Cookie{Name: oauthStateCookie, Value: nonce, Path: "/github", HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		MaxAge: 600})
 	http.Redirect(w, r, s.github.authorizeURL(s.githubRedirectURI(), nonce), http.StatusSeeOther)
 }
 
 // takeOAuthState returns the flow a callback belongs to, once.
 func (s *server) takeOAuthState(r *http.Request) (oauthState, error) {
 	nonce := r.URL.Query().Get("state")
-	c, err := r.Cookie(oauthStateCookie)
-	if nonce == "" || err != nil || c.Value != nonce {
+	cookie, ok := requestCookie(r, oauthStateCookie, "/github")
+	if nonce == "" || !ok || cookie != nonce {
 		return oauthState{}, badRequestf("this GitHub sign-in didn't start here, or took too long; try again")
 	}
 	v, _ := s.oauthStates.Load(nonce)
@@ -99,7 +105,7 @@ func (s *server) pageGitHubCallback(w http.ResponseWriter, r *http.Request) {
 		pageErr(w, err)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: oauthStateCookie, Value: "", Path: "/github", MaxAge: -1})
+	clearCookie(w, r, oauthStateCookie, "/github")
 	if e := r.URL.Query().Get("error"); e != "" {
 		pageErr(w, badRequestf("GitHub didn't authorize: %s", strings.ReplaceAll(e, "_", " ")))
 		return
@@ -115,11 +121,7 @@ func (s *server) pageGitHubCallback(w http.ResponseWriter, r *http.Request) {
 		pageErr(w, err)
 		return
 	}
-	var current *User // who's signed in already, if anyone
-	if u, _, _, err := s.userForRequest(r); err == nil {
-		current = &u
-	}
-
+	current := s.signedInBrowser(r)
 	switch st.purpose {
 	case "login":
 		s.finishGitHubLogin(w, r, st, gu, current)
@@ -128,6 +130,17 @@ func (s *server) pageGitHubCallback(w http.ResponseWriter, r *http.Request) {
 	default:
 		pageErr(w, badRequestf("this GitHub sign-in didn't work; try again"))
 	}
+}
+
+// signedInBrowser is who's signed in to the dashboard in the browser r came from, or
+// nil. Only the session cookie counts: linking a GitHub account to an API token's user
+// would let any token, read-only or about to expire, become a lasting full sign-in.
+func (s *server) signedInBrowser(r *http.Request) *User {
+	u, err := s.publicUser(r, true)
+	if err != nil {
+		return nil
+	}
+	return &u
 }
 
 // finishGitHubLogin signs GitHub user gu in (starting a session unless someone is
@@ -172,7 +185,7 @@ func (s *server) finishGitHubConnect(w http.ResponseWriter, r *http.Request, st 
 	}
 	var slug string
 	s.db.QueryRow(ctx, `SELECT slug FROM workspaces WHERE id = $1`, st.workspaceID).Scan(&slug)
-	setWorkspaceCookie(w, slug)
+	setWorkspaceCookie(w, r, slug)
 	s.awaitConfirmation(w, r, in, current.ID, st.workspaceID)
 }
 
@@ -254,7 +267,7 @@ func (s *server) githubSignUp(ctx context.Context, gu ghUser) (User, error) {
 		users, invites int
 	)
 	if err := s.db.QueryRow(ctx, `SELECT (SELECT count(*) FROM users),
-		(SELECT count(*) FROM invitations WHERE email = $1 AND accepted_at IS NULL AND expires_at > now())`, gu.Email).Scan(&users, &invites); err != nil {
+		(SELECT count(*) FROM invitations i WHERE i.email = $1 AND i.accepted_at IS NULL AND i.expires_at > now() AND `+inviterStillAllowed+`)`, gu.Email).Scan(&users, &invites); err != nil {
 		return u, err
 	}
 	if users > 0 && invites == 0 && inviteOnly() {
@@ -286,14 +299,16 @@ func (s *server) acceptInvitationsFor(ctx context.Context, u User) error {
 }
 
 // acceptInvitationsTx accepts, in tx, every pending invitation to u's email, which the
-// caller has made sure u controls.
+// caller has made sure u controls, whose sender may still invite at its role. Only
+// those are marked accepted; it never changes the role of an existing member.
 func acceptInvitationsTx(ctx context.Context, tx pgx.Tx, u User) error {
-	if _, err := tx.Exec(ctx, `INSERT INTO memberships (workspace_id, user_id, role)
-		SELECT workspace_id, $2, role FROM invitations WHERE email = $1 AND accepted_at IS NULL AND expires_at > now()
-		ON CONFLICT (workspace_id, user_id) DO NOTHING`, u.Email, u.ID); err != nil {
-		return err
-	}
-	_, err := tx.Exec(ctx, `UPDATE invitations SET accepted_at = now() WHERE email = $1 AND accepted_at IS NULL AND expires_at > now()`, u.Email)
+	_, err := tx.Exec(ctx, `WITH accepted AS (
+			UPDATE invitations i SET accepted_at = now()
+			WHERE i.email = $1 AND i.accepted_at IS NULL AND i.expires_at > now() AND `+inviterStillAllowed+`
+			RETURNING i.workspace_id, i.role
+		)
+		INSERT INTO memberships (workspace_id, user_id, role) SELECT workspace_id, $2, role FROM accepted
+		ON CONFLICT (workspace_id, user_id) DO NOTHING`, u.Email, u.ID)
 	return err
 }
 

@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"tarmac/api/engines"
@@ -64,6 +66,18 @@ func (s *server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	releaseSlot, err := tunnels.open(r.Context()) // capped per user, workspace and host (console_sessions.go)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	defer releaseSlot()
+	_, live, release, err := s.openLive(r.Context(), liveTunnel, roleDeveloper)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	defer release()
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	upstream, err := nodeDialer(ctx, "tcp", hostPortAddr(fleet.node(svc.NodeID), svc.HostPort))
 	cancel()
@@ -80,8 +94,50 @@ func (s *server) handleTunnel(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 	fmt.Fprintf(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: %s\r\nConnection: Upgrade\r\n\r\n", tunnelUpgradeID)
+	pipeTunnel(live, conn, buf, upstream, tunnelIdleTimeout(), tunnelMaxDuration())
+}
+
+// pipeTunnel copies between a tunnel's client (conn, whose already-buffered input is
+// in in) and the database (upstream) until either side closes, live ends (the caller's
+// access was revoked), nothing has gone either way for idle, a side doesn't take what
+// it's sent within idle, or limit has passed. The caller closes both.
+func pipeTunnel(live context.Context, conn net.Conn, in io.Reader, upstream net.Conn, idle, limit time.Duration) {
+	var last atomic.Int64
+	last.Store(time.Now().UnixNano())
 	done := make(chan struct{}, 2)
-	go func() { io.Copy(upstream, buf); done <- struct{}{} }()
-	go func() { io.Copy(conn, upstream); done <- struct{}{} }()
-	<-done // either side closing ends the tunnel
+	go func() { io.Copy(activeConn{upstream, &last, idle}, in); done <- struct{}{} }()
+	go func() { io.Copy(activeConn{conn, &last, idle}, upstream); done <- struct{}{} }()
+	end := time.After(limit)
+	tick := time.NewTicker(max(idle/4, 10*time.Millisecond))
+	defer tick.Stop()
+	for {
+		select { // either side closing ends the tunnel, and so does revoking the caller's access
+		case <-done:
+			return
+		case <-live.Done():
+			return
+		case <-end:
+			return
+		case <-tick.C:
+			if time.Since(time.Unix(0, last.Load())) > idle {
+				return
+			}
+		}
+	}
+}
+
+// activeConn is a tunnel side being written to: each write must finish within idle
+// (a side that stops reading is cut off), and notes the time in last.
+type activeConn struct {
+	net.Conn
+	last *atomic.Int64
+	idle time.Duration
+}
+
+// Write writes p with a deadline of idle and notes the activity.
+func (c activeConn) Write(p []byte) (int, error) {
+	c.Conn.SetWriteDeadline(time.Now().Add(c.idle))
+	n, err := c.Conn.Write(p)
+	c.last.Store(time.Now().UnixNano())
+	return n, err
 }

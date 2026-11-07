@@ -11,17 +11,18 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/crypto/bcrypt"
 )
 
-// setName changes a user's name (trimmed; at most 100 characters).
-func (s *server) setName(ctx context.Context, userID, name string) error {
+// setName changes user u's name (trimmed; at most 100 characters), if u is still at
+// the credentials epoch it was read at: a rename already under way when the account was
+// recovered (which resets the name) can't land after.
+func (s *server) setName(ctx context.Context, u User, name string) error {
 	name = strings.TrimSpace(name)
 	if len(name) > 100 {
 		return badRequestf("names are at most 100 characters")
 	}
-	_, err := s.db.Exec(ctx, `UPDATE users SET name = $2 WHERE id = $1`, userID, name)
-	return err
+	tag, err := s.db.Exec(ctx, `UPDATE users SET name = $2 WHERE id = $1 AND credentials_epoch = $3`, u.ID, name, u.Epoch)
+	return credentialWritten(tag, err)
 }
 
 // hasPassword reports whether a user can sign in with a password (accounts made with
@@ -42,32 +43,49 @@ func (s *server) changePassword(ctx context.Context, u User, current, password, 
 	if len(password) < minPasswordLen {
 		return badRequestf("passwords are at least %d characters", minPasswordLen)
 	}
+	if err := s.authLimits.account(u.ID); err != nil { // before anything is looked up or hashed
+		return err
+	}
 	var hash string
 	if err := s.db.QueryRow(ctx, `SELECT COALESCE(password_hash, '') FROM users WHERE id = $1`, u.ID).Scan(&hash); err != nil {
 		return err
 	}
-	if hash != "" && bcrypt.CompareHashAndPassword([]byte(hash), []byte(current)) != nil {
-		return badRequestf("the current password isn't right")
+	if hash != "" {
+		match, err := passwordMatches(ctx, hash, current)
+		if err != nil {
+			return err
+		}
+		if !match {
+			return badRequestf("the current password isn't right")
+		}
 	}
-	newHash, err := bcrypt.GenerateFromPassword([]byte(password), 12)
+	newHash, err := hashPassword(ctx, password)
 	if err != nil {
 		return err
 	}
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		if err := setPassword(ctx, tx, u, string(newHash)); err != nil {
+	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if err := setPassword(ctx, tx, u, newHash); err != nil {
 			return err
 		}
 		_, err := signOutEverywhere(ctx, tx, u.ID, keepSession, keepToken)
 		return err
 	})
+	if err == nil {
+		s.revoked(u.ID)
+	}
+	return err
 }
 
-// requestSession is the session secret a request was made with, if it came with one.
+// requestSession is the session secret a request was made with, bound to where it was
+// sent (boundSession), if it came with one where sessions are accepted. Its hash is the
+// session's stored one.
 func requestSession(r *http.Request) string {
-	if c, err := r.Cookie(sessionCookie); err == nil {
-		return c.Value
+	token, _ := requestCookie(r, sessionCookie, "/")
+	scope, ok := sessionScope(r)
+	if token == "" || !ok {
+		return ""
 	}
-	return ""
+	return boundSession(scope, token)
 }
 
 // handleUpdateMe takes {"name"}.
@@ -78,7 +96,7 @@ func (s *server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := s.setName(r.Context(), p.User.ID, req.Name); err != nil {
+	if err := s.setName(r.Context(), p.User, req.Name); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -124,25 +142,20 @@ func (s *server) renderAccount(w http.ResponseWriter, r *http.Request, data map[
 		pageErr(w, err)
 		return
 	}
-	rows, err := s.db.Query(ctx, `SELECT id, name, created_at, last_used_at FROM api_tokens WHERE user_id = $1 ORDER BY created_at`, p.User.ID)
-	if err == nil {
-		data["Tokens"], err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (APIToken, error) {
-			var t APIToken
-			return t, row.Scan(&t.ID, &t.Name, &t.CreatedAt, &t.LastUsedAt)
-		})
-	}
-	if err != nil {
+	if data["Tokens"], err = s.listTokens(ctx, p.User.ID, ""); err != nil {
 		pageErr(w, err)
 		return
 	}
+	def, most := tokenLifetimes()
 	data["Title"], data["HasPassword"] = "Account", has
+	data["TokenDays"], data["TokenMaxDays"] = int(def.Hours()/24), int(most.Hours()/24)
 	s.render(w, r, accountPage, data)
 }
 
 // actionUpdateProfile saves the account page's name form.
 func (s *server) actionUpdateProfile(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
-	err := s.setName(r.Context(), p.User.ID, r.FormValue("name"))
+	err := s.setName(r.Context(), p.User, r.FormValue("name"))
 	done(w, r, "/account", err, "Saved.")
 }
 

@@ -46,9 +46,10 @@ func (s *server) createWorkspace(ctx context.Context, u User, name string) (w Wo
 	return w, err
 }
 
-// insertWorkspace makes a workspace owned by u in tx, with a slug derived from its name.
+// insertWorkspace makes a workspace owned by u in tx, with a slug derived from its name,
+// made fit for one (workspaceName).
 func insertWorkspace(ctx context.Context, tx querier, u User, name string) (Workspace, error) {
-	name = strings.TrimSpace(name)
+	name = workspaceName(name)
 	base := slugify(name)
 	if base == "" {
 		base = "workspace"
@@ -117,8 +118,25 @@ func slugify(s string) string {
 	return out
 }
 
+// inviterStillAllowed is an SQL condition on an invitation i: whoever sent it is still a
+// member who may invite at its role (see inviteRole), so invitations sent by someone
+// since removed or demoted stop working.
+const inviterStillAllowed = `EXISTS (SELECT 1 FROM memberships m WHERE m.workspace_id = i.workspace_id AND m.user_id = i.invited_by
+	AND (m.role = 'owner' OR (m.role = 'admin' AND i.role IN ('viewer', 'developer'))))`
+
+// inviteRole is the role needed to invite someone at role r, setRole's rule: admins
+// invite developers and viewers, and only owners invite admins and owners.
+func inviteRole(r role) role {
+	if r >= roleAdmin {
+		return roleOwner
+	}
+	return roleAdmin
+}
+
 // acceptInvitation adds u to the invitation's workspace. Invitations work once, until
-// they expire, and only for the email they were sent to, once u has confirmed it.
+// they expire, only for the email they were sent to (once u has confirmed it), and only
+// while their sender may still invite at that role. They never change the role of
+// someone who's already a member: that's setRole's job.
 func (s *server) acceptInvitation(ctx context.Context, u User, token string) (Workspace, error) {
 	var w Workspace
 	var email, roleName string
@@ -129,7 +147,7 @@ func (s *server) acceptInvitation(ctx context.Context, u User, token string) (Wo
 		var inviteID string
 		err := tx.QueryRow(ctx,
 			`SELECT i.id, i.email, i.role, w.id, w.slug, w.name FROM invitations i JOIN workspaces w ON w.id = i.workspace_id
-			 WHERE i.token_hash = $1 AND i.accepted_at IS NULL AND i.expires_at > now() FOR UPDATE OF i`,
+			 WHERE i.token_hash = $1 AND i.accepted_at IS NULL AND i.expires_at > now() AND `+inviterStillAllowed+` FOR UPDATE OF i`,
 			hashSecret(token)).Scan(&inviteID, &email, &roleName, &w.ID, &w.Slug, &w.Name)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return notFoundf("that invitation doesn't exist, was used, or expired")
@@ -143,11 +161,14 @@ func (s *server) acceptInvitation(ctx context.Context, u User, token string) (Wo
 		if _, err := tx.Exec(ctx, `UPDATE invitations SET accepted_at = now() WHERE id = $1`, inviteID); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx,
+		if _, err := tx.Exec(ctx,
 			`INSERT INTO memberships (workspace_id, user_id, role) VALUES ($1, $2, $3)
-			 ON CONFLICT (workspace_id, user_id) DO UPDATE SET role = EXCLUDED.role`, w.ID, u.ID, roleName)
-		return err
+			 ON CONFLICT (workspace_id, user_id) DO NOTHING`, w.ID, u.ID, roleName); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `SELECT role FROM memberships WHERE workspace_id = $1 AND user_id = $2`, w.ID, u.ID).Scan(&roleName)
 	})
+	s.revoked(u.ID) // their open streams and shells are rechecked against the membership
 	w.Role = roleName
 	return w, err
 }
@@ -166,12 +187,11 @@ func (s *server) members(ctx context.Context, wsID string) ([]Member, error) {
 	})
 }
 
-// invitations lists a workspace's pending invitations that haven't expired, oldest
-// first.
+// invitations lists a workspace's pending invitations that still work, oldest first.
 func (s *server) invitations(ctx context.Context, wsID string) ([]Invitation, error) {
 	rows, err := s.db.Query(ctx,
-		`SELECT id, email, role, created_at, expires_at FROM invitations
-		 WHERE workspace_id = $1 AND accepted_at IS NULL AND expires_at > now() ORDER BY created_at`, wsID)
+		`SELECT i.id, i.email, i.role, i.created_at, i.expires_at FROM invitations i
+		 WHERE i.workspace_id = $1 AND i.accepted_at IS NULL AND i.expires_at > now() AND `+inviterStillAllowed+` ORDER BY i.created_at`, wsID)
 	if err != nil {
 		return nil, err
 	}
@@ -181,9 +201,10 @@ func (s *server) invitations(ctx context.Context, wsID string) ([]Invitation, er
 	})
 }
 
-// invite creates an invitation link and emails it to the invitee. The link is also
-// returned to the inviter, to pass on another way if the email doesn't arrive.
-func (s *server) invite(ctx context.Context, email, roleName string) (Invitation, error) {
+// invite creates an invitation link and emails it to the invitee, within the limits on
+// invitations (mail_limits.go), asked for from ip. The link is also returned to the
+// inviter, to pass on another way if the email doesn't arrive or wasn't sent.
+func (s *server) invite(ctx context.Context, ip, email, roleName string) (Invitation, error) {
 	p, _ := principalFrom(ctx)
 	email = strings.ToLower(strings.TrimSpace(email))
 	r, ok := roleNames[roleName]
@@ -193,25 +214,27 @@ func (s *server) invite(ctx context.Context, email, roleName string) (Invitation
 	case !ok:
 		return Invitation{}, badRequestf("roles: viewer, developer, admin, owner")
 	}
-	if err := need(ctx, max(roleAdmin, r)); err != nil { // only owners can invite owners
+	if err := need(ctx, inviteRole(r)); err != nil {
 		return Invitation{}, err
 	}
 	if err := needVerified(p.User); err != nil {
 		return Invitation{}, err
 	}
+	var member bool
+	if err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM memberships m JOIN users u ON u.id = m.user_id
+		WHERE m.workspace_id = $1 AND lower(u.email) = $2)`, p.Workspace.ID, email).Scan(&member); err != nil {
+		return Invitation{}, err
+	}
+	if member {
+		return Invitation{}, conflictf("%s is already a member; change their role instead", email)
+	}
 	token, hash := newSecret("tmi_")
 	inv := Invitation{ID: "inv_" + newID(), Email: email, Role: roleName, ExpiresAt: time.Now().Add(invitationLifetime).UTC(),
 		Token: token, URL: s.dashboardURL + "/invite/" + token}
-	_, err := s.db.Exec(ctx,
-		`INSERT INTO invitations (id, workspace_id, email, role, token_hash, invited_by, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		inv.ID, p.Workspace.ID, email, roleName, hash, p.User.ID, inv.ExpiresAt)
+	emailIt, err := s.recordInvite(ctx, ip, p.User.ID, p.Workspace.ID, hash, inv)
 	inv.CreatedAt = time.Now().UTC()
-	if err == nil && s.mail.enabled() {
-		inviter := p.User.Name
-		if inviter == "" {
-			inviter = p.User.Email
-		}
-		subject, body := inviteEmail(inviter, p.Workspace.Name, roleName, inv.URL)
+	if emailIt && s.mail.enabled() {
+		subject, body := inviteEmail(p.Workspace.Name, roleName, inv.URL)
 		s.mail.sendAsync(email, subject, body)
 		inv.Emailed = true
 	}
@@ -259,8 +282,29 @@ func (s *server) setRole(ctx context.Context, userID, roleName string) error {
 	} else {
 		_, err = s.db.Exec(ctx, `UPDATE memberships SET role = $3 WHERE workspace_id = $1 AND user_id = $2`, p.Workspace.ID, userID, roleName)
 	}
+	if err != nil {
+		return err
+	}
+	s.revoked(userID) // their open streams and shells are checked against the new role
+	return s.dropStaleInvitations(ctx, p.Workspace.ID, userID)
+}
+
+// dropStaleInvitations expires the pending invitations userID sent to wsID that they may
+// no longer send, once they're removed or demoted. Like revoked ones, they're kept, so
+// they still count against the limits on invitations.
+func (s *server) dropStaleInvitations(ctx context.Context, wsID, userID string) error {
+	_, err := s.db.Exec(ctx, `UPDATE invitations i SET expires_at = now() WHERE i.workspace_id = $1 AND i.invited_by = $2
+		AND i.accepted_at IS NULL AND i.expires_at > now() AND NOT `+inviterStillAllowed, wsID, userID)
 	return err
 }
+
+// expireStaleInvitations expires every pending invitation whose sender may no longer
+// send it (inviterStillAllowed), however they lost the right: removed, demoted, or an
+// account taken back by its address's owner. Those invitations already don't work and
+// aren't listed; expiring them keeps them from piling up unseen, unrevokable by admins.
+// The reaper runs it.
+const expireStaleInvitations = `UPDATE invitations i SET expires_at = now()
+	WHERE i.accepted_at IS NULL AND i.expires_at > now() AND NOT ` + inviterStillAllowed
 
 // memberID resolves a member by user ID or email.
 func (s *server) memberID(ctx context.Context, idOrEmail string) (string, error) {
@@ -292,15 +336,16 @@ func (s *server) handleCreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if strings.TrimSpace(req.Name) == "" {
-		writeErr(w, badRequestf("name the workspace"))
+	name, err := checkWorkspaceName(req.Name)
+	if err != nil {
+		writeErr(w, err)
 		return
 	}
 	p, _ := principalFrom(r.Context())
-	err := s.mayCreateWorkspace(r.Context(), p.User)
+	err = s.mayCreateWorkspace(r.Context(), p.User)
 	var ws Workspace
 	if err == nil {
-		ws, err = s.createWorkspace(r.Context(), p.User, req.Name)
+		ws, err = s.createWorkspace(r.Context(), p.User, name)
 	}
 	if err != nil {
 		writeErr(w, err)
@@ -320,7 +365,12 @@ func (s *server) handleUpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if _, err := s.db.Exec(r.Context(), `UPDATE workspaces SET name = $2 WHERE id = $1`, wsFrom(r.Context()), strings.TrimSpace(req.Name)); err != nil {
+	name, err := checkWorkspaceName(req.Name)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if _, err := s.db.Exec(r.Context(), `UPDATE workspaces SET name = $2 WHERE id = $1`, wsFrom(r.Context()), name); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -351,7 +401,7 @@ func (s *server) handleInvite(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	inv, err := s.invite(r.Context(), req.Email, req.Role)
+	inv, err := s.invite(r.Context(), clientIP(r), req.Email, req.Role)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -361,11 +411,13 @@ func (s *server) handleInvite(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, inv)
 }
 
-// handleRevokeInvite revokes a pending invitation; it needs an admin.
+// handleRevokeInvite revokes a pending invitation; it needs an admin. The invitation is
+// kept, expired, so it still counts against the limits on invitations.
 func (s *server) handleRevokeInvite(w http.ResponseWriter, r *http.Request) {
 	err := need(r.Context(), roleAdmin)
 	if err == nil {
-		tag, derr := s.db.Exec(r.Context(), `DELETE FROM invitations WHERE id = $1 AND workspace_id = $2 AND accepted_at IS NULL`,
+		tag, derr := s.db.Exec(r.Context(), `UPDATE invitations SET expires_at = now()
+			WHERE id = $1 AND workspace_id = $2 AND accepted_at IS NULL AND expires_at > now()`,
 			r.PathValue("id"), wsFrom(r.Context()))
 		if err = derr; err == nil && tag.RowsAffected() == 0 {
 			err = notFoundf("no pending invitation %s", r.PathValue("id"))

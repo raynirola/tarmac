@@ -281,26 +281,27 @@ func (s *server) verifyDomain(ctx context.Context, svc Service, host string) (Cu
 		return CustomDomain{}, badRequestf("no TXT record %s with the value %s yet; new DNS records can take a few minutes to show up",
 			challengeName(host), token)
 	}
-	if err := s.markVerified(ctx, svc, host); err != nil {
+	if err := s.markVerified(ctx, svc, host, token); err != nil {
 		return CustomDomain{}, err
 	}
 	return domainView(host, token, true), nil
 }
 
-// markVerified marks svc's claim on host verified, drops other apps' pending claims on
-// it, and routes it. It fails if another app already has host verified, or verified it
-// meanwhile, which dropped this claim.
-func (s *server) markVerified(ctx context.Context, svc Service, host string) error {
+// markVerified marks svc's claim on host verified, if it's still the claim whose token
+// was found, drops other apps' pending claims on it, and routes it. It fails if another
+// app already has host verified, or verified it meanwhile, which dropped this claim.
+func (s *server) markVerified(ctx context.Context, svc Service, host, token string) error {
 	var marked bool
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE domains SET verified_at = now() WHERE hostname = $1 AND service_id = $2 AND verified_at IS NULL`, host, svc.ID)
+		tag, err := tx.Exec(ctx, `UPDATE domains SET verified_at = now()
+			WHERE hostname = $1 AND service_id = $2 AND verification_token = $3 AND verified_at IS NULL`, host, svc.ID, token)
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() == 0 { // verified already, by a check at the same time, or gone
 			var verified bool
 			err = tx.QueryRow(ctx, `SELECT verified_at IS NOT NULL FROM domains WHERE hostname = $1 AND service_id = $2`, host, svc.ID).Scan(&verified)
-			return claimGone(err, host)
+			return claimGone(err, verified, host)
 		}
 		marked = true
 		_, err = tx.Exec(ctx, `DELETE FROM domains WHERE hostname = $1 AND verified_at IS NULL`, host)
@@ -316,30 +317,41 @@ func (s *server) markVerified(ctx context.Context, svc Service, host string) err
 	return s.routeDomain(ctx, svc, host)
 }
 
-// claimGone is what markVerified reports when its claim wasn't pending, given the
-// error looking the claim up: nothing if it's there (so verified already), a conflict
-// if it's gone. Another app verifying the same name drops the pending claims on it.
-func claimGone(lookup error, host string) error {
-	if errors.Is(lookup, pgx.ErrNoRows) {
+// claimGone is what markVerified reports when its claim wasn't marked, given the
+// lookup of the app's claim now (its error, and whether it's verified): nothing if it's
+// verified already, a conflict if it's gone (another app verifying the same name drops
+// the pending claims on it) or is a newer pending claim, added again since, whose own
+// token hasn't been checked.
+func claimGone(lookup error, verified bool, host string) error {
+	switch {
+	case errors.Is(lookup, pgx.ErrNoRows):
 		return conflictf("%s was verified by another app first; remove it there to use it here", host)
+	case lookup == nil && !verified:
+		return conflictf("%s was added again while it was being checked; check it again", host)
 	}
 	return lookup
 }
 
-// runDomainChecks checks pending domains' TXT records every few minutes.
+// runDomainChecks checks pending domains' TXT records every few minutes, and removes
+// custom domains that took another app's generated hostname since the last check (a
+// local name added as the app was made, say: the checks that refuse it don't lock).
 func (s *server) runDomainChecks() {
 	for range time.Tick(domainCheckEvery) {
-		s.checkPendingDomains(context.Background())
+		ctx := context.Background()
+		s.checkPendingDomains(ctx)
+		if err := s.removeSquattedDomains(ctx); err != nil {
+			slog.Error("removing squatted domains", "err", err)
+		}
 	}
 }
 
 // checkPendingDomains verifies the pending domains added in the last week whose TXT
-// record is now in place.
+// record is now in place, outside suspended workspaces.
 func (s *server) checkPendingDomains(ctx context.Context) {
 	type claim struct{ host, serviceID, token string }
 	rows, err := s.db.Query(ctx,
-		`SELECT hostname, service_id, verification_token FROM domains
-		 WHERE verified_at IS NULL AND created_at > $1 ORDER BY created_at DESC LIMIT 500`, time.Now().Add(-pendingCheckFor))
+		`SELECT d.hostname, d.service_id, d.verification_token FROM domains d JOIN services s ON s.id = d.service_id
+		 WHERE d.verified_at IS NULL AND d.created_at > $1 AND `+activeServiceSQL+` ORDER BY d.created_at DESC LIMIT 500`, time.Now().Add(-pendingCheckFor))
 	if err != nil {
 		slog.Error("listing pending domains", "err", err)
 		return
@@ -359,7 +371,7 @@ func (s *server) checkPendingDomains(ctx context.Context) {
 		}
 		svc, err := s.serviceByID(ctx, c.serviceID)
 		if err == nil {
-			err = s.markVerified(ctx, svc, c.host)
+			err = s.markVerified(ctx, svc, c.host, c.token)
 		}
 		if err != nil {
 			slog.Warn("verifying a domain", "host", c.host, "service", c.serviceID, "err", err)

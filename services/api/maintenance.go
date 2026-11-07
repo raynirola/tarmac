@@ -18,7 +18,7 @@ const triggerMaintenance = "maintenance"
 
 // rebindPorts replaces the local host's app and database containers whose ports are
 // still published on every interface: databases are restarted on their data, apps
-// redeployed. It runs once, at start-up.
+// redeployed with their live config. It runs once, at start-up.
 func (s *server) rebindPorts() {
 	ctx := context.Background()
 	// This only ever applied to the local host, the one that had them.
@@ -47,7 +47,11 @@ func (s *server) rebindPorts() {
 		if err != nil || svc.Status != svcReady {
 			continue
 		}
-		if err := s.setServiceState(ctx, id, svcProvisioning, ""); err == nil {
+		claimed, err := s.claimProvisioning(ctx, id, svcReady)
+		if err == nil && !claimed {
+			continue // an operation started on it meanwhile recreates it anyway
+		}
+		if err == nil {
 			err = s.restartEngine(ctx, id, "maintenance: a platform update")
 		}
 		if err != nil {
@@ -64,7 +68,7 @@ func (s *server) rebindPorts() {
 		if _, err := s.liveDeployment(ctx, svc.ID); err != nil {
 			continue
 		}
-		d, err := s.startDeployment(ctx, svc, triggerMaintenance, "", deployPlan{Reason: "maintenance: a platform update"})
+		d, err := s.startDeployment(ctx, svc, triggerMaintenance, "", deployPlan{Live: true, Reason: "maintenance: a platform update"})
 		if err != nil {
 			slog.Error("rebinding an app's port", "service", svc.Name, "err", err)
 			continue
@@ -100,7 +104,11 @@ func (s *server) recreateArgvPasswords() {
 				continue
 			}
 			slog.Info("recreating a server whose password was in its arguments", "service", svc.Name, "node", n.ID)
-			if err := s.setServiceState(ctx, id, svcProvisioning, ""); err == nil {
+			claimed, err := s.claimProvisioning(ctx, id, svcReady)
+			if err == nil && !claimed {
+				continue // an operation started on it meanwhile recreates it anyway
+			}
+			if err == nil {
 				err = s.restartEngine(ctx, id, "maintenance: a security update")
 			}
 			if err != nil {

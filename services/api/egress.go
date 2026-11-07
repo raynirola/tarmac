@@ -23,9 +23,10 @@
 //     networks, which Docker's rules govern).
 //
 // What stays allowed: replies to connections made to containers (the edge, the node's
-// own checks), DNS to the node's resolvers, the image mirrors for builders (on the
-// default bridge), and, from the storage network only, the storage relay
-// (storage_relay.go), which is how databases reach object storage for point-in-time
+// own checks; for UDP, which has no handshake, replies to whatever the node or the
+// outside sent a container first), DNS to the node's resolvers, the image mirrors from
+// the builders' network (builders.go), and, from the storage network only, the storage
+// relay (storage_relay.go), which is how databases reach object storage for point-in-time
 // archives. Everything else (the internet, other hosts on the LAN) is unchanged. If the
 // policy can't be applied or goes missing, it's logged and shown to operators in the
 // health check and the nodes list. TARMAC_NETWORK_POLICY=off stops the platform
@@ -54,15 +55,16 @@ const (
 )
 
 // containerIfaces are the host interfaces container traffic arrives on: the default
-// bridge, user-defined bridges (environments', the storage network) and the gateway
-// bridge overlay networks leave a host through.
+// bridge, user-defined bridges (environments', the storage and builders' networks) and
+// the gateway bridge overlay networks leave a host through. A host's own br-* bridge
+// (an uplink) is told apart when the policy is applied (dockerIfaceRE).
 var containerIfaces = []string{"docker0", "br-+", "docker_gwbridge"}
 
 // egressPolicy is what a node's policy is made from, beyond what the node finds out
 // about itself (its networks, gateways and resolvers) when it's applied.
 type egressPolicy struct {
 	Deny        []string // addresses and CIDRs containers may not reach
-	MirrorPorts []int    // ports builders reach the image mirrors on, on the default bridge's gateway
+	MirrorPorts []int    // ports builders reach the image mirrors on, from the builders' network
 	StoragePort int      // the storage relay's port, open to the storage network only
 }
 

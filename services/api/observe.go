@@ -245,6 +245,19 @@ func (s *server) alertRules(ctx context.Context, serviceID string) ([]AlertRule,
 	return rules, nil
 }
 
+// maskAlertHooks hides the credential part of the rules' webhook URLs (see maskURL)
+// unless the caller is an admin: those URLs often carry a token.
+func maskAlertHooks(ctx context.Context, rules []AlertRule) {
+	if need(ctx, roleAdmin) == nil {
+		return
+	}
+	for i := range rules {
+		if rules[i].WebhookURL != "" {
+			rules[i].WebhookURL = maskURL(rules[i].WebhookURL)
+		}
+	}
+}
+
 // alertEvents are an alert rule's last 10 state changes, newest first.
 func (s *server) alertEvents(ctx context.Context, ruleID string) ([]AlertEvt, error) {
 	rows, err := s.db.Query(ctx, `SELECT state, value, at FROM alert_events WHERE rule_id = $1 ORDER BY at DESC LIMIT 10`, ruleID)
@@ -361,6 +374,7 @@ func (s *server) handleListAlerts(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		rules, err = s.alertRules(r.Context(), svc.ID)
 	}
+	maskAlertHooks(r.Context(), rules)
 	for i := range rules {
 		if err == nil {
 			rules[i].Events, err = s.alertEvents(r.Context(), rules[i].ID)

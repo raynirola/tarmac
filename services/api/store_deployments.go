@@ -55,7 +55,7 @@ func (s *server) collectDeployments(rows pgx.Rows, err error) ([]Deployment, err
 
 // createDeployment records a queued deployment of svc and returns it.
 func (s *server) createDeployment(ctx context.Context, svc Service, trigger, reason, rollbackOf string) (Deployment, error) {
-	id := newID()
+	id := newLogID()
 	if _, err := s.db.Exec(ctx,
 		`INSERT INTO deployments (id, service_id, status, trigger, reason, rollback_of) VALUES ($1, $2, $3, $4, $5, $6)`,
 		id, svc.ID, statusQueued, trigger, reason, rollbackOf); err != nil {

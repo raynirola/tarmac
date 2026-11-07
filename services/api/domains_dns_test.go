@@ -17,15 +17,15 @@ func TestParseResolvers(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []dotResolver{
-		{"1.1.1.1:853", "1.1.1.1"},
-		{"dns.google:8853", "dns.google"},
-		{"[2606:4700:4700::1111]:853", "2606:4700:4700::1111"},
-		{"[2001:4860:4860::8888]:853", "2001:4860:4860::8888"},
+		{"1.1.1.1:853", "1.1.1.1", nil},
+		{"dns.google:8853", "dns.google", nil},
+		{"[2606:4700:4700::1111]:853", "2606:4700:4700::1111", nil},
+		{"[2001:4860:4860::8888]:853", "2001:4860:4860::8888", nil},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("parseResolvers = %v, want %v", got, want)
 	}
-	for _, bad := range []string{"", " , ", "https://dns.google/dns-query", "dns.google:"} {
+	for _, bad := range []string{"", " , ", "https://dns.google/dns-query", "dns.google:", "dns.google:853:1", "dns_google", "-dns.google", "dns..google"} {
 		if _, err := parseResolvers(bad); err == nil {
 			t.Errorf("parseResolvers(%q) should fail", bad)
 		}

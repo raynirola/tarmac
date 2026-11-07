@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 )
 
@@ -214,8 +213,9 @@ func (s *server) handleGetDeployment(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, d)
 }
 
-// handleDeploymentLogs returns the build and deploy log from ?offset= onward. The status is
-// read before the log, so once it's final the response is guaranteed to hold the whole log.
+// handleDeploymentLogs returns a page of the build and deploy log (requestedLogPage),
+// with internal detail hidden as everywhere else. The status is read before the log, so
+// once it's final, the pages up to the last (without X-More-Log) hold the whole log.
 func (s *server) handleDeploymentLogs(w http.ResponseWriter, r *http.Request) {
 	d, err := s.getDeployment(r.Context(), r.PathValue("id"))
 	if errors.Is(err, errNotFound) {
@@ -225,16 +225,13 @@ func (s *server) handleDeploymentLogs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	offset, _ := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
-	chunk, err := readFrom(s.logPath(d.ID), offset)
+	page, err := requestedLogPage(r, s.deployLogPath(d.ID))
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Deployment-Status", d.Status)
-	w.Header().Set("X-Next-Offset", strconv.FormatInt(offset+int64(len(chunk)), 10))
-	w.Write(chunk)
+	writeLogPage(w, page, redactLog)
 }
 
 // handleRuntimeLogs streams a deployment's container output, while the container exists.
@@ -272,10 +269,31 @@ func (s *server) handleServiceLogs(w http.ResponseWriter, r *http.Request) {
 	streamLogs(w, r, container)
 }
 
-// streamLogs writes a container's recent output; ?follow=1 keeps the stream open.
+// streamLogs writes a container's last ?tail= lines (default 200, at most
+// maxRuntimeTail), up to logPageBytes, ending with a note when that cut them short;
+// ?follow=1 keeps the stream open instead, and each user may keep only a few open at
+// once.
 func streamLogs(w http.ResponseWriter, r *http.Request, container string) {
+	tail, follow := runtimeTail(r), r.URL.Query().Get("follow") == "1"
+	var out io.Writer = flushWriter{w, http.NewResponseController(w)}
+	var capped *cappedWriter
+	if follow {
+		p, _ := principalFrom(r.Context())
+		release, ok := logFollowers.take(p.User.ID)
+		if !ok {
+			writeErr(w, errTooManyFollows)
+			return
+		}
+		defer release()
+	} else {
+		capped = &cappedWriter{w: out, left: logPageBytes}
+		out = capped
+	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	runner.Logs(r.Context(), container, 200, r.URL.Query().Get("follow") == "1", flushWriter{w, http.NewResponseController(w)})
+	runner.Logs(r.Context(), container, tail, follow, out)
+	if capped != nil && capped.cut {
+		io.WriteString(w, cutNote)
+	}
 }
 
 // flushWriter flushes an HTTP response after every write, for streaming logs.

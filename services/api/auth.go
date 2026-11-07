@@ -2,8 +2,9 @@
 //
 // People sign in with an email and password. The dashboard keeps a session cookie; the
 // CLI and CI use API tokens (Authorization: Bearer tarmac_...). Only SHA-256 hashes of
-// sessions and tokens are stored. Every request outside a few public routes needs one,
-// acts in one workspace (X-Tarmac-Workspace header or the dashboard's workspace cookie;
+// sessions and tokens are stored; tokens expire and may be read-only (tokens.go), and
+// open streams and shells are rechecked while they last (live.go). Every request outside
+// a few public routes needs one, acts in one workspace (X-Tarmac-Workspace header or the dashboard's workspace cookie;
 // otherwise the user's first), and is limited by the user's role there:
 //
 //	viewer < developer < admin < owner
@@ -101,8 +102,11 @@ type principal struct {
 	User      User
 	Workspace Workspace // empty for the few workspace-less routes
 	Role      role
-	Via       string // cli, dashboard, api
-	TokenID   string // API token used, if any
+	Via       string     // cli, dashboard, api
+	TokenID   string     // API token used, if any
+	Session   string     // the dashboard session's hash, if one was used
+	Scope     tokenScope // what the credential may do (tokens.go)
+	Expires   time.Time  // when the credential expires
 }
 
 // ctxKey keys the values this package keeps in a context.
@@ -174,7 +178,7 @@ func hashSecret(s string) string {
 }
 
 // dummyHash keeps login timing the same for unknown emails.
-var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("not a real password"), 12)
+var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("not a real password"), bcryptCost)
 
 // validEmail accepts a bare address (no display name), so it's safe in mail headers.
 func validEmail(email string) bool {

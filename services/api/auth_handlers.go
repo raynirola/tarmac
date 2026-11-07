@@ -10,13 +10,16 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
-// signup creates a password account; see signUp.
+// signup creates a password account; see signUp. Signups for one email are limited
+// (authLimits) before anything is hashed.
 func (s *server) signup(ctx context.Context, req signupRequest) (User, error) {
+	if err := s.authLimits.signup(req.Email); err != nil {
+		return User{}, err
+	}
 	return signUp(ctx, s, req, inviteOnly())
 }
 
@@ -125,7 +128,7 @@ func (s *server) anyUsers(ctx context.Context) (bool, error) {
 // pendingInvitation is the invitation with this token, if it's still pending.
 func (s *server) pendingInvitation(ctx context.Context, token string) (pendingInvite, error) {
 	var inv pendingInvite
-	err := s.db.QueryRow(ctx, `SELECT email, role FROM invitations WHERE token_hash = $1 AND accepted_at IS NULL AND expires_at > now()`,
+	err := s.db.QueryRow(ctx, `SELECT i.email, i.role FROM invitations i WHERE i.token_hash = $1 AND i.accepted_at IS NULL AND i.expires_at > now() AND `+inviterStillAllowed,
 		hashSecret(token)).Scan(&inv.Email, &inv.Role)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return inv, errNoInvitation
@@ -166,7 +169,11 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, &apiError{http.StatusTooManyRequests, "too many failed sign-ins; try again in a few minutes"})
 		return
 	}
-	u, err := s.authenticateUser(r.Context(), req.Email, req.Password)
+	u, err := s.authenticateUser(r.Context(), req.Email, req.Password, clientIP(r))
+	if err != nil && err != errBadLogin { // limited or busy: not a failed sign-in
+		writeErr(w, err)
+		return
+	}
 	if err != nil {
 		s.logins.fail(key)
 		s.auditAs(r, User{Email: strings.ToLower(req.Email)}, "", "account.login", req.Email, http.StatusUnauthorized, nil)
@@ -180,10 +187,11 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	s.respondWithToken(w, r, u, req.TokenName, http.StatusOK)
 }
 
-// respondWithToken makes an API token named tokenName for u and responds with it, u and
-// u's workspaces.
+// respondWithToken makes an API token named tokenName for u, signed in with a password
+// or GitHub, and responds with it, when it expires, u and u's workspaces. It lasts the
+// default lifetime (TARMAC_TOKEN_DAYS).
 func (s *server) respondWithToken(w http.ResponseWriter, r *http.Request, u User, tokenName string, status int) {
-	_, token, err := s.createAPIToken(r.Context(), u, tokenName)
+	t, token, err := s.newTokenFor(r.Context(), principal{User: u}, tokenName, tokenAsk{})
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -193,18 +201,20 @@ func (s *server) respondWithToken(w http.ResponseWriter, r *http.Request, u User
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, status, map[string]any{"token": token, "user": u, "workspaces": workspaces})
+	writeJSON(w, status, map[string]any{"token": token, "expires_at": t.ExpiresAt, "user": u, "workspaces": workspaces})
 }
 
-// handleLogout revokes the token or session the request used.
+// handleLogout revokes the token or session the request used, and closes the streams
+// and shells it holds open.
 func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	if p.TokenID != "" {
 		s.db.Exec(r.Context(), `DELETE FROM api_tokens WHERE id = $1`, p.TokenID)
 	}
-	if c, err := r.Cookie(sessionCookie); err == nil {
-		s.db.Exec(r.Context(), `DELETE FROM sessions WHERE token_hash = $1`, hashSecret(c.Value))
+	if token := requestSession(r); token != "" {
+		s.db.Exec(r.Context(), `DELETE FROM sessions WHERE token_hash = $1`, hashSecret(token))
 	}
+	s.revoked(p.User.ID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -219,28 +229,10 @@ func (s *server) handleMe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"user": p.User, "workspaces": workspaces})
 }
 
-// APIToken is an API token as its owner sees it: never its secret.
-type APIToken struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	CreatedAt  time.Time  `json:"created_at"`
-	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
-	Current    bool       `json:"current,omitempty"`
-}
-
 // handleListTokens lists the signed-in user's API tokens, marking the one in use.
 func (s *server) handleListTokens(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
-	rows, err := s.db.Query(r.Context(), `SELECT id, name, created_at, last_used_at FROM api_tokens WHERE user_id = $1 ORDER BY created_at`, p.User.ID)
-	var tokens []APIToken
-	if err == nil {
-		tokens, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (APIToken, error) {
-			var t APIToken
-			err := row.Scan(&t.ID, &t.Name, &t.CreatedAt, &t.LastUsedAt)
-			t.Current = t.ID == p.TokenID
-			return t, err
-		})
-	}
+	tokens, err := s.listTokens(r.Context(), p.User.ID, p.TokenID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -248,9 +240,24 @@ func (s *server) handleListTokens(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, tokens)
 }
 
+// createTokenRequest asks for an API token: its name, its scope (full, the default, or
+// read) and how many days it lasts (default TARMAC_TOKEN_DAYS). A token asking gets at
+// most its own scope and lifetime.
+type createTokenRequest struct {
+	Name          string `json:"name"`
+	Scope         string `json:"scope,omitempty"`
+	ExpiresInDays int    `json:"expires_in_days,omitempty"`
+}
+
+// createdToken is a new API token, with its secret, shown once.
+type createdToken struct {
+	APIToken
+	Token string `json:"token"`
+}
+
 // handleCreateToken makes a token for CI and the like; the plaintext is returned once.
 func (s *server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Name string }
+	var req createTokenRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, err)
 		return
@@ -259,23 +266,24 @@ func (s *server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, badRequestf("name the token, e.g. github-actions"))
 		return
 	}
-	p, _ := principalFrom(r.Context())
-	id, token, err := s.createAPIToken(r.Context(), p.User, req.Name)
+	scope, err := parseScope(req.Scope)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]string{"id": id, "name": req.Name, "token": token})
+	p, _ := principalFrom(r.Context())
+	t, token, err := s.newTokenFor(r.Context(), p, req.Name, tokenAsk{Scope: scope, Days: req.ExpiresInDays})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, createdToken{t, token})
 }
 
 // handleDeleteToken revokes one of the signed-in user's API tokens.
 func (s *server) handleDeleteToken(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
-	tag, err := s.db.Exec(r.Context(), `DELETE FROM api_tokens WHERE id = $1 AND user_id = $2`, r.PathValue("id"), p.User.ID)
-	if err == nil && tag.RowsAffected() == 0 {
-		err = notFoundf("you have no token %s", r.PathValue("id"))
-	}
-	if err != nil {
+	if err := s.revokeToken(r.Context(), p.User.ID, r.PathValue("id")); err != nil {
 		writeErr(w, err)
 		return
 	}

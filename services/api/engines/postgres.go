@@ -330,26 +330,33 @@ func (postgres) ArchiverStatus(c Credentials) []string {
 		`select archived_count, failed_count, coalesce(to_char(last_archived_time at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), '-') from pg_stat_archiver`}
 }
 
+// sourceWalg runs WAL-G on a restore's source archive, with its settings and the
+// read-only account that reaches it from the TARMAC_FROM_* variables. The shell expands
+// them when it runs, so a restore_command holding it keeps no key in the data directory.
+const sourceWalg = `env WALG_S3_PREFIX="$TARMAC_FROM_PREFIX" WALG_LIBSODIUM_KEY="$TARMAC_FROM_KEY" ` +
+	`AWS_ACCESS_KEY_ID="$TARMAC_FROM_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$TARMAC_FROM_SECRET_KEY" wal-g`
+
 // postgresRecoverScript is the recovering container's first start: fetch the base backup into the empty data
 // directory, then let Postgres replay the log from the source archive up to the target
 // and promote. The source archive's settings are passed as TARMAC_FROM_* variables.
 const postgresRecoverScript = `set -e
 if [ ! -s "$PGDATA/PG_VERSION" ]; then
   mkdir -p "$PGDATA" && chown postgres:postgres "$PGDATA" && chmod 700 "$PGDATA"
-  gosu postgres env WALG_S3_PREFIX="$TARMAC_FROM_PREFIX" WALG_LIBSODIUM_KEY="$TARMAC_FROM_KEY" wal-g backup-fetch "$PGDATA" "$TARMAC_FROM_BACKUP"
+  gosu postgres ` + sourceWalg + ` backup-fetch "$PGDATA" "$TARMAC_FROM_BACKUP"
   gosu postgres touch "$PGDATA/recovery.signal"
-  {
-    echo "restore_command = 'env WALG_S3_PREFIX=$TARMAC_FROM_PREFIX WALG_LIBSODIUM_KEY=$TARMAC_FROM_KEY wal-g wal-fetch %f %p'"
-    echo "recovery_target_time = '$TARMAC_TARGET_TIME'"
-    echo "recovery_target_action = 'promote'"
-  } >> "$PGDATA/postgresql.auto.conf"
+  cat >> "$PGDATA/postgresql.auto.conf" <<'CONF'
+restore_command = '` + sourceWalg + ` wal-fetch %f %p'
+recovery_target_action = 'promote'
+CONF
+  echo "recovery_target_time = '$TARMAC_TARGET_TIME'" >> "$PGDATA/postgresql.auto.conf"
 fi
 exec docker-entrypoint.sh "$@"`
 
-// Recover passes the source archive and the target to postgresRecoverScript, which runs
-// before the image's own entrypoint.
+// Recover passes the source archive (its settings and the account that reads it) and the
+// target to postgresRecoverScript, which runs before the image's own entrypoint.
 func (postgres) Recover(spec *Container, from map[string]string, backup string, target time.Time) {
 	spec.Env["TARMAC_FROM_PREFIX"], spec.Env["TARMAC_FROM_KEY"] = from["WALG_S3_PREFIX"], from["WALG_LIBSODIUM_KEY"]
+	spec.Env["TARMAC_FROM_ACCESS_KEY"], spec.Env["TARMAC_FROM_SECRET_KEY"] = from["AWS_ACCESS_KEY_ID"], from["AWS_SECRET_ACCESS_KEY"]
 	spec.Env["TARMAC_FROM_BACKUP"], spec.Env["TARMAC_TARGET_TIME"] = backup, target.UTC().Format("2006-01-02 15:04:05.999999-07")
 	spec.Entrypoint = "/bin/sh"
 	spec.Args = append([]string{"-c", postgresRecoverScript, "recover"}, spec.Args...)

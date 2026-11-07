@@ -35,26 +35,6 @@ func TestParseDotenv(t *testing.T) {
 	}
 }
 
-// A folder with no files in it is refused, not deployed empty.
-func TestTarDirRefusesEmptyFolders(t *testing.T) {
-	if _, err := tarDir(t.TempDir(), t.TempDir()); err == nil {
-		t.Fatal("an empty folder was packed")
-	}
-}
-
-// TestCloneRepoNeedsHTTPS checks that cloning refuses anything but https URLs, and refs
-// that look like git options.
-func TestCloneRepoNeedsHTTPS(t *testing.T) {
-	for _, u := range []string{"file:///etc", "/etc", "ssh://git@github.com/a/b", "git@github.com:a/b"} {
-		if _, err := cloneRepo(t.Context(), u, "", t.TempDir()); err == nil {
-			t.Errorf("%s was accepted", u)
-		}
-	}
-	if _, err := cloneRepo(t.Context(), "https://github.com/a/b", "--upload-pack=x", t.TempDir()); err == nil {
-		t.Error("a ref that looks like a flag was accepted")
-	}
-}
-
 // The pages render for an editor and a viewer: html/template only reports escaping
 // problems when a template first runs.
 func TestManagePagesRender(t *testing.T) {

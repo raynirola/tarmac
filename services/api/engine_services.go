@@ -162,6 +162,10 @@ func (s *server) startEngineRetrying(ctx context.Context, id string) (Service, e
 			return svc, errors.New("it was deleted while starting")
 		}
 		if err == nil {
+			if err := s.refuseSuspended(ctx, svc.env.project.WorkspaceID); err != nil {
+				s.setServiceState(ctx, id, svcFailed, err.Error())
+				return svc, err // nothing starts in a suspended workspace (suspend.go)
+			}
 			runner.Remove(ctx, engineContainer(svc)) // a running one, when restarting
 			err = s.startEngine(ctx, svc)
 		}
@@ -283,8 +287,12 @@ func (s *server) reprovisionEngine(ctx context.Context, svc Service, kind, reaso
 	case restoring:
 		return conflictf("%s's restore to a point in time didn't finish, so its data is incomplete: delete it and restore again", svc.Name)
 	}
-	if err := s.setServiceState(ctx, svc.ID, svcProvisioning, ""); err != nil {
+	claimed, err := s.claimProvisioning(ctx, svc.ID, svcReady, svcFailed)
+	if err != nil {
 		return err
+	}
+	if !claimed { // something else started on it since it was read
+		return conflictf("%s is already starting", svc.Name)
 	}
 	go s.provisionEngine(svc.ID, kind, reason)
 	return nil

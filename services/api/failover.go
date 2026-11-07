@@ -29,7 +29,8 @@ const (
 	failoverAfter      = 3 // failed checks in a row
 )
 
-// runFailover checks every database with failover on every 10 seconds, fencing old
+// runFailover checks every database with failover on, outside suspended workspaces
+// (stopped on purpose), every 10 seconds, fencing old
 // primaries, and fails one over once its primary has missed failoverAfter checks in a
 // row. It runs for as long as the API does.
 func (s *server) runFailover() {
@@ -37,7 +38,7 @@ func (s *server) runFailover() {
 	for range time.Tick(failoverCheckEvery) {
 		ctx, cancel := context.WithTimeout(context.Background(), failoverCheckEvery)
 		var ids []string
-		rows, err := s.db.Query(ctx, `SELECT id FROM services WHERE failover`)
+		rows, err := s.db.Query(ctx, `SELECT s.id FROM services s WHERE s.failover AND `+activeServiceSQL)
 		if err == nil {
 			for rows.Next() {
 				var id string

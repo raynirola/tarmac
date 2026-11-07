@@ -74,7 +74,7 @@ func (s *server) describeEngine(ctx context.Context, svc Service, single bool) (
 	}
 	if e, ok := engines.Get(svc.Engine); ok {
 		if single && svc.HostPort > 0 && !fleet.node(svc.NodeID).remote() && need(ctx, roleDeveloper) == nil {
-			svc.ConnURL = e.URL(svc.Credentials, "127.0.0.1", svc.HostPort)
+			svc.ConnURL = e.URL(svc.Credentials, localPublishIP, svc.HostPort)
 		}
 		if conf, ok := e.(engines.Configurable); ok {
 			svc.Settings, svc.SettingDefs = engines.Effective(e, svc.SettingOverrides), conf.Settings()

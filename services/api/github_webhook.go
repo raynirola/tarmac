@@ -82,6 +82,22 @@ func (s *server) handleGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
 }
 
+// eventRepoUsable says whether a webhook's repository may be used through installation
+// inst (repoUsable), from the event alone: a private one only through a confirmed
+// installation. One that may not is logged and left alone, before anything is made
+// for it or written to it.
+func (s *server) eventRepoUsable(ctx context.Context, inst int64, repo ghRepo) bool {
+	confirmed, err := s.installationConfirmed(ctx, inst)
+	if err == nil {
+		err = repoUsable(confirmed, repo)
+	}
+	if err != nil {
+		slog.Warn("ignoring a GitHub event", "repo", repo.FullName, "installation", inst, "err", err)
+		return false
+	}
+	return true
+}
+
 // pushEvent is the part of a push webhook the platform reads.
 type pushEvent struct {
 	Ref          string `json:"ref"`
@@ -103,10 +119,15 @@ type pushEvent struct {
 	} `json:"pusher"`
 }
 
-// linkedServices are the services linked to a repository's branch, through an installation.
+// linkedServices are the services linked to a repository's branch, through an
+// installation, in the workspace the installation is connected to now; none in a
+// suspended workspace.
 func (s *server) linkedServices(ctx context.Context, installation, repoID int64, branch string, previewsOnly bool) ([]Service, []RepoLink, error) {
 	rows, err := s.db.Query(ctx, `SELECT sr.service_id, sr.root_dir, sr.wait_for_ci FROM service_repos sr
-		WHERE sr.installation_id = $1 AND sr.repo_id = $2 AND sr.branch = $3 AND (sr.previews OR NOT $4)`, installation, repoID, branch, previewsOnly)
+		JOIN github_installations gi ON gi.id = sr.installation_id
+		JOIN services s ON s.id = sr.service_id JOIN environments e ON e.id = s.environment_id JOIN projects p ON p.id = e.project_id
+		WHERE sr.installation_id = $1 AND sr.repo_id = $2 AND sr.branch = $3 AND (sr.previews OR NOT $4)
+		AND p.workspace_id = gi.workspace_id AND `+activeServiceSQL, installation, repoID, branch, previewsOnly)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -135,7 +156,8 @@ func (s *server) linkedServices(ctx context.Context, installation, repoID int64,
 
 // onPush deploys a branch's new head commit to every service linked to the branch,
 // unless its message asks not to, or the service waits for CI first. Tags and deleted
-// branches are ignored. Each service's outcome goes to the audit log.
+// branches are ignored, and so is a private repository reached through an unconfirmed
+// installation (eventRepoUsable). Each service's outcome goes to the audit log.
 func (s *server) onPush(ctx context.Context, body []byte) error {
 	var ev pushEvent
 	if err := json.Unmarshal(body, &ev); err != nil {
@@ -148,6 +170,9 @@ func (s *server) onPush(ctx context.Context, body []byte) error {
 	svcs, links, err := s.linkedServices(ctx, ev.Installation.ID, ev.Repository.ID, branch, false)
 	if err != nil || len(svcs) == 0 {
 		return err
+	}
+	if !s.eventRepoUsable(ctx, ev.Installation.ID, ev.Repository) {
+		return nil // no status is set on it either
 	}
 	c := GitCommit{Repo: ev.Repository.FullName, SHA: ev.After, Branch: branch, Installation: ev.Installation.ID, Author: ev.Pusher.Name}
 	if ev.HeadCommit != nil {

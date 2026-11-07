@@ -118,6 +118,9 @@ func follow(d deployment) error {
 		io.Copy(os.Stdout, resp.Body)
 		resp.Body.Close()
 		offset = resp.Header.Get("X-Next-Offset")
+		if resp.Header.Get("X-More-Log") == "true" { // the log comes a page at a time
+			continue
+		}
 		if status := resp.Header.Get("X-Deployment-Status"); !inProgress(status) {
 			d.Status = status
 			return report(d)

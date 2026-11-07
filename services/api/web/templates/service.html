@@ -498,7 +498,7 @@
     <option value="">stdout + stderr</option><option{{if eq .LogStream "stdout"}} selected{{end}}>stdout</option><option{{if eq .LogStream "stderr"}} selected{{end}}>stderr</option></select>
   <button class="primary">Search</button>{{if .Searched}}<a class="button" href="{{$here}}#logs">Back to live</a>{{end}}</form>
 {{if .Searched}}{{if .LogErr}}<p class="flash bad">{{.LogErr}}</p>{{else if .LogResults}}<pre class="log" data-order="newest" data-title="Search results · newest first">{{range .LogResults}}<span class="ln{{if eq .Stream "stderr"}} stderr{{end}}"><span class="ts">{{.TS.Format "Jan 02 15:04:05"}}</span><span class="src">{{with .Deployment}}{{.}}{{else}}{{$.Svc.Name}}{{end}}</span><span class="msg">{{.Line}}</span></span>{{end}}</pre>
-<p class="muted">Up to 200 lines from the last 7 days. Times are UTC.</p>
+<p class="muted">{{if .LogMore}}Older lines match too: search for something more specific, or a shorter time, to see them. {{else}}Up to 200 lines from the last 7 days. {{end}}Times are UTC.</p>
 {{else}}<div class="card empty"><p class="muted">No lines match{{with .LogQuery}} “{{.}}”{{end}} in the last {{or .LogSince "1h"}}.</p></div>{{end}}
 {{else if .Logs}}<pre class="log" data-log="service-logs:{{.Svc.ID}}" data-title="Live output · last 100 lines">{{.Logs}}</pre>
 {{else}}<div class="card empty"><p class="muted">No output yet.</p></div>{{end}}

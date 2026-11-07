@@ -228,9 +228,10 @@ func (s *server) deleteServiceBackups(ctx context.Context, svc Service) {
 	}
 }
 
-// startDueBackups starts the scheduled backups due at minute `at`.
+// startDueBackups starts the scheduled backups due at minute `at`, outside suspended
+// workspaces.
 func (s *server) startDueBackups(ctx context.Context, at time.Time) {
-	rows, err := s.db.Query(ctx, `SELECT id FROM services WHERE backup_schedule <> '' AND status = 'ready'`)
+	rows, err := s.db.Query(ctx, `SELECT s.id FROM services s WHERE s.backup_schedule <> '' AND s.status = 'ready' AND `+activeServiceSQL)
 	if err != nil {
 		slog.Error("listing scheduled backups", "err", err)
 		return

@@ -82,7 +82,7 @@ func (s *server) installCallback(w http.ResponseWriter, r *http.Request) {
 		pageErr(w, badRequestf("GitHub sent a bad installation ID"))
 		return
 	}
-	u, _, _, err := s.userForRequest(r)
+	u, err := s.publicUser(r, true)
 	if err != nil {
 		pageErr(w, &apiError{http.StatusForbidden, "sign in first, then connect GitHub from the workspace page"})
 		return

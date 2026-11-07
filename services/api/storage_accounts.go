@@ -1,10 +1,11 @@
 // Object storage accounts. S3_ACCESS_KEY and S3_SECRET_KEY are required (unless
 // S3_ALLOW_ANONYMOUS=true, for development): the platform's own requests are signed with
 // them (an admin account it creates in the store), and the store stops accepting
-// anonymous requests. Each workspace gets its own bucket and an account
-// that can only reach it, which its databases' point-in-time archives use: a database
-// container (which its owner can run commands in) never holds credentials that reach
-// another workspace's data, or the platform's backups and source archives.
+// anonymous requests. Each workspace gets its own bucket, and each of its databases'
+// point-in-time archives an account that reaches only that archive (pitr_storage.go): a
+// database container (which its owner and its apps can run commands in) never holds
+// credentials that reach another database's archive, another workspace's data, or the
+// platform's backups and source archives.
 //
 // Accounts are made in SeaweedFS with weed shell's s3.configure, run in its container
 // (S3_CONTAINER). Another store would take its own IAM calls here.
@@ -27,7 +28,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// kindStorage is what sealed workspace storage secrets are bound to.
+// kindStorage is what sealed storage secrets are bound to (with the database and role,
+// for archive accounts: archiveSecretKind).
 const kindStorage = "storage-credentials"
 
 // errStorageUnavailable is what users see when their workspace's storage can't be set
@@ -98,43 +100,58 @@ func bucketName(wsID string) string {
 	return "tarmac-ws-" + strings.ToLower(strings.ReplaceAll(wsID, "_", "-"))
 }
 
-// workspaceStorage is the workspace's bucket and the credentials that reach only it,
-// made on first use.
-func (s *server) workspaceStorage(ctx context.Context, wsID string) (string, s3Credentials, error) {
-	var bucket, ak, sealed string
-	err := s.db.QueryRow(ctx, `SELECT bucket, access_key, secret_sealed FROM workspace_storage WHERE workspace_id = $1`, wsID).Scan(&bucket, &ak, &sealed)
-	if err == nil {
-		sk, err := s.keys.openString(ctx, wsID, kindStorage, sealed)
-		return bucket, s3Credentials{AccessKey: ak, SecretKey: sk}, err
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return "", s3Credentials{}, err
+// workspaceBucket is the workspace's bucket, made on first use. Its databases'
+// point-in-time archives live in it, each reached with an account of its own
+// (pitr_storage.go).
+func (s *server) workspaceBucket(ctx context.Context, wsID string) (string, error) {
+	var bucket string
+	err := s.db.QueryRow(ctx, `SELECT bucket FROM workspace_storage WHERE workspace_id = $1`, wsID).Scan(&bucket)
+	if err == nil || !errors.Is(err, pgx.ErrNoRows) {
+		return bucket, err
 	}
 	if s.store.creds == nil {
 		slog.Warn("per-workspace storage needs S3_ACCESS_KEY and S3_SECRET_KEY", "workspace", wsID)
-		return "", s3Credentials{}, errStorageUnavailable
+		return "", errStorageUnavailable
 	}
 	bucket = bucketName(wsID)
-	c := s3Credentials{AccessKey: "TMWS" + randomKey(16, true), SecretKey: randomKey(30, false)}
 	if err := s.store.ensureBucket(ctx, bucket); err != nil {
 		slog.Warn("making a workspace's storage bucket", "workspace", wsID, "bucket", bucket, "err", err)
-		return "", c, errStorageUnavailable
+		return "", errStorageUnavailable
 	}
+	if _, err := s.db.Exec(ctx, `INSERT INTO workspace_storage (workspace_id, bucket) VALUES ($1, $2)
+		ON CONFLICT (workspace_id) DO NOTHING`, wsID, bucket); err != nil {
+		return "", err
+	}
+	slog.Info("made a workspace's storage bucket", "workspace", wsID, "bucket", bucket)
+	return bucket, nil
+}
+
+// retireWorkspaceAccount deletes the workspace-wide account that databases' archives
+// used before each got its own: it reached every archive in the bucket. Its user in the
+// store is named after the bucket.
+func (s *server) retireWorkspaceAccount(ctx context.Context, wsID, bucket string) error {
+	if err := deleteStorageUser(ctx, bucket); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(ctx, `UPDATE workspace_storage SET access_key = NULL, secret_sealed = NULL WHERE workspace_id = $1`, wsID)
+	if err == nil {
+		slog.Info("retired a workspace's shared archive account", "workspace", wsID)
+	}
+	return err
+}
+
+// configureStorageUser makes (or adds to) user in the store, with one access key and the
+// given actions, each "Action" or "Action:bucket/path*".
+func configureStorageUser(ctx context.Context, user string, c s3Credentials, actions []string) error {
 	storageSetup.Lock()
-	err = weedShell(ctx, fmt.Sprintf("s3.configure -user=%s -access_key=%s -secret_key=%s -buckets=%s -actions=Read,Write,List,Tagging -apply",
-		bucket, c.AccessKey, c.SecretKey, bucket))
-	storageSetup.Unlock()
-	if err != nil {
-		slog.Warn("making a workspace's storage account", "workspace", wsID, "bucket", bucket, "err", err)
-		return "", c, errStorageUnavailable
-	}
-	if sealed, err = s.keys.sealString(ctx, wsID, kindStorage, c.SecretKey); err != nil {
-		return "", c, err
-	}
-	if _, err := s.db.Exec(ctx, `INSERT INTO workspace_storage (workspace_id, bucket, access_key, secret_sealed) VALUES ($1, $2, $3, $4)
-		ON CONFLICT (workspace_id) DO NOTHING`, wsID, bucket, c.AccessKey, sealed); err != nil {
-		return "", c, err
-	}
-	slog.Info("made a workspace's storage bucket and account", "workspace", wsID, "bucket", bucket)
-	return s.workspaceStorage(ctx, wsID) // whatever won a race
+	defer storageSetup.Unlock()
+	return weedShell(ctx, fmt.Sprintf("s3.configure -user=%s -access_key=%s -secret_key=%s -actions=%s -apply",
+		user, c.AccessKey, c.SecretKey, strings.Join(actions, ",")))
+}
+
+// deleteStorageUser deletes user, with its keys, from the store.
+func deleteStorageUser(ctx context.Context, user string) error {
+	storageSetup.Lock()
+	defer storageSetup.Unlock()
+	return weedShell(ctx, fmt.Sprintf("s3.configure -user=%s -delete -apply", user))
 }

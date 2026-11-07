@@ -17,7 +17,7 @@ bootstrap:
     bash scripts/env-keys.sh .env
 
 # Run the platform: control-plane API + dashboard (:8080) and edge router (:80).
-# DASHBOARD_HOSTS=tarmac.local also serves the dashboard at http://tarmac.local to
+# DASHBOARD_HOSTS=tarmac.local also serves the dashboard at https://tarmac.local to
 # every device on the local network (phones too), announced over Bonjour.
 dev: cli
     #!/usr/bin/env bash
@@ -46,8 +46,8 @@ announce:
         if [ -n "$ip" ]; then
           for host in $names; do
             host=${host%.}
-            dns-sd -P "${host%.local}" _http._tcp local 80 "$host" "$ip" path=/ >/dev/null & pids+=($!)
-            echo "announce: http://$host -> $ip"
+            dns-sd -P "${host%.local}" _https._tcp local 443 "$host" "$ip" path=/ >/dev/null & pids+=($!)
+            echo "announce: https://$host -> $ip"
           done
         else
           echo "announce: not on a network; waiting"

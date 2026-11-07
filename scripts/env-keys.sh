@@ -8,6 +8,8 @@
 #   REGISTRY_PASSWORD: the backing services' passwords (compose.yaml reads them), and
 #   DATABASE_URL, NATS_URL, CLICKHOUSE_URL, VALKEY_URL carrying them to the API and the
 #   edge router. A URL that's empty, or still the old password-less default, is (re)written.
+#   EDGE_SECRET: what the edge router proves itself to the API with.
+#   DASHBOARD_URL: moved off the old localhost default to the dashboard's own host.
 set -euo pipefail
 
 file=${1:-.env}
@@ -31,10 +33,13 @@ put_key() {
   fi
 }
 
-# set_key KEY VALUE: VALUE for KEY unless the file already gives KEY a value.
+# set_key KEY VALUE: VALUE for KEY unless the file already gives KEY a value. The keys
+# it generates are listed in $generated.
+generated=""
 set_key() {
   [ -n "$(get_key "$1")" ] && return
   put_key "$1" "$2"
+  generated="$generated $1"
   echo "env-keys: generated $1 in $file"
 }
 
@@ -60,6 +65,12 @@ set_key S3_SECRET_KEY "$(secret)"
 for key in POSTGRES_PASSWORD NATS_PASSWORD CLICKHOUSE_PASSWORD VALKEY_PASSWORD REGISTRY_PASSWORD; do
   set_key "$key" "$(secret)"
 done
+set_key EDGE_SECRET "$(secret)"
+if [ "$(get_key DASHBOARD_URL)" = "http://localhost:8080" ]; then
+  put_key DASHBOARD_URL "http://tarmac.localhost:8080"
+  echo "env-keys: DASHBOARD_URL in $file is now http://tarmac.localhost:8080 (apps on localhost" \
+    "ports got the dashboard's cookies); point the GitHub App's callback and setup URLs there" >&2
+fi
 
 pg=0
 set_url DATABASE_URL "postgres://tarmac:tarmac@localhost:5432/tarmac" \
@@ -69,7 +80,10 @@ set_url CLICKHOUSE_URL "http://tarmac:tarmac@localhost:8123/?database=tarmac" \
   "http://tarmac:$(get_key CLICKHOUSE_PASSWORD)@localhost:8123/?database=tarmac" || true
 set_url VALKEY_URL "redis://localhost:6379" "redis://:$(get_key VALKEY_PASSWORD)@localhost:6379" || true
 
+# The database's volume keeps the password it was made with: a new one here (or a URL
+# moved off the old default) needs `just db-password` on an install that already has one.
+case " $generated " in *" POSTGRES_PASSWORD "*) pg=10 ;; esac
 if [ "$pg" = 10 ]; then
-  echo "env-keys: a platform database made before generated passwords still has the old one;" \
+  echo "env-keys: if this install already has a platform database, it still has its old password;" \
     "run \`just db-password\` once to give it the new one (README.md, Service passwords)" >&2
 fi

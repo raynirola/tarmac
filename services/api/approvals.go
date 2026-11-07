@@ -4,7 +4,8 @@
 // promotions, and the redeploys that variable changes trigger) except maintenance
 // restarts and secret clean-ups (skipsApproval) waits as awaiting_approval until a
 // workspace admin approves it, and nothing
-// in it can be deleted until it's unprotected. Deployments to a pull request preview of
+// in it can be deleted until it's unprotected; only an admin copies its data or secret
+// values elsewhere (mayCopyFrom). Deployments to a pull request preview of
 // a protected environment wait the same way (needsApproval).
 //
 // Preview environments expire: a reaper deletes them, with everything in them, once
@@ -50,6 +51,11 @@ func (s *server) needsApproval(ctx context.Context, e Environment) (bool, error)
 	if e.Protected {
 		return true, nil
 	}
+	return s.previewOfProtected(ctx, e)
+}
+
+// previewOfProtected says whether e is a pull request preview of a protected environment.
+func (s *server) previewOfProtected(ctx context.Context, e Environment) (bool, error) {
 	var gated bool
 	err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pr_previews x JOIN environments b ON b.id = x.base_env_id
 		WHERE x.environment_id = $1 AND b.protected)`, e.ID).Scan(&gated)
@@ -58,7 +64,7 @@ func (s *server) needsApproval(ctx context.Context, e Environment) (bool, error)
 
 // appendLog appends line to deployment id's log, streaming it to the log's subscribers.
 func (s *server) appendLog(id, line string) error {
-	f, err := os.OpenFile(s.logPath(id), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	f, err := createLog(s.deployLogPath(id))
 	if err != nil {
 		return err
 	}
@@ -173,6 +179,27 @@ func (s *server) handleListApprovals(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, ds)
 }
 
+// mayCopyFrom says whether the caller may copy e's secrets or data somewhere else: when
+// e's deployments wait for an admin's approval (needsApproval), only an admin may, or a
+// copy in an unprotected environment would get around that.
+func (s *server) mayCopyFrom(ctx context.Context, e Environment) (bool, error) {
+	gated, err := s.needsApproval(ctx, e)
+	if err != nil || !gated {
+		return err == nil, err
+	}
+	return need(ctx, roleAdmin) == nil, nil
+}
+
+// needCopyFrom fails with a 403 error unless the caller may copy e's data elsewhere
+// (mayCopyFrom).
+func (s *server) needCopyFrom(ctx context.Context, e Environment) error {
+	ok, err := s.mayCopyFrom(ctx, e)
+	if err == nil && !ok {
+		err = &apiError{http.StatusForbidden, e.Name + " is protected; copying its data elsewhere takes an admin"}
+	}
+	return err
+}
+
 // refuseIfProtected stops destructive changes in protected environments.
 func refuseIfProtected(e Environment, what string) error {
 	if e.Protected {
@@ -212,7 +239,8 @@ func cutSuffixInt(s, suffix string) (int, bool) {
 
 // runReaper deletes expired preview environments, old source archives, used or expired
 // password reset links, month-old notification deliveries, week-old GitHub delivery IDs
-// and unfinished GitHub sign-ins every minute. Protected environments are kept.
+// and unfinished GitHub sign-ins, and expires invitations whose sender may no longer
+// send them, every minute. Protected environments are kept.
 func (s *server) runReaper() {
 	for range time.Tick(time.Minute) {
 		ctx := context.Background()
@@ -221,6 +249,7 @@ func (s *server) runReaper() {
 		s.db.Exec(ctx, `DELETE FROM notification_deliveries WHERE at < now() - interval '30 days'`)
 		s.db.Exec(ctx, `DELETE FROM github_deliveries WHERE received_at < now() - interval '7 days'`)
 		s.expireOAuthStates()
+		s.db.Exec(ctx, expireStaleInvitations)
 		rows, err := s.db.Query(ctx,
 			`SELECT p.workspace_id, p.slug, e.slug FROM environments e JOIN projects p ON p.id = e.project_id
 			 WHERE e.expires_at < now() AND NOT e.protected AND NOT e.is_default`)

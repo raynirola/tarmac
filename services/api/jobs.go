@@ -10,17 +10,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
-	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/robfig/cron/v3"
 )
-
-// runTimeout is how long a job run may take before it's stopped and failed.
-const runTimeout = time.Hour
 
 // cronParser reads schedules: five fields (minute hour day month weekday) or a
 // descriptor such as @daily.
@@ -109,11 +103,12 @@ func (s *server) failInterruptedRuns(ctx context.Context) error {
 	return err
 }
 
-// scheduledJobIDs returns the cron services that have a schedule and something live to run.
+// scheduledJobIDs returns the cron services that have a schedule and something live to
+// run, outside suspended workspaces.
 func (s *server) scheduledJobIDs(ctx context.Context) ([]string, error) {
 	rows, err := s.db.Query(ctx,
 		`SELECT s.id FROM services s WHERE s.type = 'cron' AND s.schedule <> ''
-		 AND EXISTS (SELECT 1 FROM deployments d WHERE d.service_id = s.id AND d.status = 'live')`)
+		 AND EXISTS (SELECT 1 FROM deployments d WHERE d.service_id = s.id AND d.status = 'live') AND `+activeServiceSQL)
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +165,7 @@ func (s *server) startRun(ctx context.Context, svc Service, trigger string) (Run
 	if err != nil {
 		return Run{}, err
 	}
-	id := newID()
+	id := newLogID()
 	if err := s.insertRun(ctx, id, svc.ID, live.ID, trigger); errors.Is(err, errExists) {
 		return Run{}, conflictf("%s's previous run is still going; runs don't overlap", svc.Name)
 	} else if err != nil {
@@ -184,21 +179,17 @@ func (s *server) startRun(ctx context.Context, svc Service, trigger string) (Run
 	return run, nil
 }
 
-// runLogPath is where run id's log is kept.
-func (s *server) runLogPath(id string) string {
-	return filepath.Join(s.dataDir, "logs", "run-"+id+".log")
-}
-
 // executeRun runs a job run to the end (or runTimeout), logging it, and records its
 // status and exit code. A failed run emits a job.failed event.
 func (s *server) executeRun(run Run, svc Service, d Deployment) {
-	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
+	limit := runTimeout()
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	bg := context.WithoutCancel(ctx)
 
 	status, errMsg := runSucceeded, ""
 	var exitCode *int
-	f, err := os.OpenFile(s.runLogPath(run.ID), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	f, err := createLog(s.runLogPath(run.ID))
 	if err == nil {
 		defer f.Close()
 		err = s.runJob(ctx, run, svc, d, deployLog{s.liveLog(f, runLogSubject(run.ID))})
@@ -214,7 +205,7 @@ func (s *server) executeRun(run Run, svc Service, d Deployment) {
 	if err != nil {
 		status, errMsg = runFailed, publicError(err)
 		if ctx.Err() != nil {
-			errMsg = fmt.Sprintf("timed out after %s", runTimeout)
+			errMsg = fmt.Sprintf("timed out after %s", limit)
 		}
 	}
 	if f != nil {
@@ -311,7 +302,7 @@ func (s *server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, run)
 }
 
-// handleRunLogs works like handleDeploymentLogs: status first, then the log from ?offset=.
+// handleRunLogs works like handleDeploymentLogs: status first, then a page of the log.
 func (s *server) handleRunLogs(w http.ResponseWriter, r *http.Request) {
 	run, err := s.getRun(r.Context(), r.PathValue("id"))
 	if errors.Is(err, errNotFound) {
@@ -321,14 +312,11 @@ func (s *server) handleRunLogs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	offset, _ := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
-	chunk, err := readFrom(s.runLogPath(run.ID), offset)
+	page, err := requestedLogPage(r, s.runLogPath(run.ID))
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Run-Status", run.Status)
-	w.Header().Set("X-Next-Offset", strconv.FormatInt(offset+int64(len(chunk)), 10))
-	w.Write(chunk)
+	writeLogPage(w, page, redactLog)
 }

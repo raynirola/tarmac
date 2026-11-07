@@ -78,7 +78,7 @@ func transferViaRegistry(ctx context.Context, n *node, image string) error {
 		return fmt.Errorf("pushing %s: the registry returned no digest", image)
 	}
 	there := withRegistryAuth(withNode(ctx, n))
-	if err := ensureRegistryRelay(there); err != nil {
+	if err := ensureRegistryRelay(there, n.ID); err != nil {
 		return fmt.Errorf("preparing to send %s: %w", image, err)
 	}
 	gctx, cancel2 := context.WithTimeout(there, registryTimeout)
@@ -112,16 +112,33 @@ func pushedDigest(repoDigests, ref string) string {
 	return ""
 }
 
-// ensureRegistryRelay runs a node's registry relay if it isn't running: its loopback
-// port to the SSH host's relay, which the tunnel carries to the registry here.
-func ensureRegistryRelay(ctx context.Context) error {
-	if st, err := runner.State(ctx, registryRelay); err == nil && st.Status == "running" {
+// ensureRegistryRelay runs node id's registry relay (on the context's node) if one with
+// the current spec isn't running: its loopback port to the SSH host's relay, which the
+// tunnel carries to the registry here, from the helper image (pinned by
+// TARMAC_HELPER_IMAGE). Its label holds the spec, so a changed target or a re-pinned
+// image replaces it. One transfer to a node at a time checks and replaces it
+// (registryRelayLocks), so two never remove the relay the other just started.
+func ensureRegistryRelay(ctx context.Context, id string) error {
+	mu := registryRelayLocks.of(id)
+	mu.Lock()
+	defer mu.Unlock()
+	image := helperImage()
+	spec := registryRelaySpec(fleet.cfg.Relay.Registry, image)
+	if list, err := runner.List(ctx, "tarmac.registry-relay="+spec, false); err == nil && len(list) > 0 {
 		return nil
 	}
 	docker(ctx, io.Discard, "rm", "-f", registryRelay)
 	return docker(ctx, io.Discard, "run", "-d", "--name", registryRelay, "--network", "host", "--restart", "unless-stopped",
-		"--label", "tarmac.registry-relay=1", registryRelayImage,
+		"--label", "tarmac.registry-relay="+spec, image,
 		"TCP-LISTEN:"+portOf(registryHere)+",bind=127.0.0.1,fork,reuseaddr", "TCP:"+fleet.cfg.Relay.Registry)
+}
+
+// registryRelayLocks serializes setting up each node's registry relay.
+var registryRelayLocks nodeLocks
+
+// registryRelaySpec is what a registry relay does: forward to target, run from image.
+func registryRelaySpec(target, image string) string {
+	return target + " " + image
 }
 
 // copyStall is how long an image copy may go without moving a byte before it's given up

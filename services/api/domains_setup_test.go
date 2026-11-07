@@ -40,19 +40,23 @@ func TestSquatted(t *testing.T) {
 	}
 }
 
-// TestClaimGone checks how markVerified reports a claim that wasn't pending: a
-// conflict if it's gone (another app verified the name), nothing if it's verified.
+// TestClaimGone checks how markVerified reports a claim that wasn't marked: a conflict
+// if it's gone (another app verified the name) or was added again, still pending,
+// nothing if it's verified.
 func TestClaimGone(t *testing.T) {
-	err := claimGone(pgx.ErrNoRows, "www.example.com")
+	err := claimGone(pgx.ErrNoRows, false, "www.example.com")
 	var ae *apiError
 	if !errors.As(err, &ae) || ae.status != http.StatusConflict {
 		t.Errorf("a dropped claim: %v, want a conflict", err)
 	}
-	if err := claimGone(nil, "www.example.com"); err != nil {
+	if err := claimGone(nil, true, "www.example.com"); err != nil {
 		t.Errorf("verified already: %v, want nil", err)
 	}
+	if err := claimGone(nil, false, "www.example.com"); !errors.As(err, &ae) || ae.status != http.StatusConflict {
+		t.Errorf("a claim added again, still pending: %v, want a conflict", err)
+	}
 	boom := errors.New("connection reset")
-	if err := claimGone(boom, "www.example.com"); !errors.Is(err, boom) {
+	if err := claimGone(boom, false, "www.example.com"); !errors.Is(err, boom) {
 		t.Errorf("a database error: %v, want it passed on", err)
 	}
 }

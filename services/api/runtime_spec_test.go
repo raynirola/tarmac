@@ -26,7 +26,8 @@ func TestSpecCreate(t *testing.T) {
 	want := `{"Image":"img","Entrypoint":["/bin/sh"],"Cmd":["-c","run"],"Labels":{"tarmac.service":"s1","tarmac.service.name":"web"},` +
 		`"ExposedPorts":{"8080/tcp":{}},"HostConfig":{"Binds":["v1:/data"],"NetworkMode":"net",` +
 		`"PortBindings":{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"9000"}]},"RestartPolicy":{"Name":"unless-stopped"},` +
-		`"NanoCpus":500000000,"Memory":268435456,"MemorySwap":268435456,"ExtraHosts":["host.docker.internal:host-gateway"]},` +
+		`"NanoCpus":500000000,"Memory":268435456,"MemorySwap":268435456,"PidsLimit":4096,` +
+		`"LogConfig":{"Type":"json-file","Config":{"max-file":"3","max-size":"10485760"}},"ExtraHosts":["host.docker.internal:host-gateway"]},` +
 		`"NetworkingConfig":{"EndpointsConfig":{"net":{"Aliases":["web"]}}}}`
 	if string(b) != want {
 		t.Errorf("create body:\n got %s\nwant %s", b, want)
@@ -73,7 +74,8 @@ func TestInstanceSpecArgs(t *testing.T) {
 		Mounts: []Mount{{Volume: "tarmac-vol_1", Path: "/data"}}, Publish: &Publish{HostIP: "127.0.0.1", HostPort: 20001, Port: 8080},
 		CPU: 0.5, MemoryMB: 256, ExtraHosts: []string{"gw:host-gateway"}}
 	want := "--network net-e1 --network-alias web --env-file /tmp/env --label tarmac.service=s1 --label tarmac.deployment=d1 " +
-		"-v tarmac-vol_1:/data -p 127.0.0.1:20001:8080 --cpus 0.5 --memory 256m --memory-swap 256m --add-host gw:host-gateway " +
+		"-v tarmac-vol_1:/data -p 127.0.0.1:20001:8080 --cpus 0.5 --memory 256m --memory-swap 256m " +
+		"--pids-limit 4096 --log-driver json-file --log-opt max-size=10485760 --log-opt max-file=3 --add-host gw:host-gateway " +
 		"--entrypoint /bin/sh nginx:1 -c run it"
 	if got := strings.Join(spec.args(), " "); got != want {
 		t.Errorf("args:\n got %s\nwant %s", got, want)

@@ -9,6 +9,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"net"
 	"strconv"
@@ -37,10 +38,12 @@ var challengeLookups = mustChallengeLookups(defaultChallengeResolvers)
 type dotResolver struct {
 	addr       string // host:port
 	serverName string
+	rootCAs    *x509.CertPool // the CAs its certificate must chain to; nil for the system's
 }
 
 // parseResolvers parses a comma-separated list of host[:port] DNS-over-TLS resolvers;
-// the port is 853 unless given. IPv6 addresses with a port go in brackets.
+// the port is 853 unless given. IPv6 addresses with a port go in brackets. A host is
+// an IP address or a DNS name.
 func parseResolvers(list string) ([]dotResolver, error) {
 	var out []dotResolver
 	for _, item := range strings.Split(list, ",") {
@@ -54,8 +57,9 @@ func parseResolvers(list string) ([]dotResolver, error) {
 				host, port = h, p
 			}
 		}
-		host = strings.Trim(host, "[]")
-		if n, err := strconv.Atoi(port); host == "" || strings.ContainsAny(host, "/ ") || err != nil || n < 1 || n > 65535 {
+		host = strings.ToLower(strings.Trim(host, "[]"))
+		validHost := net.ParseIP(host) != nil || hostnamePattern.MatchString(host)
+		if n, err := strconv.Atoi(port); !validHost || err != nil || n < 1 || n > 65535 {
 			return nil, fmt.Errorf("%q isn't a resolver like 1.1.1.1 or dns.google:853", item)
 		}
 		out = append(out, dotResolver{addr: net.JoinHostPort(host, port), serverName: host})
@@ -70,7 +74,7 @@ func parseResolvers(list string) ([]dotResolver, error) {
 // whatever server the system's configuration names, and r's certificate is verified.
 func (r dotResolver) lookupTXT(ctx context.Context, name string) ([]string, error) {
 	res := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		d := tls.Dialer{Config: &tls.Config{ServerName: r.serverName, MinVersion: tls.VersionTLS12}}
+		d := tls.Dialer{Config: &tls.Config{ServerName: r.serverName, RootCAs: r.rootCAs, MinVersion: tls.VersionTLS12}}
 		return d.DialContext(ctx, "tcp", r.addr) // a stream: the resolver frames queries as over TCP
 	}}
 	return res.LookupTXT(ctx, strings.TrimSuffix(name, ".")+".") // rooted: no search domains

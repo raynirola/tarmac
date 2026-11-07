@@ -20,11 +20,21 @@
 // Builders pull public images through the pull-through mirrors in compose.yaml, so a new
 // workspace's first build doesn't download Railpack's base images again: they're
 // content-addressed, so sharing them is safe, unlike build caches.
+//
+// Builders, and so every build step, run on a network of their own (builderNetwork),
+// whose containers can't reach one another: not on Docker's default bridge, where the
+// platform's helper containers (an engine upgrade's temporary database, say) are. The
+// node's network policy (egress.go) lets that network, and only it, reach the mirrors.
+// Between builds nothing runs on it, so a prune can remove it: it's checked before
+// every build and made again if need be, and a builder made on an earlier one is made
+// again, keeping its cache.
 
 package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -40,7 +50,19 @@ import (
 // The BuildKit image builders run, and the version of their config.
 const (
 	buildkitImage  = "moby/buildkit:v0.34.0"
-	builderVersion = "2" // bump when the builder's config changes; older builders are recreated
+	builderVersion = "3" // bump when the builder's config changes; older builders are recreated
+)
+
+// The builders' network and its bridge, which the network policy names.
+const (
+	builderNetwork = "tarmac-builds"
+	builderBridge  = "br-tm-builds" // at most 15 characters: an interface name
+)
+
+// How long capping a builder's cache as its last build ends may take, and stopping it.
+const (
+	builderPruneTimeout = 3 * time.Minute
+	builderStopTimeout  = time.Minute
 )
 
 // Each builder has its own lock (builderLocks), so slow docker calls on one builder
@@ -71,8 +93,8 @@ func builderPrefix(wsID string) string {
 // builderID is an ID as it appears in builder names.
 func builderID(s string) string { return strings.ToLower(strings.ReplaceAll(s, "_", "-")) }
 
-// builderMarker is the file holding the version of the config a builder was made with;
-// its modification time is when the builder last started a build.
+// builderMarker is the file holding what a builder was made with (builderStamp); its
+// modification time is when the builder last started a build.
 func builderMarker(name string) string {
 	return filepath.Join(dataDir, "builders", name+".version")
 }
@@ -84,9 +106,10 @@ func builderMarker(name string) string {
 // When its last build is released, the builder is stopped (idleBuilder).
 func ensureBuilder(ctx context.Context, wsID, envID string) (name string, release func(), err error) {
 	name = builderName(wsID, envID)
-	evictBuilders(ctx, builderUses(builderPrefix(wsID)), name)
-	unlock := builderLocks.lock(name)
+	unlock := builderLocks.lock(name) // first, so no other build evicts it meanwhile
 	defer unlock()
+	prefix := builderPrefix(wsID)
+	evictBuilders(ctx, withHeldBuilders(builderUses(prefix), prefix), name)
 	if err := createBuilder(ctx, name); err != nil {
 		return "", nil, err
 	}
@@ -123,10 +146,9 @@ func builderBusy(name string) bool {
 
 // idleBuilder caps the cache of a builder no build runs on any more and stops it, so
 // builders run only while they build. Its cache stays in its state volume; the next
-// build starts it again.
+// build starts it again. Capping has a time limit of its own, so a slow prune neither
+// keeps the builder running nor holds its lock for long.
 func idleBuilder(name string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
 	unlock := builderLocks.lock(name)
 	defer unlock()
 	if builderBusy(name) {
@@ -135,50 +157,106 @@ func idleBuilder(name string) {
 	if _, ok := builderUsed.Load(name); !ok {
 		return // removed meanwhile
 	}
+	capBuilderCache(name)
+	stopBuilder(name)
+}
+
+// capBuilderCache drops the cache of the builder called name that's over a week old,
+// then what's beyond BUILD_CACHE_MAX_PER_WORKSPACE, within builderPruneTimeout. Its
+// lock must be held.
+func capBuilderCache(name string) {
+	ctx, cancel := context.WithTimeout(context.Background(), builderPruneTimeout)
+	defer cancel()
 	limit := env("BUILD_CACHE_MAX_PER_WORKSPACE", "5gb")
 	docker(ctx, io.Discard, "buildx", "prune", "--builder", name, "-f", "--filter", "until=168h")
 	docker(ctx, io.Discard, "buildx", "prune", "--builder", name, "-f", "--max-used-space", limit)
+}
+
+// stopBuilder stops the builder called name, within builderStopTimeout. Its lock must
+// be held.
+func stopBuilder(name string) {
+	ctx, cancel := context.WithTimeout(context.Background(), builderStopTimeout)
+	defer cancel()
 	if err := docker(ctx, io.Discard, "buildx", "stop", name); err != nil {
 		slog.Warn("stopping a builder", "builder", name, "err", err)
 	}
 }
 
+// builderRunning says the builder called name is running (buildx inspect, which
+// doesn't start it, says so).
+func builderRunning(ctx context.Context, name string) bool {
+	out, err := dockerOutput(ctx, "buildx", "inspect", name)
+	return err == nil && strings.Contains(out, "Status: running")
+}
+
 // createBuilder makes the builder called name unless it exists with the current
-// config. Its lock must be held.
+// config, on the builders' network as it is now (ensureBuilderNetwork, every time:
+// the network has no running containers between builds, so a prune can remove it).
+// A builder made on a network that has gone or was made again is made again, keeping
+// its cache. Its lock must be held.
 func createBuilder(ctx context.Context, name string) error {
-	marker := builderMarker(name)
-	now := time.Now()
-	os.Chtimes(marker, now, now) // used now, for pruneBuilders; missing until it's made
+	network, err := ensureBuilderNetwork(ctx)
+	if err != nil {
+		return infra(fmt.Errorf("preparing the builders' network: %w", err))
+	}
+	marker, stamp := builderMarker(name), builderStamp(network)
 	current, _ := os.ReadFile(marker)
 	if docker(ctx, io.Discard, "buildx", "inspect", name) == nil {
-		if string(current) == builderVersion {
+		if string(current) == stamp {
+			now := time.Now()
+			os.Chtimes(marker, now, now) // used now, for pruneBuilders
+			capBuilder(ctx, name, false)
 			return nil
 		}
-		docker(ctx, io.Discard, "buildx", "rm", "-f", name) // made with an older config
+		rm := []string{"buildx", "rm", "-f", name} // made with an older config: its cache goes too
+		if builderSameConfig(string(current)) {
+			rm = append(rm, "--keep-state") // only its network changed
+			slog.Info("the builders' network changed; making the builder again", "builder", name)
+		}
+		docker(ctx, io.Discard, rm...)
 	}
-	config, err := builderConfig(ctx)
+	config, err := builderConfig(network.gateway)
 	if err != nil {
 		return infra(err)
 	}
 	var out strings.Builder
 	if err := docker(ctx, &out, "buildx", "create", "--name", name, "--driver", "docker-container",
-		"--driver-opt", "image="+buildkitImage, "--buildkitd-config", config, "--bootstrap"); err != nil {
+		"--driver-opt", "image="+buildkitImage, "--driver-opt", "network="+builderNetwork,
+		"--buildkitd-config", config, "--bootstrap"); err != nil {
 		return infra(fmt.Errorf("creating the environment's builder: %w: %s", err, lastLine(out.String())))
 	}
+	capBuilder(ctx, name, true) // a new container
 	os.MkdirAll(filepath.Dir(marker), 0o755)
-	os.WriteFile(marker, []byte(builderVersion), 0o644)
+	os.WriteFile(marker, []byte(stamp), 0o644)
 	slog.Info("created an environment builder", "builder", name)
 	return nil
 }
 
+// builderStamp is what a builder made now is made with, as its marker holds it: the
+// config's version and the builders' network's ID.
+func builderStamp(network builderNet) string { return builderVersion + " " + network.id }
+
+// builderSameConfig says a builder whose marker holds stamp was made with the current
+// config, whatever network it was made on.
+func builderSameConfig(stamp string) bool {
+	version, _, _ := strings.Cut(stamp, " ")
+	return version == builderVersion
+}
+
 // removeBuilder removes the builder of a deleted environment with its cache, if it has
-// one. A build still running on it fails; its environment is gone.
+// one. A build still running on it fails; its environment is gone. It gives up after
+// removeBuilderTimeout, so a hung docker call doesn't keep the builder locked.
 func removeBuilder(ctx context.Context, wsID, envID string) {
+	ctx, cancel := context.WithTimeout(ctx, removeBuilderTimeout)
+	defer cancel()
 	name := builderName(wsID, envID)
 	unlock := builderLocks.lock(name)
 	defer unlock()
 	dropBuilder(ctx, name)
 }
+
+// removeBuilderTimeout bounds removing a deleted environment's builder.
+const removeBuilderTimeout = 2 * time.Minute
 
 // dropBuilder removes the builder called name and its cache (buildx rm keeps no state
 // unless asked), and forgets it. Its lock must be held.
@@ -224,6 +302,19 @@ func builderUses(prefix string) []builderUse {
 			continue
 		}
 		uses = append(uses, builderUse{strings.TrimSuffix(filepath.Base(p), ".version"), info.ModTime()})
+	}
+	return uses
+}
+
+// withHeldBuilders adds to uses the builders starting with prefix whose lock is held
+// or waited for (one being made, or about to build, may have no marker yet), as used
+// now: they count towards the workspace's limit, and evictBuilders skips them.
+func withHeldBuilders(uses []builderUse, prefix string) []builderUse {
+	now := time.Now()
+	for _, name := range builderLocks.keys(prefix) {
+		if !slices.ContainsFunc(uses, func(u builderUse) bool { return u.name == name }) {
+			uses = append(uses, builderUse{name, now})
+		}
 	}
 	return uses
 }
@@ -309,6 +400,20 @@ func (k *keyedMutex) lock(key string) (unlock func()) {
 	})
 }
 
+// keys lists the keys starting with prefix that are held or waited for.
+func (k *keyedMutex) keys(prefix string) []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	var out []string
+	for key := range k.held {
+		if strings.HasPrefix(key, prefix) {
+			out = append(out, key)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // tryLock locks key unless it's held, saying whether it did.
 func (k *keyedMutex) tryLock(key string) (unlock func(), ok bool) {
 	l := k.entry(key)
@@ -326,13 +431,9 @@ func (k *keyedMutex) tryLock(key string) (unlock func(), ok bool) {
 var dataDir = "var"
 
 // builderConfig writes BuildKit's config: pull ghcr.io and Docker Hub through the
-// mirrors, reached at the Docker bridge's gateway (builders run on the default bridge).
-// It's written whole (a rename), so a builder being made alongside never reads half.
-func builderConfig(ctx context.Context) (string, error) {
-	gw, err := dockerOutput(ctx, "network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}")
-	if err != nil {
-		return "", infra(fmt.Errorf("finding the Docker gateway for the image mirrors: %w", err))
-	}
+// mirrors, reached at gw, the builders' network's gateway (ensureBuilderNetwork). It's
+// written whole (a rename), so a builder being made alongside never reads half.
+func builderConfig(gw string) (string, error) {
 	ghcr, hub := gw+":"+env("MIRROR_GHCR_PORT", "5051"), gw+":"+env("MIRROR_HUB_PORT", "5052")
 	config := fmt.Sprintf(`[registry."ghcr.io"]
   mirrors = [%q]
@@ -365,12 +466,121 @@ func builderConfig(ctx context.Context) (string, error) {
 	return path, err
 }
 
+// builderNet is the builders' network as builders are made on it: its ID, which
+// changes when it's made again, and its gateway, where builders reach the mirrors.
+type builderNet struct{ id, gateway string }
+
+// builderNetInfo is what docker network inspect says of a network that matters here.
+type builderNetInfo struct {
+	ID      string
+	Driver  string
+	Labels  map[string]string
+	Options map[string]string
+	IPAM    struct{ Config []ipamConfig }
+}
+
+// builderNetMu keeps two builders from making or replacing the network at once.
+var builderNetMu sync.Mutex
+
+// ensureBuilderNetwork makes the builders' network unless it's there as it should be
+// (builderNetworkOK), and returns it. One the platform made with other settings (an
+// earlier attempt) is made again; one it didn't make is left alone, and builds fail
+// until an operator removes it: its containers might reach one another, or the node's
+// policy might not let it reach the mirrors.
+func ensureBuilderNetwork(ctx context.Context) (builderNet, error) {
+	builderNetMu.Lock()
+	defer builderNetMu.Unlock()
+	info, err := inspectBuilderNetwork(ctx)
+	switch {
+	case err != nil:
+		info, err = makeBuilderNetwork(ctx)
+	case !builderNetworkOK(info):
+		info, err = remakeBuilderNetwork(ctx, info)
+	}
+	if err != nil {
+		return builderNet{}, err
+	}
+	gw, err := gatewayOf(info.IPAM.Config)
+	return builderNet{info.ID, gw}, err
+}
+
+// errBuilderNetwork is what a build is told when the builders' network has settings
+// it can't build with.
+var errBuilderNetwork = errors.New("the builders' network has the wrong settings")
+
+// makeBuilderNetwork makes the builders' network (one made meanwhile will do) and
+// describes it.
+func makeBuilderNetwork(ctx context.Context) (builderNetInfo, error) {
+	var out strings.Builder
+	err := docker(ctx, &out, append([]string{"network", "create"}, builderNetworkArgs()...)...)
+	if err != nil && !strings.Contains(out.String(), "already exists") {
+		return builderNetInfo{}, fmt.Errorf("%w: %s", err, lastLine(out.String()))
+	}
+	info, err := inspectBuilderNetwork(ctx)
+	if err == nil && !builderNetworkOK(info) {
+		return builderNetInfo{}, errBuilderNetwork
+	}
+	return info, err
+}
+
+// remakeBuilderNetwork replaces the builders' network, found with other settings than
+// builderNetworkArgs gives it, if the platform made it; one it didn't is left for an
+// operator to remove. The builders made on it are made again as they're next used
+// (its ID changes).
+func remakeBuilderNetwork(ctx context.Context, info builderNetInfo) (builderNetInfo, error) {
+	if info.Labels["tarmac.network"] != "builds" {
+		slog.Error("a network the platform didn't make has the builders' network's name, with other settings; builds fail until it's removed",
+			"network", builderNetwork)
+		return builderNetInfo{}, errBuilderNetwork
+	}
+	slog.Warn("the builders' network has other settings; making it again", "network", builderNetwork)
+	var out strings.Builder
+	if err := docker(ctx, &out, "network", "rm", builderNetwork); err != nil {
+		return builderNetInfo{}, fmt.Errorf("%w: %w: %s", errBuilderNetwork, err, lastLine(out.String()))
+	}
+	return makeBuilderNetwork(ctx)
+}
+
+// inspectBuilderNetwork describes the builders' network, failing if it isn't there.
+func inspectBuilderNetwork(ctx context.Context) (builderNetInfo, error) {
+	var info builderNetInfo
+	out, err := dockerOutput(ctx, "network", "inspect", builderNetwork, "-f", "{{json .}}")
+	if err != nil {
+		return info, err
+	}
+	if err := json.Unmarshal([]byte(out), &info); err != nil {
+		return info, fmt.Errorf("reading the network: %w", err)
+	}
+	if info.ID == "" {
+		return info, fmt.Errorf("the network has no ID")
+	}
+	return info, nil
+}
+
+// builderNetworkOK says a network has the settings builderNetworkArgs gives it: a
+// bridge on builderBridge (which the node's policy names) whose containers can't
+// reach one another.
+func builderNetworkOK(info builderNetInfo) bool {
+	return info.Driver == "bridge" && info.Options["com.docker.network.bridge.name"] == builderBridge &&
+		info.Options["com.docker.network.bridge.enable_icc"] == "false"
+}
+
+// builderNetworkArgs are docker network create's arguments for the builders' network:
+// a bridge with a fixed interface name (the network policy names it), whose containers
+// can't reach one another, so one workspace's build can't reach another's builder.
+func builderNetworkArgs() []string {
+	return []string{"--driver", "bridge", "--label", "tarmac.network=builds",
+		"-o", "com.docker.network.bridge.name=" + builderBridge, "-o", "com.docker.network.bridge.enable_icc=false",
+		builderNetwork}
+}
+
 // pruneBuilders stops builders no build runs on (they stop as their builds end, but one
 // may be left running by a restart), removes those unused for builderRetention,
 // including any left from when builders were per workspace, and each workspace's least
 // recently used beyond buildersPerWorkspace. A builder a build is running on is left
-// alone. Each builder's cache is capped as its builds end (idleBuilder), so stopped
-// builders aren't started again just to prune them.
+// alone. Each builder's cache is capped as its builds end (idleBuilder); one left
+// running (by a restart mid-build, or a cap that ran out of time) is capped here before
+// it's stopped, while stopped builders aren't started again just to prune them.
 func pruneBuilders(ctx context.Context) {
 	out, err := dockerOutput(ctx, "buildx", "ls", "--format", "{{.Name}}")
 	if err != nil {
@@ -392,7 +602,8 @@ func pruneBuilders(ctx context.Context) {
 }
 
 // pruneIdleBuilder removes the builder called name if it has expired, or else stops it,
-// unless a build is running on it. It says whether the builder was removed.
+// capping its cache first if it's running, unless a build is running on it. It says
+// whether the builder was removed.
 func pruneIdleBuilder(ctx context.Context, name string, now time.Time) bool {
 	unlock := builderLocks.lock(name)
 	defer unlock()
@@ -403,7 +614,10 @@ func pruneIdleBuilder(ctx context.Context, name string, now time.Time) bool {
 		dropBuilder(ctx, name)
 		return true
 	}
-	docker(ctx, io.Discard, "buildx", "stop", name)
+	if builderRunning(ctx, name) {
+		capBuilderCache(name)
+		stopBuilder(name)
+	}
 	return false
 }
 

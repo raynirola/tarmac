@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/crypto/bcrypt"
 )
 
 // newAccount is an account to make.
@@ -29,11 +28,10 @@ type newAccount struct {
 func (s *server) createUser(ctx context.Context, a newAccount) (User, error) {
 	var hash *string
 	if a.Password != "" {
-		b, err := bcrypt.GenerateFromPassword([]byte(a.Password), 12)
+		h, err := hashPassword(ctx, a.Password)
 		if err != nil {
 			return User{}, err
 		}
-		h := string(b)
 		hash = &h
 	}
 	u := User{ID: "usr_" + newID(), Email: a.Email, Name: a.Name, EmailVerified: a.Verified, CreatedAt: time.Now().UTC()}
@@ -49,25 +47,33 @@ func (s *server) createUser(ctx context.Context, a newAccount) (User, error) {
 
 // authenticateUser checks a password. Unknown emails, accounts without a password and
 // wrong passwords fail the same way (errBadLogin), after a bcrypt comparison either
-// way, so timing doesn't tell them apart.
-func (s *server) authenticateUser(ctx context.Context, email, password string) (User, error) {
+// way, so timing doesn't tell them apart. Attempts on one email from the client at ip,
+// and on it in all, are limited (authLimits) before anything is looked up or hashed;
+// from loopback, failures are counted after.
+func (s *server) authenticateUser(ctx context.Context, email, password, ip string) (User, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if err := s.authLimits.login(email, ip); err != nil {
+		return User{}, err
+	}
 	var u User
 	var hash string
 	err := s.db.QueryRow(ctx, `SELECT `+userColumns+`, COALESCE(password_hash, '') FROM users WHERE email = $1`,
-		strings.ToLower(strings.TrimSpace(email))).Scan(append(scanUser(&u), &hash)...)
-	if errors.Is(err, pgx.ErrNoRows) || hash == "" { // no account, or one without a password
-		bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
-		return User{}, errBadLogin
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
-		return u, errBadLogin
+		email).Scan(append(scanUser(&u), &hash)...)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && hash == "") { // no account, or one without a password
+		if _, err := passwordMatches(ctx, string(dummyHash), password); err != nil {
+			return User{}, err
+		}
+		return User{}, s.authLimits.failed(email, ip, errBadLogin)
 	}
 	if err != nil {
 		return u, err
 	}
-	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil {
-		return u, errBadLogin
+	match, err := passwordMatches(ctx, hash, password)
+	if err != nil {
+		return User{}, err
+	}
+	if !match {
+		return u, s.authLimits.failed(email, ip, errBadLogin)
 	}
 	return u, nil
 }
@@ -75,48 +81,109 @@ func (s *server) authenticateUser(ctx context.Context, email, password string) (
 // errBadLogin is the one answer to a failed sign-in, whatever failed.
 var errBadLogin = &apiError{http.StatusUnauthorized, "wrong email or password"}
 
-// createSession starts a dashboard session for u, lasting sessionLifetime, and returns
-// its secret token (only its hash is stored). It's refused (errCredentialsChanged) if u
-// was signed out everywhere since it was read.
-func (s *server) createSession(ctx context.Context, u User) (string, error) {
-	token, hash := newSecret("tms_")
-	return token, insertSession(ctx, s.db, u, hash, time.Now().Add(sessionLifetime))
+// createSession starts a dashboard session for u, bound to scope (sessionScope) and
+// lasting sessionLifetime, and returns its secret token (only the hash of the bound
+// token is stored). It's refused (errCredentialsChanged) if u was signed out everywhere
+// since it was read.
+func (s *server) createSession(ctx context.Context, u User, scope string) (string, error) {
+	token, _ := newSecret("tms_")
+	return token, insertSession(ctx, s.db, u, hashSecret(boundSession(scope, token)), time.Now().Add(sessionLifetime))
 }
 
-// createAPIToken makes a named API token for u and returns its ID and secret (only its
-// hash is stored). It's refused (errCredentialsChanged) if u was signed out everywhere
-// since it was read.
-func (s *server) createAPIToken(ctx context.Context, u User, name string) (id, token string, err error) {
+// createAPIToken makes a named API token for u, with g's scope and expiry, and returns
+// its ID and secret (only its hash is stored). It's refused (errCredentialsChanged) if u
+// was signed out everywhere since it was read.
+func (s *server) createAPIToken(ctx context.Context, u User, name string, g tokenGrant) (id, token string, err error) {
 	token, hash := newSecret("tarmac_")
 	id = "tok_" + newID()
-	return id, token, insertAPIToken(ctx, s.db, u, id, name, hash)
+	return id, token, insertAPIToken(ctx, s.db, u, newToken{ID: id, Name: name, Hash: hash, Scope: g.Scope, Expires: g.Expires})
 }
 
-// userForRequest finds the user behind a bearer token or session cookie, and says how
-// they came in (api, cli or dashboard) and which token they used. A missing, unknown
-// or expired credential is errNotFound. A token's use is recorded.
-func (s *server) userForRequest(r *http.Request) (User, string, string, error) {
-	var u User
+// credential is what a request was signed in with: its user, how they came in (api, cli
+// or dashboard), the API token (its ID) or dashboard session (its hash) used, what it
+// may do, and when it expires.
+type credential struct {
+	User    User
+	Via     string
+	TokenID string
+	Session string
+	Scope   tokenScope
+	Expires time.Time
+}
+
+// credentialFor finds the credential a request was signed in with: a bearer token, else
+// the session cookie. A missing, unknown or expired one is errNotFound. A token's use is
+// recorded.
+func (s *server) credentialFor(r *http.Request) (credential, error) {
 	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
-		var tokenID string
-		err := s.db.QueryRow(r.Context(),
-			`UPDATE api_tokens t SET last_used_at = now() FROM users u
-			 WHERE t.token_hash = $1 AND u.id = t.user_id RETURNING `+userColumnsU+`, t.id`,
-			hashSecret(strings.TrimPrefix(auth, "Bearer "))).Scan(append(scanUser(&u), &tokenID)...)
-		via := "api"
-		if strings.HasPrefix(r.UserAgent(), "tarmac-cli") {
-			via = "cli"
-		}
-		return u, via, tokenID, notFound(err)
+		return s.tokenCredential(r, strings.TrimPrefix(auth, "Bearer "))
 	}
-	c, err := r.Cookie(sessionCookie)
+	return s.sessionCredential(r)
+}
+
+// The statements that find a credential: an unexpired API token by its hash (recording
+// its use), and an unexpired dashboard session by its hash.
+const (
+	tokenCredentialSQL = `UPDATE api_tokens t SET last_used_at = now() FROM users u
+		WHERE t.token_hash = $1 AND t.expires_at > now() AND u.id = t.user_id
+		RETURNING ` + userColumnsU + `, t.id, t.scope, t.expires_at`
+	sessionCredentialSQL = `SELECT ` + userColumnsU + `, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id
+		WHERE s.token_hash = $1 AND s.expires_at > now()`
+)
+
+// tokenCredential finds the API token whose secret this is.
+func (s *server) tokenCredential(r *http.Request, secret string) (credential, error) {
+	var c credential
+	err := s.db.QueryRow(r.Context(), tokenCredentialSQL, hashSecret(secret)).
+		Scan(append(scanUser(&c.User), &c.TokenID, &c.Scope, &c.Expires)...)
+	c.Via = "api"
+	if strings.HasPrefix(r.UserAgent(), "tarmac-cli") {
+		c.Via = "cli"
+	}
+	return c, notFound(err)
+}
+
+// sessionCredential finds the dashboard session in the request's cookie, ignoring any
+// bearer token.
+func (s *server) sessionCredential(r *http.Request) (credential, error) {
+	var c credential
+	token := requestSession(r)
+	if token == "" {
+		return c, errNotFound
+	}
+	c.Via, c.Scope, c.Session = "dashboard", scopeFull, hashSecret(token)
+	err := s.db.QueryRow(r.Context(), sessionCredentialSQL, c.Session).Scan(append(scanUser(&c.User), &c.Expires)...)
+	return c, notFound(err)
+}
+
+// publicUser finds who a request to a public route (one protect doesn't check) is
+// signed in as, for the route to act for them. A dashboard route takes only the session
+// cookie: a page a browser is sent to never acts for a bearer token, whose scope and
+// lifetime no page checks. An API route takes a session or a full token, never a
+// read-only one. Anything else is errNotFound, as if no one were signed in.
+func (s *server) publicUser(r *http.Request, dashboard bool) (User, error) {
+	find := s.credentialFor
+	if dashboard {
+		find = s.sessionCredential
+	}
+	c, err := find(r)
 	if err != nil {
-		return u, "", "", errNotFound
+		return User{}, err
 	}
-	err = s.db.QueryRow(r.Context(),
-		`SELECT `+userColumnsU+` FROM sessions s JOIN users u ON u.id = s.user_id
-		 WHERE s.token_hash = $1 AND s.expires_at > now()`, hashSecret(c.Value)).Scan(scanUser(&u)...)
-	return u, "dashboard", "", notFound(err)
+	if !actsOnPublicRoute(c, dashboard) {
+		return User{}, errNotFound
+	}
+	return c.User, nil
+}
+
+// actsOnPublicRoute reports whether credential c may act for its user on a public
+// route: a dashboard one only for a session, an API one for anything but a read-only
+// token.
+func actsOnPublicRoute(c credential, dashboard bool) bool {
+	if dashboard {
+		return c.Session != "" && c.TokenID == ""
+	}
+	return c.Scope == scopeFull
 }
 
 // The columns a User is read from, in scanUser's order: from users, and from users
@@ -132,11 +199,11 @@ func scanUser(u *User) []any {
 }
 
 // workspacesFor lists the workspaces a user is a member of, oldest first, with their
-// role in each.
+// role in each; never a suspended one (suspend.go).
 func (s *server) workspacesFor(ctx context.Context, userID string) ([]Workspace, error) {
 	rows, err := s.db.Query(ctx,
 		`SELECT w.id, w.slug, w.name, m.role, w.created_at FROM memberships m JOIN workspaces w ON w.id = m.workspace_id
-		 WHERE m.user_id = $1 ORDER BY w.created_at`, userID)
+		 WHERE m.user_id = $1 AND w.suspended_at IS NULL ORDER BY w.created_at`, userID)
 	if err != nil {
 		return nil, err
 	}

@@ -1,6 +1,8 @@
 // Restoring a database to a point in time: a new database, recovered from the source's
 // newest base backup before the target and its log up to the target. Its first start
-// recovers (archiveSpec in pitr.go configures it; startEngine waits for it), then it
+// recovers (archiveSpec in pitr.go configures it; startEngine waits for it), reading the
+// source's archive with a read-only account of its own (pitr_storage.go); then, in the
+// same start, it's restarted without the source's settings (restartRecovered) and
 // archives on its own.
 
 package main
@@ -34,8 +36,15 @@ func (s *server) finishRecovery(ctx context.Context, svc Service, container stri
 		return err
 	}
 	s.recoveries.Delete(svc.ID)
-	_, err := s.db.Exec(ctx, `UPDATE services SET restoring = false WHERE id = $1`, svc.ID)
-	return err
+	if _, err := s.db.Exec(ctx, `UPDATE services SET restoring = false WHERE id = $1`, svc.ID); err != nil {
+		return err
+	}
+	// It no longer reads the source's archive: its account goes now (the container's
+	// copy of it stops working), and restartRecovered restarts it without the settings.
+	if err := s.removeArchiveAccount(ctx, svc.ID, roleRestore); err != nil {
+		slog.Warn("deleting a restore's account on its source archive", "service", svc.Name, "err", err)
+	}
+	return nil
 }
 
 // restorePITR makes a new database in env, called name, holding src's data as it was
@@ -71,7 +80,14 @@ func (s *server) restorePITR(ctx context.Context, src Service, target time.Time,
 	if _, err := s.db.Exec(ctx, `UPDATE services SET pitr = true, pitr_since = now(), restoring = true WHERE id = $1`, svc.ID); err != nil {
 		return svc, err
 	}
-	s.recoveries.Store(svc.ID, recovery{from: archive, backup: base.Name, target: target})
+	// It reads the source's archive with a read-only account of its own, not the source's.
+	from, err := s.sourceArchiveEnv(ctx, src, svc.ID)
+	if err != nil {
+		s.setServiceState(ctx, svc.ID, svcFailed, publicError(err))
+		s.abandonRecovery(ctx, svc.ID)
+		return svc, err
+	}
+	s.recoveries.Store(svc.ID, recovery{from: from, backup: base.Name, target: target})
 	go s.provisionRestored(svc.ID)
 	return s.serviceByID(ctx, svc.ID)
 }
@@ -130,14 +146,29 @@ func (s *server) restoreBaseBackup(ctx context.Context, src Service, archive map
 	return base, nil
 }
 
-// provisionRestored provisions a restored database (recovering it), then takes its first
-// base backup of its own. It runs in the background.
+// provisionRestored provisions a restored database (recovering it, then restarting it
+// without the source archive's settings: startEngine), then takes its first base backup
+// of its own. If it doesn't get there, its read-only account on the source archive goes
+// now: a failed restore isn't tried again. It runs in the background.
 func (s *server) provisionRestored(id string) {
+	ctx := context.Background()
 	s.provisionEngine(id, opRestore, "")
-	if fresh, err := s.serviceByID(context.Background(), id); err == nil && fresh.Status == svcReady {
-		if err := s.takeBaseBackup(context.Background(), fresh); err != nil {
-			slog.Warn("first base backup of a restored database", "service", fresh.Name, "err", err)
-		}
+	fresh, err := s.serviceByID(ctx, id)
+	if err != nil || fresh.Status != svcReady {
+		s.abandonRecovery(ctx, id)
+		return
+	}
+	if err := s.takeBaseBackup(ctx, fresh); err != nil {
+		slog.Warn("first base backup of a restored database", "service", fresh.Name, "err", err)
+	}
+}
+
+// abandonRecovery forgets a restore that didn't finish and deletes its read-only account
+// on the source archive (the sweep tries again if that fails).
+func (s *server) abandonRecovery(ctx context.Context, id string) {
+	s.recoveries.Delete(id)
+	if err := s.removeArchiveAccount(ctx, id, roleRestore); err != nil {
+		slog.Warn("deleting a failed restore's account on its source archive", "service", id, "err", err)
 	}
 }
 
@@ -169,6 +200,9 @@ func (s *server) handleRestorePITR(w http.ResponseWriter, r *http.Request) {
 	if err == nil && req.Environment != "" && req.Environment != src.env.Name {
 		if env, err = s.getEnvironment(r.Context(), src.env.project, req.Environment); errors.Is(err, errNotFound) {
 			err = notFoundf("%s has no environment named %s", src.env.project.Name, req.Environment)
+		}
+		if err == nil {
+			err = s.needCopyFrom(r.Context(), src.env)
 		}
 	}
 	var svc Service

@@ -70,7 +70,7 @@ func (s *server) pageDeployment(w http.ResponseWriter, r *http.Request) {
 // showDeployment draws deployment d's page: its build and deploy logs, the output of
 // its first container while it's live or in progress, and where it can be promoted.
 func (s *server) showDeployment(w http.ResponseWriter, r *http.Request, d Deployment) {
-	log, err := readFrom(s.logPath(d.ID), 0)
+	shown, end, err := shownTail(s.deployLogPath(d.ID), redactLog)
 	if err != nil {
 		pageErr(w, err)
 		return
@@ -90,7 +90,6 @@ func (s *server) showDeployment(w http.ResponseWriter, r *http.Request, d Deploy
 			}
 		}
 	}
-	shown := redactLog(string(log))
 	build, deploy := splitDeployLog(shown)
 	hasBuild := build != "" && (buildStarted.MatchString(build) || (inProgress(d.Status) && deploy == ""))
 	if !hasBuild { // a redeploy, rollback or image: nothing was built
@@ -98,7 +97,7 @@ func (s *server) showDeployment(w http.ResponseWriter, r *http.Request, d Deploy
 	}
 	s.render(w, r, deploymentPage, map[string]any{
 		"Title": d.Service + " · " + d.ID, "Refresh": inProgress(d.Status), "Topics": "deployment:" + d.ID + " deploy-logs:" + d.ID, "D": d, "PromoteTo": others, "CanApprove": need(r.Context(), roleAdmin) == nil,
-		"Log": string(log), "BuildLog": terminalText(build), "DeployLog": terminalText(deploy), "HasBuild": hasBuild, "Runtime": terminalText(runtime),
+		"Offset": end, "BuildLog": terminalText(build), "DeployLog": terminalText(deploy), "HasBuild": hasBuild, "Runtime": terminalText(runtime),
 	})
 }
 
@@ -147,23 +146,23 @@ func (s *server) pageRun(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, runURL(run), http.StatusFound)
 }
 
-// showRun draws job run run's page, with its log.
+// showRun draws job run run's page, with the end of its log.
 func (s *server) showRun(w http.ResponseWriter, r *http.Request, run Run) {
-	log, err := readFrom(s.runLogPath(run.ID), 0)
+	shown, end, err := shownTail(s.runLogPath(run.ID), redactLog)
 	if err != nil {
 		pageErr(w, err)
 		return
 	}
-	s.render(w, r, runPage, map[string]any{"Title": run.Service + " · run " + run.ID, "Refresh": run.Status == runRunning, "Topics": "run:" + run.ID + " run-logs:" + run.ID, "Run": run, "Log": string(log), "LogText": terminalText(redactLog(string(log)))})
+	s.render(w, r, runPage, map[string]any{"Title": run.Service + " · run " + run.ID, "Refresh": run.Status == runRunning, "Topics": "run:" + run.ID + " run-logs:" + run.ID, "Run": run, "Offset": end, "LogText": terminalText(shown)})
 }
 
-// showOp draws the page of one of a database's deployments, with its log.
+// showOp draws the page of one of a database's deployments, with the end of its log.
 func (s *server) showOp(w http.ResponseWriter, r *http.Request, o ServiceOp) {
-	raw, err := readFrom(s.logPath(o.ID), 0)
+	shown, end, err := shownTail(s.opLogPath(o.ID), opLogText)
 	if err != nil {
 		pageErr(w, err)
 		return
 	}
 	s.render(w, r, opPage, map[string]any{"Title": o.Service + " · " + strings.ToLower(o.Title()), "Topics": "op:" + o.ID + " op-logs:" + o.ID,
-		"Op": o, "Log": legacyOpText(redactLog(string(raw))), "Offset": len(raw)})
+		"Op": o, "Log": shown, "Offset": end})
 }

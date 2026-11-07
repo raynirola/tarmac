@@ -16,6 +16,11 @@ func (s *server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	ps := make([]*Project, len(projects))
+	for i := range projects {
+		ps[i] = &projects[i]
+	}
+	s.hideProjectClusters(r.Context(), ps...)
 	writeJSON(w, http.StatusOK, projects)
 }
 
@@ -46,6 +51,7 @@ func (s *server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	s.hideProjectClusters(r.Context(), &p)
 	writeJSON(w, http.StatusCreated, p)
 }
 
@@ -63,6 +69,7 @@ func (s *server) handleGetProject(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	s.hideProjectClusters(r.Context(), &p)
 	writeJSON(w, http.StatusOK, p)
 }
 
@@ -82,6 +89,7 @@ func (s *server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	s.hideProjectClusters(r.Context(), &p)
 	writeJSON(w, http.StatusOK, p)
 }
 

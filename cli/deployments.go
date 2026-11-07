@@ -55,13 +55,14 @@ func logs(args []string) error {
 	stream := flags.String("stream", "", "with --search: stdout or stderr")
 	limit := flags.Int("n", 200, "with --search: at most this many lines")
 	all := flags.Bool("all", false, "with --search: every service in the environment")
+	before := flags.String("before", "", "with --search: only lines older than this time (RFC 3339), to page back")
 	parseFlags(flags, args)
 	if *runID != "" {
 		return followRun(*runID)
 	}
 	t := tf.resolve(".")
-	if *search != "" || *since != "" || *all {
-		return searchLogs(t, *search, *since, *stream, *id, *limit, *all)
+	if *search != "" || *since != "" || *all || *before != "" {
+		return searchLogs(t, logSearch{*search, *since, *stream, *id, *before}, *limit, *all)
 	}
 	u := apiURL + t.servicePath() + "/logs"
 	if *id != "" {
@@ -215,9 +216,14 @@ func preview(args []string) error {
 	return envCmd(args)
 }
 
-// searchLogs prints matching lines, oldest first, like a log file.
-func searchLogs(t target, text, since, stream, deployment string, limit int, all bool) error {
-	q := url.Values{"q": {text}, "since": {since}, "stream": {stream}, "deployment": {deployment}, "limit": {strconv.Itoa(limit)}}
+// logSearch is what tarmac logs --search looks for.
+type logSearch struct{ text, since, stream, deployment, before string }
+
+// searchLogs prints matching lines, oldest first, like a log file, and says when older
+// ones match too.
+func searchLogs(t target, s logSearch, limit int, all bool) error {
+	q := url.Values{"q": {s.text}, "since": {s.since}, "stream": {s.stream}, "deployment": {s.deployment}, "before": {s.before},
+		"limit": {strconv.Itoa(limit)}}
 	for k, v := range q {
 		if v[0] == "" {
 			q.Del(k)
@@ -232,7 +238,11 @@ func searchLogs(t target, text, since, stream, deployment string, limit int, all
 		Service, Deployment, Run string
 		Container, Stream, Line  string
 	}
-	if err := getJSON(path+"/logs/search?"+q.Encode(), &entries); err != nil {
+	resp, err := http.Get(apiURL + path + "/logs/search?" + q.Encode())
+	if err != nil {
+		return unreachable(err)
+	}
+	if err := decode(resp, &entries); err != nil {
 		return err
 	}
 	if len(entries) == 0 {
@@ -256,8 +266,8 @@ func searchLogs(t target, text, since, stream, deployment string, limit int, all
 		}
 		fmt.Printf("%s %s %s %s\n", e.TS.Local().Format("Jan 02 15:04:05"), src, marker, e.Line)
 	}
-	if len(entries) == limit {
-		fmt.Fprintf(os.Stderr, "(showing the newest %d; -n for more, --since to look further back)\n", limit)
+	if next := resp.Header.Get("X-Next-Before"); next != "" {
+		fmt.Fprintf(os.Stderr, "(older lines match too: --before %s for the next page)\n", next)
 	}
 	return nil
 }

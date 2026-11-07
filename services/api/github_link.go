@@ -195,7 +195,7 @@ func (s *server) deployRef(ctx context.Context, svc Service, ref string) (*Deplo
 	if ref = strings.TrimSpace(ref); ref == "" {
 		ref = link.Branch
 	}
-	if err := s.checkRepoUse(ctx, link.Installation, link.Repo); err != nil {
+	if err := s.checkGitSource(ctx, svc.env.project.WorkspaceID, GitCommit{Repo: link.Repo, Installation: link.Installation}); err != nil {
 		return nil, err
 	}
 	head, err := s.github.commit(ctx, link.Installation, link.Repo, ref)

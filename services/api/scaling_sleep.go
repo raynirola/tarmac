@@ -30,7 +30,7 @@ func (s *server) runSleeper() {
 		ctx, cancel := context.WithTimeout(context.Background(), sleepCheckEvery)
 		rows, err := s.db.Query(ctx, `SELECT s.id, s.sleep_after_s, d.updated_at FROM services s
 			JOIN deployments d ON d.service_id = s.id AND d.status = 'live'
-			WHERE s.sleep_after_s > 0 AND NOT s.sleeping AND s.type = 'app'`)
+			WHERE s.sleep_after_s > 0 AND NOT s.sleeping AND s.type = 'app' AND `+activeServiceSQL)
 		type idle struct {
 			id    string
 			after int
@@ -149,8 +149,8 @@ type wakeCall struct {
 	err   error
 }
 
-// doWake wakes an app under its service lock, if it's still asleep, and returns its
-// route.
+// doWake wakes an app under its service lock, if it's still asleep and its workspace
+// isn't suspended, and returns its route.
 func (s *server) doWake(ctx context.Context, serviceID string) ([]byte, error) {
 	unlock, err := s.lockService(ctx, serviceID)
 	if err != nil {
@@ -160,6 +160,9 @@ func (s *server) doWake(ctx context.Context, serviceID string) ([]byte, error) {
 	svc, err := s.serviceByID(ctx, serviceID)
 	if err != nil {
 		return nil, err
+	}
+	if err := s.refuseSuspended(ctx, svc.env.project.WorkspaceID); err != nil {
+		return nil, err // its route was removed; nothing in it starts (suspend.go)
 	}
 	d, err := s.liveDeployment(ctx, serviceID)
 	if err != nil {

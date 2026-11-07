@@ -33,6 +33,8 @@ var userRoutes = map[string]bool{
 	"POST /workspace/switch": true, "POST /account/profile": true, "POST /account/password": true,
 	"POST /account/tokens": true, "POST /account/tokens/{id}/revoke": true,
 	"POST /v1/me/verify": true, "GET /verify": true, "POST /account/verify": true,
+	// Operators' (needOperator), who needn't belong to a workspace.
+	"GET /v1/suspended-workspaces": true, "POST /v1/suspended-workspaces/{workspace}/restore": true, "DELETE /v1/suspended-workspaces/{workspace}": true,
 }
 
 // protect wraps a route's handler with authentication, workspace selection and the
@@ -40,12 +42,17 @@ var userRoutes = map[string]bool{
 // left as they are. A request without a valid session or token is redirected to the
 // sign-in page (dashboard routes) or refused with a 401 (API routes).
 func (s *server) protect(pattern string, h http.HandlerFunc) http.HandlerFunc {
+	return s.protectWith(pattern, s.credentialFor, h)
+}
+
+// protectWith is protect, finding each request's credential with find.
+func (s *server) protectWith(pattern string, find func(*http.Request) (credential, error), h http.HandlerFunc) http.HandlerFunc {
 	if publicRoutes[pattern] {
 		return h
 	}
 	dashboard := !strings.HasPrefix(strings.SplitN(pattern, " ", 2)[1], "/v1/")
 	return func(w http.ResponseWriter, r *http.Request) {
-		user, via, tokenID, err := s.userForRequest(r)
+		c, err := find(r)
 		if errors.Is(err, errNotFound) {
 			if dashboard {
 				http.Redirect(w, r, "/login?next="+r.URL.RequestURI(), http.StatusSeeOther)
@@ -58,7 +65,11 @@ func (s *server) protect(pattern string, h http.HandlerFunc) http.HandlerFunc {
 			writeErr(w, err)
 			return
 		}
-		p := principal{User: user, Via: via, TokenID: tokenID}
+		if c.Scope == scopeRead && !readOnlyAllows(r.Method, pattern) {
+			writeErr(w, errReadOnlyToken)
+			return
+		}
+		p := principal{User: c.User, Via: c.Via, TokenID: c.TokenID, Session: c.Session, Scope: c.Scope, Expires: c.Expires}
 		if !userRoutes[pattern] {
 			var ok bool
 			if p, ok = s.authorizeWorkspace(w, r, pattern, dashboard, p); !ok {
@@ -80,7 +91,7 @@ func (s *server) authorizeWorkspace(w http.ResponseWriter, r *http.Request, patt
 	}
 	ws, want := chooseWorkspace(r, workspaces)
 	if ws.ID != "" {
-		p.Workspace, p.Role = ws, roleNames[ws.Role]
+		p.Workspace, p.Role = ws, p.Scope.capRole(roleNames[ws.Role])
 	}
 	if p.Workspace.ID == "" {
 		if dashboard && len(workspaces) == 0 {
@@ -115,8 +126,8 @@ func (s *server) authorizeWorkspace(w http.ResponseWriter, r *http.Request, patt
 func chooseWorkspace(r *http.Request, workspaces []Workspace) (ws Workspace, want string) {
 	want = r.Header.Get("X-Tarmac-Workspace")
 	fromCookie := false
-	if c, err := r.Cookie(workspaceCookie); want == "" && err == nil {
-		want, fromCookie = c.Value, true
+	if slug, ok := requestCookie(r, workspaceCookie, "/"); want == "" && ok {
+		want, fromCookie = slug, true
 	}
 	for _, w := range workspaces {
 		if w.Slug == want {
@@ -135,14 +146,24 @@ type loginLimiter struct {
 	fails map[string][]time.Time
 }
 
-// key is what failures are counted by: the client's IP and the email, lowercased.
+// key is what failures are counted by: the client's IP and the email, lowercased. It's
+// empty for loopback, which many clients can share (through a tunnel): blocking it would
+// let anyone lock anyone out before their password is even checked, so its failures are
+// counted per account after the check instead (authLimits.failed).
 func (l *loginLimiter) key(r *http.Request, email string) string {
-	return clientIP(r) + "|" + strings.ToLower(email)
+	ip := clientIP(r)
+	if sharedAddress(ip) {
+		return ""
+	}
+	return ip + "|" + strings.ToLower(email)
 }
 
 // blocked reports whether key has failed 10 times in the last 10 minutes, forgetting
 // older failures.
 func (l *loginLimiter) blocked(key string) bool {
+	if key == "" {
+		return false
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	recent := l.fails[key][:0]
@@ -151,12 +172,19 @@ func (l *loginLimiter) blocked(key string) bool {
 			recent = append(recent, t)
 		}
 	}
+	if len(recent) == 0 { // forgotten, so many keys don't add up
+		delete(l.fails, key)
+		return false
+	}
 	l.fails[key] = recent
 	return len(recent) >= 10
 }
 
 // fail counts a failed sign-in for key.
 func (l *loginLimiter) fail(key string) {
+	if key == "" {
+		return
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.fails[key] = append(l.fails[key], time.Now())

@@ -13,3 +13,6 @@ var/
 /cli/cli
 /services/api/api
 /services/edge/edge
+/api
+/edge
+/tarmac

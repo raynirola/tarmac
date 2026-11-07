@@ -74,7 +74,7 @@ func (s *server) actionConsole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	command := strings.TrimSpace(r.FormValue("command"))
-	auditNote(r.Context(), "command", command)
+	auditNote(r.Context(), "command", commandName(command))
 	res := consoleResult{Command: command}
 	if command != "" {
 		out, exit, err := s.execCommand(r.Context(), svc, command)

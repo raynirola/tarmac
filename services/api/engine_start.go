@@ -57,13 +57,28 @@ func (s *server) startEngine(ctx context.Context, svc Service) error {
 	if err != nil {
 		return err
 	}
-	ctx = withNode(ctx, n)
+	nctx := withNode(ctx, n)
 	if strings.HasPrefix(l.spec.Image, "tarmac/") { // built here (the point-in-time archiver); a node pulls public images itself
-		if err := ensureImage(ctx, n, l.spec.Image, io.Discard); err != nil {
+		if err := ensureImage(nctx, n, l.spec.Image, io.Discard); err != nil {
 			return infra(err) // tarmac's own image, not the user's
 		}
 	}
-	return s.runEngineContainer(ctx, svc, l, n, envFile, used)
+	if err := s.runEngineContainer(nctx, svc, l, n, envFile, used); err != nil || l.recovering == nil {
+		return err
+	}
+	return s.restartRecovered(ctx, svc)
+}
+
+// restartRecovered recreates a database restored to a point in time once it has
+// recovered (finishRecovery), without the source archive's settings (its key and where
+// it is), before anything reports it ready.
+func (s *server) restartRecovered(ctx context.Context, svc Service) error {
+	if _, ok := s.recoveries.Load(svc.ID); ok {
+		return errors.New("recovered, but still set to recover") // it would recover again
+	}
+	opStep(ctx, "restarting without the restore's settings")
+	runner.Remove(ctx, engineContainer(svc))
+	return s.startEngine(ctx, svc)
 }
 
 // engineLaunchFor builds svc's container spec: the engine's, configured with its
@@ -120,6 +135,7 @@ func (s *server) runEngineContainer(ctx context.Context, svc Service, l engineLa
 			CPU:     cpu, MemoryMB: mem, ExtraHosts: l.spec.ExtraHosts}
 		if storageHosts != "" {
 			withStorageAccess(&inst, storageHosts)
+			inst.Labels = append(inst.Labels, archiveAccountLabel) // its own archive account (pitr_storage.go)
 		}
 		var out bytes.Buffer
 		if runErr = runner.Start(ctx, inst, &out); runErr == nil {

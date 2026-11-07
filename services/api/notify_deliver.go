@@ -27,20 +27,20 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// webhookClient refuses private destinations (unless allowed) at connect time, so DNS
-// tricks and redirects can't get around it, and doesn't follow redirects.
+// webhookClient refuses destinations that aren't on the public internet (publicAddr)
+// at connect time, so DNS tricks and redirects can't get around it, and doesn't follow
+// redirects. WEBHOOK_ALLOW_PRIVATE=true lifts the check, for receivers on this machine
+// in development.
 var webhookClient = &http.Client{
 	Timeout: 10 * time.Second,
 	Transport: &http.Transport{
 		Proxy: nil,
-		DialContext: (&net.Dialer{Timeout: 5 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+		DialContext: (&net.Dialer{Timeout: 5 * time.Second, Control: func(network, address string, c syscall.RawConn) error {
 			if env("WEBHOOK_ALLOW_PRIVATE", "") == "true" {
 				return nil
 			}
-			host, _, _ := net.SplitHostPort(address)
-			ip := net.ParseIP(host)
-			if ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-				ip.IsUnspecified() || ip.IsMulticast() || ip.Equal(net.IPv4bcast) {
+			if err := dialPublicOnly(network, address, c); err != nil {
+				host, _, _ := net.SplitHostPort(address)
 				return fmt.Errorf("webhooks can't reach %s (a private address)", host)
 			}
 			return nil

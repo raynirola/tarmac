@@ -1,6 +1,38 @@
 {
   "components": {
     "schemas": {
+      "APIToken": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "expiry_capped": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "Backup": {
         "properties": {
           "error": {
@@ -94,6 +126,55 @@
             "type": "string"
           },
           "version": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CreateTokenRequest": {
+        "properties": {
+          "expires_in_days": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CreatedToken": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "expiry_capped": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "token": {
             "type": "string"
           }
         },
@@ -296,6 +377,36 @@
         },
         "type": "object"
       },
+      "LogEntry": {
+        "properties": {
+          "container": {
+            "type": "string"
+          },
+          "deployment": {
+            "type": "string"
+          },
+          "environment": {
+            "type": "string"
+          },
+          "line": {
+            "type": "string"
+          },
+          "run": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "stream": {
+            "type": "string"
+          },
+          "ts": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "MetricPoint": {
         "properties": {
           "cpu_pct": {
@@ -400,6 +511,22 @@
             "type": "string"
           },
           "upstream": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ResetResult": {
+        "properties": {
+          "recovered": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "RestoreRequest": {
+        "properties": {
+          "owner": {
             "type": "string"
           }
         },
@@ -699,6 +826,34 @@
             "type": "string"
           },
           "pattern": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SuspendedWorkspace": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "projects": {
+            "type": "integer"
+          },
+          "services": {
+            "type": "integer"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "stopped_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "suspended_at": {
+            "format": "date-time",
             "type": "string"
           }
         },
@@ -1015,8 +1170,33 @@
     "/v1/auth/password/reset": {
       "post": {
         "operationId": "post_auth_password_reset",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "password": {
+                    "type": "string"
+                  },
+                  "token": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
-          "200": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResetResult"
+                }
+              }
+            },
             "description": "OK"
           },
           "default": {
@@ -1031,6 +1211,7 @@
           }
         },
         "security": [],
+        "summary": "Set a new password with a reset link's token, which signs the account out everywhere",
         "tags": [
           "reset"
         ]
@@ -1329,6 +1510,20 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tail",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1346,6 +1541,7 @@
             "description": "An error"
           }
         },
+        "summary": "A page of a deployment's build and deploy log, as plain text",
         "tags": [
           "deployments"
         ]
@@ -1838,6 +2034,20 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tail",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1855,7 +2065,7 @@
             "description": "An error"
           }
         },
-        "summary": "A database deployment's log, as plain text",
+        "summary": "A page of a database deployment's log, as plain text",
         "tags": [
           "operations"
         ]
@@ -2323,10 +2533,62 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "since",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "stream",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "deployment",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/LogEntry"
+                  },
+                  "type": "array"
+                }
+              }
+            },
             "description": "OK"
           },
           "default": {
@@ -2340,6 +2602,7 @@
             "description": "An error"
           }
         },
+        "summary": "Search every service's output in an environment, newest first; X-Next-Before is the next page's before",
         "tags": [
           "environments"
         ]
@@ -3849,10 +4112,62 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "since",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "stream",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "deployment",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/LogEntry"
+                  },
+                  "type": "array"
+                }
+              }
+            },
             "description": "OK"
           },
           "default": {
@@ -3866,6 +4181,7 @@
             "description": "An error"
           }
         },
+        "summary": "Search a service's output, newest first; X-Next-Before is the next page's before",
         "tags": [
           "services"
         ]
@@ -5452,6 +5768,20 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tail",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5469,6 +5799,7 @@
             "description": "An error"
           }
         },
+        "summary": "A page of a job run's log, as plain text",
         "tags": [
           "runs"
         ]
@@ -5497,11 +5828,21 @@
         ]
       }
     },
-    "/v1/tokens": {
+    "/v1/suspended-workspaces": {
       "get": {
-        "operationId": "get_tokens",
+        "operationId": "get_suspended_workspaces",
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SuspendedWorkspace"
+                  },
+                  "type": "array"
+                }
+              }
+            },
             "description": "OK"
           },
           "default": {
@@ -5515,14 +5856,153 @@
             "description": "An error"
           }
         },
+        "summary": "Suspended workspaces, for operators",
+        "tags": [
+          "suspended-workspaces"
+        ]
+      }
+    },
+    "/v1/suspended-workspaces/{workspace}": {
+      "delete": {
+        "operationId": "delete_suspended_workspaces_item",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "An error"
+          }
+        },
+        "summary": "Delete a suspended workspace and everything in it, for operators",
+        "tags": [
+          "suspended-workspaces"
+        ],
+        "x-tarmac-audit-action": "workspace.delete"
+      }
+    },
+    "/v1/suspended-workspaces/{workspace}/restore": {
+      "post": {
+        "operationId": "post_suspended_workspaces_restore",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuspendedWorkspace"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "An error"
+          }
+        },
+        "summary": "Restore a suspended workspace to an owner, for operators; its services start again",
+        "tags": [
+          "suspended-workspaces"
+        ],
+        "x-tarmac-audit-action": "workspace.restore"
+      }
+    },
+    "/v1/tokens": {
+      "get": {
+        "operationId": "get_tokens",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/APIToken"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "An error"
+          }
+        },
+        "summary": "Your API tokens that haven't expired",
         "tags": [
           "tokens"
         ]
       },
       "post": {
         "operationId": "post_tokens",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
-          "200": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedToken"
+                }
+              }
+            },
             "description": "OK"
           },
           "default": {
@@ -5536,6 +6016,7 @@
             "description": "An error"
           }
         },
+        "summary": "Make an API token (full or read-only, expiring); a token can't make one broader or longer-lived than itself",
         "tags": [
           "tokens"
         ],

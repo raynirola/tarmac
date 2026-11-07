@@ -27,7 +27,7 @@ services:
   nats:
     image: nats:2.11-alpine
     command: ["-js", "-sd", "/data", "-m", "8222", "--user", "tarmac", "--pass", "${NATS_PASSWORD:?run scripts/env-keys.sh to generate it in .env}"]
-    ports: ["127.0.0.1:4222:4222", "127.0.0.1:8222:8222"]
+    ports: ["127.0.0.1:4222:4222"] # monitoring (8222) has no password: inside the container only
     volumes: [nats:/data]
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:8222/healthz"]
@@ -51,7 +51,9 @@ services:
 
   valkey:
     image: valkey/valkey:8-alpine
-    command: ["sh", "-c", "exec valkey-server --requirepass \"$$VALKEY_PASSWORD\""]
+    # The password goes in as config on stdin (`-`), not in argv; through the image's
+    # entrypoint, which drops to the valkey user.
+    command: ["sh", "-c", "exec docker-entrypoint.sh valkey-server - <<EOF\nrequirepass \"$$VALKEY_PASSWORD\"\nEOF"]
     environment:
       VALKEY_PASSWORD: ${VALKEY_PASSWORD:?run scripts/env-keys.sh to generate it in .env}
     ports: ["127.0.0.1:6379:6379"]
@@ -86,7 +88,9 @@ services:
 
   # S3-compatible object storage (source tarballs, backups, WAL archive).
   s3:
-    image: chrislusf/seaweedfs:latest
+    # 4.48 or later: point-in-time archive accounts rely on its prefix checks (the API
+    # checks them before making any: services/api/pitr_storage_check.go).
+    image: chrislusf/seaweedfs:4.52
     # Each bucket (a workspace's, say) needs volumes of its own: keep them small, and let
     # the count follow the free disk (the defaults, 30GB and 8, fit only a few buckets).
     command: ["server", "-s3", "-dir=/data", "-ip.bind=0.0.0.0", "-master.volumeSizeLimitMB=512", "-volume.max=0"]

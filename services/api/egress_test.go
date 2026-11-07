@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -74,11 +75,19 @@ func TestEgressScript(t *testing.T) {
 		"-A TARMAC-FORWARD -i docker0 -j TARMAC-FORWARD-CTR",
 		"-A TARMAC-FORWARD -i br-+ -j TARMAC-FORWARD-CTR",
 		"-A TARMAC-FORWARD -i docker_gwbridge -j TARMAC-FORWARD-CTR",
-		"-A TARMAC-FORWARD-CTR -i docker0 -p tcp -m conntrack --ctstate DNAT --ctorigdstport 5051 -j RETURN",
+		"-A TARMAC-FORWARD-CTR -i br-tm-builds -p tcp -m conntrack --ctstate DNAT --ctorigdstport 5051 -j RETURN",
 		"-A TARMAC-FORWARD-CTR -m conntrack --ctstate DNAT -j REJECT",
 		`for d in $deny $nets $gws; do echo "-A TARMAC-FORWARD-CTR -d $d -j REJECT"; done`,
 		"-A TARMAC-INPUT-CTR -i br-tm-storage -p tcp --dport 18333 -j RETURN",
-		"-A TARMAC-INPUT-CTR -i docker0 -p tcp --dport 5051 -j RETURN",
+		"-A TARMAC-INPUT-CTR -i br-tm-builds -p tcp --dport 5051 -j RETURN",
+		// The marking chains are jumped to before the rules are restored, and the
+		// connections already open to the node marked the first time.
+		"iptables -w -t mangle -N TARMAC-MARK 2>/dev/null || true",
+		`for l in $locals 127.0.0.1; do conntrack -U -d "$l" -m ` + policyConnMark,
+		// Docker's own unit, whatever it's called, requires the boot-time unit.
+		`sed "s/docker\.service/$dunit/g" > ` + policyUnitFile + ".new",
+		"systemctl reenable --quiet " + policyUnit + ".service",
+		"echo 'rc_need=\"${rc_need:-} " + policyUnit + "\"' >> /etc/conf.d/docker",
 		"-A TARMAC-INPUT-CTR -j REJECT",
 		"iptables-restore -w --noflush",
 		`iptables -w -C INPUT -j TARMAC-INPUT 2>/dev/null || iptables -w -I INPUT 1 -j TARMAC-INPUT`,
@@ -118,9 +127,15 @@ func TestEgressScript(t *testing.T) {
 		t.Error("two policies have the same digest")
 	}
 	// Traffic to other containers is left to Docker after published ports are refused,
-	// and before the deny list is.
-	if i := strings.Index(s, "-o br-+ -j RETURN"); i < strings.Index(s, "--ctstate DNAT -j REJECT") || i > strings.Index(s, "for d in $deny") {
+	// and before the deny list is, but not traffic out through the host's own bridges.
+	denyAll := `for d in $deny $nets $gws; do echo "-A TARMAC-FORWARD-CTR -d $d`
+	if i := strings.Index(s, "-o br-+ -j RETURN"); i < strings.Index(s, "--ctstate DNAT -j REJECT") || i > strings.Index(s, denyAll) ||
+		i < strings.Index(s, `-o $u -d $d -j REJECT`) {
 		t.Error("traffic between containers is let through in the wrong place")
+	}
+	// The marking chains are jumped to before the rules are restored.
+	if strings.Index(s, "-I PREROUTING 1 -j TARMAC-MARK") > strings.Index(s, "iptables-restore -w --noflush") {
+		t.Error("connections can begin unmarked while the rules are restored")
 	}
 	// The mirrors' exception comes before published ports are refused, and DNS before
 	// the node's own networks are.
@@ -166,7 +181,8 @@ func marked(t *testing.T, rules []string, began packet) bool {
 }
 
 // policyRulesFor runs p's rules commands in sh, with the node's networks, gateways and
-// resolvers as given, and returns the rules they print.
+// resolvers as given, on a node whose uplink is a bridge of its own (br-lan), and
+// returns the rules they print.
 func policyRulesFor(t *testing.T, p egressPolicy, nets, gws, dns string) []string {
 	t.Helper()
 	sh, err := exec.LookPath("sh")
@@ -174,7 +190,7 @@ func policyRulesFor(t *testing.T, p egressPolicy, nets, gws, dns string) []strin
 		t.Skip("no sh")
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "deny=%q; nets=%q; gws=%q; dns=%q\n", strings.Join(p.Deny, " "), nets, gws, dns)
+	fmt.Fprintf(&b, "deny=%q; nets=%q; gws=%q; dns=%q; uplinks=br-lan\n", strings.Join(p.Deny, " "), nets, gws, dns)
 	p.rules(func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) })
 	out, err := exec.Command(sh, "-c", b.String()).CombinedOutput()
 	if err != nil {
@@ -302,7 +318,7 @@ func TestEgressRules(t *testing.T) {
 		{"a reply on a connection forged from another host's address", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "192.168.64.1", proto: "udp", dport: 51000, dir: "REPLY", states: est}, "REJECT", &packet{in: "br-a1", proto: "udp", spoofed: true}},
 		{"a reply on a connection forged from the node's address", "TARMAC-INPUT", packet{in: "br-a1", dst: "192.168.5.15", proto: "tcp", dport: 51000, dir: "REPLY", states: est}, "REJECT", &packet{in: "br-a1", proto: "tcp", spoofed: true}},
 		{"a reply to the node's own UDP query", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "udp", dport: 41000, dir: "REPLY", states: est}, "", &packet{proto: "udp"}},
-		{"a mirror's reply to a builder", "TARMAC-FORWARD", packet{in: "br-m1", out: "docker0", dst: "172.17.0.9", proto: "tcp", dport: 41000, dir: "REPLY", states: []string{"ESTABLISHED", "DNAT"}}, "", &packet{in: "docker0", proto: "tcp", syn: true}},
+		{"a mirror's reply to a builder", "TARMAC-FORWARD", packet{in: "br-m1", out: "br-tm-builds", dst: "172.29.0.2", proto: "tcp", dport: 41000, dir: "REPLY", states: []string{"ESTABLISHED", "DNAT"}}, "", &packet{in: "br-tm-builds", proto: "tcp", syn: true}},
 		{"a container's own connection to the node, picked up", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "tcp", dport: 22, dir: "ORIGINAL", states: est}, "REJECT", &packet{in: "br-a1", proto: "tcp"}},
 		{"an established connection to the relay host", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "192.168.64.1", proto: "tcp", dport: 15050, dir: "ORIGINAL", states: est}, "REJECT", nil},
 		{"a new one to metadata", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "169.254.169.254", proto: "tcp", dport: 80, dir: "ORIGINAL", states: nw}, "REJECT", nil},
@@ -312,13 +328,24 @@ func TestEgressRules(t *testing.T) {
 		{"DNS on the node's network", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "192.168.5.3", proto: "udp", dport: 53, dir: "ORIGINAL", states: nw}, "", nil},
 		{"the internet", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "1.1.1.1", proto: "tcp", dport: 443, dir: "ORIGINAL", states: est}, "", nil},
 		{"inside a network overlapping a deny entry", "TARMAC-FORWARD", packet{in: "br-a1", out: "br-a1", dst: "172.18.0.5", proto: "tcp", dport: 5432, dir: "ORIGINAL", states: est}, "", nil},
-		{"a builder to the mirror", "TARMAC-FORWARD", packet{in: "docker0", out: "docker0", dst: "172.17.0.9", proto: "tcp", dport: 5051, dir: "ORIGINAL", states: []string{"NEW", "DNAT"}}, "", nil},
+		{"a builder to the mirror", "TARMAC-FORWARD", packet{in: "br-tm-builds", out: "br-m1", dst: "172.20.0.9", proto: "tcp", dport: 5051, dir: "ORIGINAL", states: []string{"NEW", "DNAT"}}, "", nil},
 		{"not from a container", "TARMAC-FORWARD", packet{in: "eth0", out: "br-a1", dst: "192.168.64.1", proto: "tcp", dport: 80, dir: "ORIGINAL", states: nw}, "", nil},
 		{"an established connection to the node's API", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "tcp", dport: 8080, dir: "ORIGINAL", states: est}, "REJECT", nil},
 		{"a reply to the node's health check", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "tcp", dport: 51000, dir: "REPLY", states: est}, "", node},
 		{"the storage relay from the storage network", "TARMAC-INPUT", packet{in: storageBridge, dst: "172.30.0.1", proto: "tcp", dport: storageRelayPort, dir: "ORIGINAL", states: nw}, "", nil},
 		{"the storage relay from elsewhere", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "tcp", dport: storageRelayPort, dir: "ORIGINAL", states: nw}, "REJECT", nil},
 		{"the node's DNS", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "udp", dport: 53, dir: "ORIGINAL", states: nw}, "", nil},
+		// Only the builders' network reaches the mirrors.
+		{"another container to the mirror", "TARMAC-FORWARD", packet{in: "docker0", out: "br-m1", dst: "172.20.0.9", proto: "tcp", dport: 5051, dir: "ORIGINAL", states: []string{"NEW", "DNAT"}}, "REJECT", nil},
+		{"another container to the mirror on the node", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "tcp", dport: 5051, dir: "ORIGINAL", states: nw}, "REJECT", nil},
+		{"a builder to the mirror on the node", "TARMAC-INPUT", packet{in: "br-tm-builds", dst: "172.29.0.1", proto: "tcp", dport: 5051, dir: "ORIGINAL", states: nw}, "", nil},
+		// The node's own bridge to its network (br-lan) isn't a container network: what
+		// containers send out through it is checked, the host's own traffic isn't.
+		{"a container to the relay host beyond the uplink bridge", "TARMAC-FORWARD", packet{in: "br-a1", out: "br-lan", dst: "192.168.64.1", proto: "tcp", dport: 15050, dir: "ORIGINAL", states: nw}, "REJECT", nil},
+		{"a container to the node's network beyond the uplink bridge", "TARMAC-FORWARD", packet{in: "br-a1", out: "br-lan", dst: "192.168.5.20", proto: "tcp", dport: 22, dir: "ORIGINAL", states: nw}, "REJECT", nil},
+		{"a container to the internet through the uplink bridge", "TARMAC-FORWARD", packet{in: "br-a1", out: "br-lan", dst: "1.1.1.1", proto: "tcp", dport: 443, dir: "ORIGINAL", states: nw}, "", nil},
+		{"SSH to the node from its network on the uplink bridge", "TARMAC-INPUT", packet{in: "br-lan", dst: "192.168.5.15", proto: "tcp", dport: 22, dir: "ORIGINAL", states: nw}, "", nil},
+		{"the network's traffic routed through the node", "TARMAC-FORWARD", packet{in: "br-lan", out: "eth1", dst: "10.0.0.5", proto: "tcp", dport: 22, dir: "ORIGINAL", states: nw}, "", nil},
 	} {
 		began := packet{in: c.pkt.in, proto: c.pkt.proto, syn: true}
 		if c.began != nil {
@@ -334,10 +361,57 @@ func TestEgressRules(t *testing.T) {
 	if got := verdict(t, rules, "TARMAC-SPOOF", &forged); got != "DROP" || forged.marked {
 		t.Errorf("a forged packet: %q (marked %v), want it dropped unmarked", got, forged.marked)
 	}
+	// The uplink bridge isn't reverse-path checked as a container network would be.
+	lan := packet{in: "br-lan", proto: "udp", spoofed: true, states: nw}
+	if got := verdict(t, rules, "TARMAC-SPOOF", &lan); got != "" {
+		t.Errorf("a packet on the uplink bridge: %q, want it left alone", got)
+	}
 	// Only a connection's first packet marks it.
 	late := packet{proto: "tcp", syn: true, states: est}
 	if verdict(t, rules, "TARMAC-MARK", &late); late.marked {
 		t.Error("an established connection was marked")
+	}
+}
+
+// TestDockerIfaces tells Docker's interfaces from the host's own, as the script's awk
+// does: an uplink bridge named br-* is the host's.
+func TestDockerIfaces(t *testing.T) {
+	awk, err := exec.LookPath("awk")
+	if err != nil {
+		t.Skip("no awk")
+	}
+	in := "docker0\ndocker_gwbridge\nbr-0123456789ab\nbr-tm-storage\nbr-tm-builds\nbr-lan\nbr-ex\nbr-0123456789abc\neth0\nveth12ab\n"
+	cmd := exec.Command(awk, fmt.Sprintf(`$1~/%s/`, dockerIfaceRE))
+	cmd.Stdin = strings.NewReader(in)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "docker0 docker_gwbridge br-0123456789ab br-tm-storage br-tm-builds"
+	if got := strings.Join(strings.Fields(string(out)), " "); got != want {
+		t.Errorf("Docker's interfaces: %q, want %q", got, want)
+	}
+}
+
+// TestCgroupUnit finds the systemd unit dockerd runs in, from its cgroup file (v2 or
+// v1), and nothing for a process outside one.
+func TestCgroupUnit(t *testing.T) {
+	sed, err := exec.LookPath("sed")
+	if err != nil {
+		t.Skip("no sed")
+	}
+	for in, want := range map[string]string{
+		"0::/system.slice/snap.docker.dockerd.service\n":                                      "snap.docker.dockerd.service",
+		"12:pids:/system.slice/docker.service\n1:name=systemd:/system.slice/docker.service\n": "docker.service",
+		"0::/user.slice/user-1000.slice/session-2.scope\n":                                    "",
+		"0::/system.slice/x\\x2ddocker.service\n":                                             "",
+	} {
+		cmd := exec.Command(sed, "-n", cgroupUnitSed)
+		cmd.Stdin = strings.NewReader(in)
+		out, err := cmd.Output()
+		if got := strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0]); err != nil || got != want {
+			t.Errorf("%q: %q (%v), want %q", in, got, err, want)
+		}
 	}
 }
 
@@ -356,6 +430,69 @@ func TestPolicyCIDR(t *testing.T) {
 	}
 }
 
+// TestVerifyDigests runs the check's digest step on a node whose policy is saved, in
+// effect but not saved, and out of date.
+func TestVerifyDigests(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	p := egressPolicy{Deny: []string{"169.254.0.0/16"}}
+	v := p.verifyScript()
+	step := v[strings.Index(v, "if ! [ "):strings.Index(v, "iptables -w -C INPUT")]
+	dir := t.TempDir()
+	step = strings.NewReplacer(policySum, dir+"/sum", policyApplied, dir+"/applied").Replace(step)
+	for _, c := range []struct{ sum, applied, want string }{
+		{p.digest(), p.digest(), ""},
+		{"old", p.digest(), ", " + policyUnsaved},
+		{"", p.digest(), ", " + policyUnsaved},
+		{"old", "old", ", the current policy"},
+		{"", "", ", the current policy"},
+	} {
+		os.Remove(dir + "/sum")
+		os.Remove(dir + "/applied")
+		if c.sum != "" {
+			os.WriteFile(dir+"/sum", []byte(c.sum+"\n"), 0o644)
+		}
+		if c.applied != "" {
+			os.WriteFile(dir+"/applied", []byte(c.applied+"\n"), 0o644)
+		}
+		out, err := exec.Command(sh, "-c", `missing=""`+"\n"+step+`printf %s "$missing"`).CombinedOutput()
+		if err != nil || string(out) != c.want {
+			t.Errorf("sum %q, applied %q: %q (%v), want %q", c.sum, c.applied, out, err, c.want)
+		}
+	}
+	// The script notes the policy as applied before saving it, and saved last.
+	s := p.script()
+	if a, k, d := strings.Index(s, "> "+policyApplied), strings.Index(s, "exit 4"), strings.Index(s, "> "+policySum); a < 0 || a > k || d < k {
+		t.Error("the applied digest isn't written before the policy is saved, or the saved one after")
+	}
+}
+
+// TestFirstMark marks connections already open only while TARMAC-MARK marks nothing yet:
+// a chain an apply left empty still counts as new.
+func TestFirstMark(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	first, _, _ := strings.Cut(policyMarkFirst, "\n")
+	for listing, want := range map[string]string{
+		"":                 "1", // no chain
+		"-N TARMAC-MARK\n": "1", // left empty
+		"-N TARMAC-MARK\n-A TARMAC-MARK -j CONNMARK --set-xmark " + policyConnMark + "\n": "0",
+	} {
+		script := fmt.Sprintf("iptables() { printf %%s %q; }\n%s\necho $firstmark", listing, first)
+		out, err := exec.Command(sh, "-c", script).CombinedOutput()
+		if got := strings.TrimSpace(string(out)); err != nil || got != want {
+			t.Errorf("chain %q: firstmark %q (%v), want %s", listing, got, err, want)
+		}
+	}
+	if !strings.Contains(policyMarkExisting, `for g in $ctrgws; do conntrack -U -p tcp -s "$g" -m `+policyConnMark) {
+		t.Error("the userland proxy's connections to containers aren't marked")
+	}
+}
+
 // TestVerifyScript checks what the check looks for: the policy wanted now, every jump
 // and rule, and a boot-time unit (missing on a node with neither systemd nor OpenRC).
 func TestVerifyScript(t *testing.T) {
@@ -365,7 +502,11 @@ func TestVerifyScript(t *testing.T) {
 		"-t mangle -C PREROUTING -j TARMAC-MARK", "-t mangle -C OUTPUT -j TARMAC-MARK", "iptables -w -t mangle -S",
 		"grep -c '^-A TARMAC-' " + policyRules, "is-enabled --quiet " + policyUnit, "exit 5",
 		`[ "$(cat ` + policySum + ` 2>/dev/null)" = "` + p.digest() + `" ]`,
-		"else\n  missing=\"$missing, a boot-time unit"} {
+		"else\n  missing=\"$missing, a boot-time unit",
+		// Docker, whatever its unit's name, needs the boot-time unit; OpenRC starts it at boot.
+		`systemctl show -p Requires --value "$dunit" 2>/dev/null | grep -qw ` + policyUnit + ".service",
+		"rc-update show boot 2>/dev/null | grep -qw " + policyUnit,
+		"grep -qs '^rc_need=.*" + policyUnit + "' /etc/conf.d/docker"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("verify script lacks %q", want)
 		}
@@ -555,5 +696,58 @@ func TestPushedDigest(t *testing.T) {
 	}
 	if got := pushedDigest(`not json`, ref); got != "" {
 		t.Errorf("bad output gave %q", got)
+	}
+}
+
+// TestOnlyNotKept leaves a node whose policy can't be kept across a reboot to the next
+// apply, unless the check finds rules or jumps missing too, or the policy changed.
+func TestOnlyNotKept(t *testing.T) {
+	p := &networkPolicies{state: map[string]policyState{}, kicks: make(chan string, 1)}
+	unkept := errTest("exit status 5: missing: " + policyUnsaved + ", a boot-time unit (neither systemd nor OpenRC is here)")
+	if p.onlyNotKept("n", unkept) {
+		t.Error("skipped re-applying before any apply failed")
+	}
+	p.record("n", true, errTest(policyNotKept+" neither systemd nor OpenRC is here to restore it after a reboot"))
+	if !p.onlyNotKept("n", unkept) {
+		t.Error("re-applies every minute on a node with no boot-time unit")
+	}
+	if !p.onlyNotKept("n", errTest("missing: "+policyUnsaved+", Docker's systemd unit")) {
+		t.Error("re-applies every minute on a node whose Docker unit isn't found")
+	}
+	if p.onlyNotKept("n", errTest("missing: "+policyUnsaved+", the INPUT jump, a boot-time unit (neither systemd nor OpenRC is here)")) {
+		t.Error("a missing jump wasn't re-applied")
+	}
+	if p.onlyNotKept("n", errTest("missing: the current policy, a boot-time unit (neither systemd nor OpenRC is here)")) {
+		t.Error("a changed policy waits for the next apply on a node that can't keep it")
+	}
+	p.record("n", true, errTest("iptables-restore isn't installed"))
+	if p.onlyNotKept("n", unkept) {
+		t.Error("skipped re-applying after another failure")
+	}
+}
+
+// TestStoragePendingStatus shows archiving databases left off a node's storage network
+// in its policy status.
+func TestStoragePendingStatus(t *testing.T) {
+	p := &networkPolicies{state: map[string]policyState{}, kicks: make(chan string, 1)}
+	p.record("pending-node", true, nil)
+	storagePending.Store("pending-node", 2)
+	defer storagePending.Delete("pending-node")
+	if got := p.status("pending-node"); !strings.HasPrefix(got, "in place, but 2 archiving") {
+		t.Errorf("status = %q", got)
+	}
+	storagePending.Store("pending-node", 0)
+	if got := p.status("pending-node"); got != "ok" {
+		t.Errorf("status once moved = %q", got)
+	}
+}
+
+// TestRegistryRelaySpec names the relay's target and image, so either changing
+// replaces it.
+func TestRegistryRelaySpec(t *testing.T) {
+	pinned := "alpine/socat:1.8.0.1@sha256:" + strings.Repeat("ab", 32)
+	a, b := registryRelaySpec("127.0.0.1:15051", registryRelayImage), registryRelaySpec("127.0.0.1:15051", pinned)
+	if a == b || !strings.Contains(b, pinned) || !strings.HasPrefix(a, "127.0.0.1:15051 ") {
+		t.Errorf("specs %q, %q", a, b)
 	}
 }

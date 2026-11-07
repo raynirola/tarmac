@@ -71,12 +71,13 @@ func (s *server) takeBaseBackup(ctx context.Context, svc Service) error {
 	return nil
 }
 
-// runPITRBackups takes each archiving database's daily base backup. It never returns.
+// runPITRBackups takes each archiving database's daily base backup, outside suspended
+// workspaces. It never returns.
 func (s *server) runPITRBackups() {
 	for range time.Tick(10 * time.Minute) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
-		rows, err := s.db.Query(ctx, `SELECT id FROM services WHERE pitr AND status = 'ready' AND container <> ''
-			AND (pitr_base_backup_at IS NULL OR pitr_base_backup_at < now() - $1::interval)`, pitrBackupEvery.String())
+		rows, err := s.db.Query(ctx, `SELECT s.id FROM services s WHERE s.pitr AND s.status = 'ready' AND s.container <> ''
+			AND (s.pitr_base_backup_at IS NULL OR s.pitr_base_backup_at < now() - $1::interval) AND `+activeServiceSQL, pitrBackupEvery.String())
 		var ids []string
 		if err == nil {
 			var id string

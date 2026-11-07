@@ -12,8 +12,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -41,7 +39,7 @@ const (
 )
 
 // ServiceOp is one deployment of an engine-backed service: what tarmac did to it, why,
-// and how it went. Its log is at logPath(ID).
+// and how it went. Its log is at opLogPath(ID).
 type ServiceOp struct {
 	ID          string     `json:"id"`
 	ServiceID   string     `json:"service_id"`
@@ -139,14 +137,13 @@ func (s *server) beginOp(ctx context.Context, serviceID, kind, reason string) (c
 	if inOp(ctx) {
 		return ctx, func(error) {}
 	}
-	id := newID()
+	id := newLogID()
 	if _, err := s.db.Exec(ctx, `INSERT INTO service_ops (id, service_id, kind, reason, status) VALUES ($1, $2, $3, $4, $5)`,
 		id, serviceID, kind, reason, opRunning); err != nil {
 		slog.Error("recording a database's deployment", "service", serviceID, "kind", kind, "err", err)
 		return ctx, func(error) {}
 	}
-	os.MkdirAll(filepath.Dir(s.logPath(id)), 0o755)
-	f, err := os.OpenFile(s.logPath(id), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	f, err := createLog(s.opLogPath(id))
 	if err != nil {
 		slog.Error("opening a database deployment's log", "op", id, "err", err)
 		s.finishOp(ctx, id, err)
@@ -229,11 +226,8 @@ func (s *server) listOps(ctx context.Context, serviceID string, limit int) ([]Se
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (ServiceOp, error) { return scanOp(row) })
 }
 
-// opLogText is operation id's log as a user may see it.
-func (s *server) opLogText(id string) (string, error) {
-	b, err := readFrom(s.logPath(id), 0)
-	return legacyOpText(redactLog(string(b))), err
-}
+// opLogText is a piece of an operation's log as a user may see it.
+func opLogText(log string) string { return legacyOpText(redactLog(log)) }
 
 // legacyImage is the image a log line named before logs left it out.
 var legacyImage = regexp.MustCompile(` \(image [^)]*\)`)
@@ -280,17 +274,17 @@ func (s *server) handleGetOp(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, o)
 }
 
-// handleOpLogs returns a database deployment's log, as plain text.
+// handleOpLogs returns a page of a database deployment's log (requestedLogPage), as
+// plain text.
 func (s *server) handleOpLogs(w http.ResponseWriter, r *http.Request) {
 	o, err := s.getOp(r.Context(), r.PathValue("id"))
-	var log string
+	var page logPage
 	if err == nil {
-		log, err = s.opLogText(o.ID)
+		page, err = requestedLogPage(r, s.opLogPath(o.ID))
 	}
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	fmt.Fprint(w, log)
+	writeLogPage(w, page, opLogText)
 }

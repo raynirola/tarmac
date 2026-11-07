@@ -17,7 +17,7 @@
 <dialog class="modal" id="invite" aria-labelledby="invite-title"><form class="form" method="post" action="/workspace/invite">
   <h2 id="invite-title">Invite a member</h2>
   <label>Email<input name="email" type="email" placeholder="teammate@example.com" required></label>
-  <label>Role<select name="role"><option>developer</option><option>viewer</option><option>admin</option>{{if .IsOwner}}<option>owner</option>{{end}}</select></label>
+  <label>Role<select name="role"><option>developer</option><option>viewer</option>{{if .IsOwner}}<option>admin</option><option>owner</option>{{end}}</select></label>
   <p class="hint">Viewers read; developers deploy; admins also approve, protect, delete and manage members; owners also manage admins.</p>
   {{template "modal-actions" "Send invitation"}}</form></dialog>
 {{if .Invites}}<div class="card"><table><tr><th>Pending invitation</th><th>Role</th><th>Expires</th><th></th></tr>

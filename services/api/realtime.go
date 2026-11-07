@@ -9,7 +9,9 @@
 //
 // Topics: deployment:<id>, deploy-logs:<id>, service:<id>, service-logs:<id>,
 // environment:<id>, run:<id>, run-logs:<id>. Each is authorized when subscribed, with the
-// same workspace visibility as reads.
+// same workspace visibility as reads. The stream itself is rechecked (live.go): before
+// each subscription, periodically and on revocation; when its session, token or
+// membership is gone, it's closed with status 1008 and the reason.
 //
 // State changes come from Postgres (a trigger notifies tarmac_changes on every status or
 // error change, whatever code made it); log lines come from NATS, published by whichever
@@ -27,6 +29,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -54,6 +57,25 @@ type streamMsg struct {
 type logChunk struct {
 	Offset int64  `json:"offset"`
 	Text   string `json:"text"`
+}
+
+// maxSubscriptions is how many topics one stream may follow at once:
+// TARMAC_STREAM_MAX_SUBSCRIPTIONS, 200 by default.
+var maxSubscriptions = func() int {
+	n, err := strconv.Atoi(env("TARMAC_STREAM_MAX_SUBSCRIPTIONS", "200"))
+	if err != nil || n < 1 {
+		return 200
+	}
+	return n
+}()
+
+// subscribeWithin subscribes the client to topic (subscribe), unless it already follows
+// as many topics as a stream may. The caller holds c.subsMu.
+func (s *server) subscribeWithin(c *streamClient, topic string, offset int64) error {
+	if len(c.subs) >= maxSubscriptions {
+		return &apiError{http.StatusTooManyRequests, "this stream follows too many topics; unsubscribe from some first"}
+	}
+	return s.subscribe(c, topic, offset)
 }
 
 // subscribe authorizes a topic for the client and starts it: the current state, or the
@@ -131,7 +153,7 @@ func (s *server) subscribeLogs(c *streamClient, topic, kind, id string, offset i
 		if _, err := s.getDeployment(ctx, id); err != nil {
 			return notFoundf("no deployment %s", id)
 		}
-		return s.followFile(c, topic, deployLogSubject(id), s.logPath(id), offset)
+		return s.followFile(c, topic, deployLogSubject(id), s.deployLogPath(id), offset)
 	case "run-logs":
 		if _, err := s.getRun(ctx, id); err != nil {
 			return notFoundf("no run %s", id)
@@ -141,7 +163,7 @@ func (s *server) subscribeLogs(c *streamClient, topic, kind, id string, offset i
 		if _, err := s.getOp(ctx, id); err != nil {
 			return notFoundf("no deployment %s", id)
 		}
-		return s.followFile(c, topic, opLogSubject(id), s.logPath(id), offset)
+		return s.followFile(c, topic, opLogSubject(id), s.opLogPath(id), offset)
 	default: // service-logs
 		if _, err := s.serviceByID(ctx, id); err != nil {
 			return notFoundf("no service %s", id)
@@ -158,10 +180,13 @@ func (s *server) subscribeLogs(c *streamClient, topic, kind, id string, offset i
 }
 
 // followFile sends a log file from offset, then its live chunks. It subscribes first and
-// holds live chunks until the file is read, then forwards only what's past it.
+// holds live chunks until the file is read, then forwards only what's past it. Each
+// piece is redacted with the start of the line it begins in (before), so neither a
+// client's offset nor a line written in pieces gets part of a line past redaction.
 func (s *server) followFile(c *streamClient, topic, subject, path string, offset int64) error {
 	var mu sync.Mutex
 	var held []logChunk
+	var before string // the start of the line the next piece begins in
 	sent := int64(-1) // until the file is read, live chunks are held
 	forward := func(ch logChunk) {
 		end := ch.Offset + int64(len(ch.Text))
@@ -171,8 +196,11 @@ func (s *server) followFile(c *streamClient, topic, subject, path string, offset
 		if ch.Offset < sent { // partly read: just the rest
 			ch.Text, ch.Offset = ch.Text[sent-ch.Offset:], sent
 		}
-		sendLog(c, topic, ch.Offset, ch.Text)
-		sent = end
+		if ch.Offset != sent { // a gap: the line it starts in is in the file
+			before, _ = lineBeforeIn(path, ch.Offset)
+		}
+		sendLog(c, topic, ch.Offset, before, ch.Text)
+		before, sent = lineAfter(before, ch.Text), end
 	}
 	sub, err := s.nc.Subscribe(subject, func(m *nats.Msg) {
 		var ch logChunk
@@ -191,15 +219,21 @@ func (s *server) followFile(c *streamClient, topic, subject, path string, offset
 		return err
 	}
 	c.subs[topic] = func() { sub.Unsubscribe() }
-	b, err := readFrom(path, max(offset, 0))
+	o := max(offset, 0)
+	b, err := readFrom(path, o)
+	if err != nil {
+		return err
+	}
+	start, err := lineBeforeIn(path, o)
 	if err != nil {
 		return err
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	o := max(offset, 0)
+	before = start
 	if len(b) > 0 {
-		sendLog(c, topic, o, string(b))
+		sendLog(c, topic, o, before, string(b))
+		before = lineAfter(before, string(b))
 	}
 	sent = o + int64(len(b))
 	for _, ch := range held {
@@ -208,12 +242,13 @@ func (s *server) followFile(c *streamClient, topic, subject, path string, offset
 	return nil
 }
 
-// sendLog sends a piece of a log file that starts at offset, with internal detail hidden
-// as the dashboard hides it (redactLog). The offset sent is moved by however much that
-// changed the text's length, so offset plus length is still where the piece ends in the
-// file, which is where a client resumes from.
-func sendLog(c *streamClient, topic string, offset int64, text string) {
-	shown := redactLog(text)
+// sendLog sends a piece of a log file that starts at offset, after before in its line,
+// with internal detail hidden as the dashboard hides it (redactLog, the first line judged
+// whole). The offset sent is moved by however much that changed the text's length, so
+// offset plus length is still where the piece ends in the file, which is where a client
+// resumes from.
+func sendLog(c *streamClient, topic string, offset int64, before, text string) {
+	shown := redactLog(redactFirstLine(before, text))
 	o := offset + int64(len(text)) - int64(len(shown))
 	c.send(streamMsg{Topic: topic, Type: "log", Offset: &o, Text: shown})
 }
@@ -230,6 +265,16 @@ type streamRequest struct {
 // closes it: requests are read in the background while messages are written, with a
 // ping every 25 seconds. Its subscriptions end with it.
 func (s *server) handleStream(w http.ResponseWriter, r *http.Request) {
+	live, ctx, release, err := s.openLive(r.Context(), liveStream, roleViewer)
+	if errors.Is(err, errTooManyLive) && r.Header.Get("Origin") != "" {
+		refuseBrowserStream(w, r, err)
+		return
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	defer release()
 	// Accept checks Origin against the request's host, so other sites can't open a
 	// stream with a user's cookie; the CLI sends no Origin.
 	conn, err := websocket.Accept(w, r, nil)
@@ -237,9 +282,9 @@ func (s *server) handleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.CloseNow()
-	ctx, cancel := context.WithCancel(r.Context())
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	c := &streamClient{ctx: ctx, out: make(chan streamMsg, outboxSize), subs: map[string]func(){}}
+	c := &streamClient{ctx: ctx, live: live, out: make(chan streamMsg, outboxSize), subs: map[string]func(){}}
 	defer func() {
 		c.subsMu.Lock()
 		for _, unsub := range c.subs {
@@ -255,11 +300,29 @@ func (s *server) handleStream(w http.ResponseWriter, r *http.Request) {
 	writeStream(ctx, conn, c)
 }
 
+// streamTooMany is the close code that tells a browser its user holds too many streams.
+// Unlike a 429 (which a browser's WebSocket can't see), the page knows not to reload for
+// it, but to wait and try again (live.js).
+const streamTooMany websocket.StatusCode = 4429
+
+// refuseBrowserStream answers a browser's stream over its user's limit: it accepts the
+// upgrade (Accept still checks Origin) and closes it at once with streamTooMany and why.
+func refuseBrowserStream(w http.ResponseWriter, r *http.Request, why error) {
+	conn, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	conn.Close(streamTooMany, why.Error())
+}
+
 // readStreamRequests applies the client's subscribe and unsubscribe requests until
-// reading fails or ctx ends. A refused subscription is reported on its topic.
+// reading fails (conn closes) or a recheck finds the stream revoked. A refused
+// subscription is reported on its topic.
 func (s *server) readStreamRequests(ctx context.Context, conn *websocket.Conn, c *streamClient) {
 	for {
-		_, b, err := conn.Read(ctx)
+		// Reads end when conn closes, not with ctx: a read cut off by ctx would drop the
+		// connection before writeStream could say why it's closing.
+		_, b, err := conn.Read(context.WithoutCancel(ctx))
 		if err != nil {
 			return
 		}
@@ -274,7 +337,11 @@ func (s *server) readStreamRequests(ctx context.Context, conn *websocket.Conn, c
 		}
 		if t := req.Subscribe; t != "" {
 			c.drop(t) // resubscribing (e.g. after lagging) starts over
-			if err := s.subscribe(c, t, req.Offset); err != nil {
+			if s.recheckBeforeUse(ctx, c.live) != nil {
+				c.subsMu.Unlock()
+				return // closed: the writer tells the client why
+			}
+			if err := s.subscribeWithin(c, t, req.Offset); err != nil {
 				msg := err.Error()
 				var ae *apiError
 				if !errors.As(err, &ae) {
@@ -297,6 +364,10 @@ func writeStream(ctx context.Context, conn *websocket.Conn, c *streamClient) {
 	for {
 		select {
 		case <-ctx.Done():
+			if reason := liveCloseReason(ctx); reason != "" {
+				conn.Close(websocket.StatusPolicyViolation, reason)
+				return
+			}
 			conn.Close(websocket.StatusNormalClosure, "")
 			return
 		case m := <-c.out:

@@ -35,20 +35,28 @@ type server struct {
 	consoleOut      sync.Map           // token → consoleResult, shown once on the dashboard
 	store           objectStore
 	logins          *loginLimiter
-	verifyMails     *windowLimiter // confirmation emails asked for, per client IP
+	authLimits      *authLimits    // attempts per client address and per account (auth_limits.go)
+	verifyMails     *windowLimiter // confirmation emails asked for, per client network
+	otherMails      *windowLimiter // invitation and reset emails asked for, per client network
+	invites         inviteLimits   // invitation emails per inviter and per workspace
+	gitClone        gitCloneLimits // dashboard Git deploys (git_clone.go)
 	mail            mailer
 	keys            *keyring      // encryption at rest (crypto.go)
 	github          *githubApp    // nil unless the GitHub App is configured
 	oauthStates     sync.Map      // nonce → oauthState, for GitHub sign-in and connection flows
 	recoveries      sync.Map      // service ID → recovery: databases being restored to a point in time
 	hub             *streamHub    // WebSocket subscribers (realtime.go)
+	live            *liveRegistry // open streams, terminals, shells and tunnels (live.go)
 	dashboardURL    string        // where invitation links point
 	sourceRetention time.Duration // source archives older than this are deleted
+	logRetention    time.Duration // deployment, operation and run logs older than this are deleted (logfiles.go)
 	tunnelPID       atomic.Int64  // the SSH tunnel's process, stopped on exit (tunnel.go)
 	wakes           sync.Map      // service ID → *wakeCall: wake-ups in progress (scaling.go)
 	wokeAt          sync.Map      // service ID → time.Time it last woke
 	apiPatterns     []string      // registered routes (openapi.go)
 	branchErrors    sync.Map      // service ID → why its branch data wasn't copied (branch.go)
+	suspensionSweep sync.Mutex    // one stop of suspended workspaces at a time (suspend.go)
+	previewSweep    sync.Mutex    // one removal of previews' copied secrets at a time
 }
 
 // openPlatformDB connects to Postgres (DATABASE_URL), takes the single-instance lock
@@ -103,9 +111,12 @@ func newServer(db *pgxpool.Pool, nc *nats.Conn, routes jetstream.KeyValue) *serv
 		railpack:     env("RAILPACK_BIN", ".tools/bin/railpack"),
 		logins:       &loginLimiter{fails: map[string][]time.Time{}},
 		verifyMails:  newWindowLimiter(verifyMailsPerIP, time.Hour),
+		authLimits:   newAuthLimits(),
+		otherMails:   newWindowLimiter(otherMailsPerIP, time.Hour),
 		mail:         newMailer(),
 		hub:          &streamHub{topics: map[string]map[*streamClient]bool{}},
-		dashboardURL: env("DASHBOARD_URL", "http://localhost:8080"),
+		live:         newLiveRegistry(),
+		dashboardURL: env("DASHBOARD_URL", defaultDashboardURL),
 	}
 }
 
@@ -134,8 +145,8 @@ func (s *server) setupEncryption(ctx context.Context) {
 	}
 }
 
-// loadSettings reads the GitHub App's configuration and SOURCE_RETENTION. Either
-// being invalid is fatal.
+// loadSettings reads the GitHub App's configuration, SOURCE_RETENTION and LOG_RETENTION.
+// Any being invalid is fatal.
 func (s *server) loadSettings() {
 	var err error
 	if s.github, err = loadGitHubApp(); err != nil {
@@ -143,6 +154,18 @@ func (s *server) loadSettings() {
 	}
 	if s.sourceRetention, err = time.ParseDuration(env("SOURCE_RETENTION", "720h")); err != nil {
 		fatal("SOURCE_RETENTION", err)
+	}
+	if s.logRetention, err = parseLogRetention(env("LOG_RETENTION", "2160h")); err != nil {
+		fatal("LOG_RETENTION", err)
+	}
+	if s.gitClone, err = loadGitCloneLimits(os.Getenv); err != nil {
+		fatal("Git clones", err)
+	}
+	if s.invites, err = loadInviteLimits(os.Getenv); err != nil {
+		fatal("invitations", err)
+	}
+	if env("WEBHOOK_ALLOW_PRIVATE", "") == "true" {
+		slog.Warn("WEBHOOK_ALLOW_PRIVATE is set: webhooks can reach this machine and private networks, for development only")
 	}
 }
 

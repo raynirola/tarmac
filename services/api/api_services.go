@@ -359,6 +359,7 @@ func (s *server) teardownService(ctx context.Context, svc Service) error {
 				slog.Warn("deleting a point-in-time archive", "service", svc.Name, "err", err)
 			}
 		}
+		s.removeArchiveAccounts(ctx, svc.ID)
 		return nil
 	}
 	s.cancelServiceDeploys(svc.ID)

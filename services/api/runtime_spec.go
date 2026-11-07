@@ -32,17 +32,25 @@ type containerCreate struct {
 	NetworkingConfig *networkingConfig `json:",omitempty"`
 }
 
-// hostConfig is how a container is wired to its host: mounts, network, ports, restarts
-// and limits.
+// hostConfig is how a container is wired to its host: mounts, network, ports, restarts,
+// limits and its log.
 type hostConfig struct {
 	Binds         []string                 `json:",omitempty"`
 	NetworkMode   string                   `json:",omitempty"`
 	PortBindings  map[string][]portBinding `json:",omitempty"`
 	RestartPolicy struct{ Name string }
-	NanoCpus      int64    `json:",omitempty"`
-	Memory        int64    `json:",omitempty"`
-	MemorySwap    int64    `json:",omitempty"`
-	ExtraHosts    []string `json:",omitempty"`
+	NanoCpus      int64      `json:",omitempty"`
+	Memory        int64      `json:",omitempty"`
+	MemorySwap    int64      `json:",omitempty"`
+	PidsLimit     int64      `json:",omitempty"`
+	LogConfig     *logConfig `json:",omitempty"`
+	ExtraHosts    []string   `json:",omitempty"`
+}
+
+// logConfig is a container's log driver and its options.
+type logConfig struct {
+	Type   string
+	Config map[string]string
 }
 
 // networkingConfig is the network a container joins at creation, and its aliases there.
@@ -106,11 +114,24 @@ func (spec InstanceSpec) create() (containerCreate, error) {
 	}
 	h.NanoCpus, h.Memory = spec.limits()
 	h.MemorySwap = h.Memory // no swap: a limit is a limit
+	h.PidsLimit = containerPidsLimit()
+	h.LogConfig = &logConfig{Type: "json-file", Config: containerLogOpts()}
 	h.ExtraHosts = spec.ExtraHosts
 	if !spec.NoRestart {
 		h.RestartPolicy.Name = "unless-stopped"
 	}
 	return c, nil
+}
+
+// capArgs are docker run's flags for the caps every tenant container gets: its PIDs
+// limit and its log's rotation (runtime_caps.go).
+func capArgs() []string {
+	var args []string
+	if n := containerPidsLimit(); n > 0 {
+		args = append(args, "--pids-limit", strconv.FormatInt(n, 10))
+	}
+	opts := containerLogOpts()
+	return append(args, "--log-driver", "json-file", "--log-opt", "max-size="+opts["max-size"], "--log-opt", "max-file="+opts["max-file"])
 }
 
 // envFile reads an env file as docker run --env-file does (KEY=value per line; # starts a
@@ -189,6 +210,7 @@ func (spec InstanceSpec) args() []string {
 		m := strconv.Itoa(spec.MemoryMB) + "m"
 		args = append(args, "--memory", m, "--memory-swap", m) // no swap: a limit is a limit
 	}
+	args = append(args, capArgs()...)
 	for _, h := range spec.ExtraHosts {
 		args = append(args, "--add-host", h)
 	}

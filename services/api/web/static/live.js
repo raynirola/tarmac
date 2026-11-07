@@ -3,8 +3,25 @@
   const topics = (document.body.dataset.topics || "").split(/\s+/).filter(Boolean);
   if (!topics.length) return;
   const reloadSoon = (ms) => setTimeout(() => location.reload(), ms);
-  const fallback = () => { if (document.body.dataset.live === "1") reloadSoon(2000); };
+  const inProgress = document.body.dataset.live === "1";
+
+  // How long to wait before trying again after a stream that didn't open, doubling each
+  // time (kept across this tab's reloads) up to a cap, and forgotten once one opens.
+  const backoffKey = "liveBackoff";
+  const backoff = {
+    next(first, cap) {
+      let ms = 0;
+      try { ms = Number(sessionStorage.getItem(backoffKey)) || 0; } catch (e) {}
+      ms = ms ? Math.min(ms * 2, cap) : first;
+      try { sessionStorage.setItem(backoffKey, String(ms)); } catch (e) {}
+      return ms;
+    },
+    reset() { try { sessionStorage.removeItem(backoffKey); } catch (e) {} },
+  };
+  // No stream: a page whose work is in progress reloads now and then instead.
+  const fallback = () => { if (inProgress) reloadSoon(backoff.next(2000, 60000)); };
   if (!("WebSocket" in window)) return fallback();
+  const tooMany = 4429; // the user holds too many streams: wait, don't hammer
 
   const logs = {};
   document.querySelectorAll("[data-log]").forEach((el) => { logs[el.dataset.log] = el; });
@@ -22,13 +39,23 @@
   };
   const each = (sel, fn) => document.querySelectorAll(sel).forEach(fn);
 
-  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/v1/stream");
-  let opened = false;
+  let ws;
   const subscribeAll = () => topics.forEach((t) => ws.send(JSON.stringify({ subscribe: t, offset: offsetOf(t) })));
-  ws.onopen = () => { opened = true; subscribeAll(); };
-  ws.onclose = () => (opened ? reloadSoon(3000) : fallback()); // e.g. the API restarted: come back fresh
+  const connect = () => {
+    ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/v1/stream");
+    let opened = false;
+    ws.onopen = () => { opened = true; backoff.reset(); subscribeAll(); };
+    ws.onclose = (ev) => {
+      if (ev.code === tooMany) {
+        // Try again later: a page in progress reloads, for what changed meanwhile.
+        return setTimeout(inProgress ? () => location.reload() : connect, backoff.next(5000, 120000));
+      }
+      opened ? reloadSoon(3000) : fallback(); // e.g. the API restarted: come back fresh
+    };
+    ws.onmessage = onMessage;
+  };
 
-  ws.onmessage = (ev) => {
+  const onMessage = (ev) => {
     const m = JSON.parse(ev.data);
     if (m.type === "lagged") return subscribeAll();
     if (m.type === "log") {
@@ -63,4 +90,5 @@
       if (!known && m.topic.startsWith("service:") && document.querySelector('[data-tab="deployments"]')) reloadSoon(300);
     }
   };
+  connect();
 })();

@@ -23,12 +23,12 @@ type router struct {
 	patterns []string // every route, for the OpenAPI document
 }
 
-// HandleFunc registers h for pattern, wrapped with authentication and auditing, and
+// HandleFunc registers h for pattern, wrapped with rate limiting, authentication and auditing, and
 // records the pattern for the OpenAPI document.
 func (rt *router) HandleFunc(pattern string, h http.HandlerFunc) {
 	rt.patterns = append(rt.patterns, pattern)
 	rt.s.apiPatterns = rt.patterns
-	rt.mux.HandleFunc(pattern, rt.s.protect(pattern, rt.s.audited(pattern, h)))
+	rt.mux.HandleFunc(pattern, rt.s.throttle(pattern, rt.s.protect(pattern, rt.s.audited(pattern, h))))
 }
 
 // auditActions are readable names for changes, by route; anything missing is logged by
@@ -90,6 +90,10 @@ var auditActions = map[string]string{
 	"POST /v1/tokens":        "token.create",
 	"DELETE /v1/tokens/{id}": "token.revoke",
 	"POST /v1/auth/logout":   "account.logout",
+
+	// Operators
+	"POST /v1/suspended-workspaces/{workspace}/restore": "workspace.restore",
+	"DELETE /v1/suspended-workspaces/{workspace}":       "workspace.delete",
 	// Dashboard actions
 	"POST /p/{project}/{env}/{service}/restart":                   "service.restart",
 	"POST /p/{project}/{env}/{service}/redeploy":                  "deployment.redeploy",
@@ -155,6 +159,63 @@ type auditEntry struct{ details map[string]any }
 func auditNote(ctx context.Context, key string, value any) {
 	if e, ok := ctx.Value(auditKey).(*auditEntry); ok {
 		e.details[key] = value
+	}
+}
+
+// knownPrograms are the programs commandName names. Anything else may be a secret
+// pasted as a command, or a path or URL holding one, so it isn't recorded.
+var knownPrograms = wordSet(`
+	sh bash zsh ash dash fish
+	psql pg_dump pg_restore pg_dumpall pg_isready mysql mysqldump mysqladmin mariadb mariadb-dump
+	redis-cli valkey-cli mongosh mongo mongodump mongorestore sqlite3 clickhouse clickhouse-client
+	node npm npx yarn pnpm bun deno tsx ts-node python pip uv poetry ruby gem bundle bundler rails rake irb
+	php artisan composer go java cargo dotnet perl elixir mix iex erl manage.py django-admin flask
+	gunicorn uvicorn celery puma sidekiq supervisorctl
+	curl wget nc ping dig nslookup host
+	ls cat cd pwd echo env printenv export ps top htop df du free tail head less more grep find which
+	whoami id uname date sleep kill pkill rm cp mv mkdir touch chmod chown ln tar gzip gunzip unzip
+	vi vim nano sed awk sort uniq wc xargs stat file true false exit git make`)
+
+// wordSet is the set of the space-separated words in s.
+func wordSet(s string) map[string]bool {
+	m := map[string]bool{}
+	for _, w := range strings.Fields(s) {
+		m[w] = true
+	}
+	return m
+}
+
+// commandName is what the audit log records of a console or shell command: the name of
+// the program it runs, skipping leading VAR=value assignments and any directory, when
+// that's a well-known program (knownPrograms, maybe with a version, as in python3.12),
+// or "" otherwise. The rest of a command can hold secrets (connection URLs, tokens), and
+// every member can read the audit log.
+func commandName(command string) string {
+	for _, word := range strings.Fields(command) {
+		if strings.Contains(word, "=") {
+			continue
+		}
+		word = word[strings.LastIndexByte(word, '/')+1:]
+		base := strings.TrimRight(word, "0123456789.")
+		if knownPrograms[word] || knownPrograms[base] && len(word)-len(base) <= 5 {
+			return word
+		}
+		return ""
+	}
+	return ""
+}
+
+// cleanCommandNote holds an audit entry's recorded command to what commandName keeps
+// now, for entries written under looser rules: it's the program's name, or gone.
+func cleanCommandNote(details map[string]any) {
+	v, ok := details["command"]
+	if !ok {
+		return
+	}
+	if c, _ := v.(string); commandName(c) != "" {
+		details["command"] = commandName(c)
+	} else {
+		delete(details, "command")
 	}
 }
 
@@ -320,6 +381,7 @@ func (s *server) auditEvents(ctx context.Context, wsID, project string, limit in
 		var e AuditEvent
 		err := row.Scan(&e.ID, &e.Actor, &e.Via, &e.Action, &e.Target, &e.Status, &e.Details, &e.IP, &e.At)
 		e.Action = auditAction(e.Action)
+		cleanCommandNote(e.Details)
 		return e, err
 	})
 }

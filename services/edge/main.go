@@ -1,7 +1,8 @@
 // The edge router's entry point and request path: the route table it follows
-// from NATS, proxying to replicas with failover, waking sleeping apps, and the
-// access log. HTTPS certificates are in tls.go, the SOCKS dialer for remote
-// nodes in socks.go.
+// from NATS, proxying to replicas with failover, and the access log. Waking
+// sleeping apps is in wake.go, timeouts in limits.go, caps on connections and
+// requests in caps.go (who a client is in clients.go), HTTPS certificates in
+// tls.go, the SOCKS dialer for remote nodes in socks.go.
 
 package main
 
@@ -12,11 +13,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -120,6 +123,7 @@ func parseRoute(value []byte) *liveRoute {
 // remote nodes (addresses in EDGE_SOCKS_NETS, e.g. 192.168.64.0/24).
 var upstreams = func() *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.ResponseHeaderTimeout = osLimits().ResponseHeader // an app that never answers frees its connection
 	proxy := os.Getenv("EDGE_SOCKS")
 	var nets []*net.IPNet
 	for _, cidr := range strings.Split(os.Getenv("EDGE_SOCKS_NETS"), ",") {
@@ -153,7 +157,7 @@ func newProxy(target string) *httputil.ReverseProxy {
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(u)
 			r.Out.Host = r.In.Host
-			r.SetXForwarded()
+			setForwarded(r)
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			slog.Warn("upstream error", "host", r.Host, "target", target, "err", err)
@@ -201,31 +205,6 @@ func serve(rt *liveRoute, w http.ResponseWriter, r *http.Request) string {
 	r = r.WithContext(context.WithValue(r.Context(), retryKey{}, next))
 	rt.proxies[order[0]].ServeHTTP(w, r)
 	return served
-}
-
-// waker asks the API to wake sleeping apps, and holds requests until they're up.
-type waker struct {
-	nc    *nats.Conn
-	table *routeTable
-}
-
-// wakeTimeout is how long a request waits for a sleeping app to wake.
-const wakeTimeout = 90 * time.Second
-
-// wake returns the route of a woken app, or nil with the problem, for the log.
-func (wk *waker) wake(rt *liveRoute) (*liveRoute, string) {
-	msg, err := wk.nc.Request("tarmac.wake", []byte(rt.Service), wakeTimeout)
-	if err != nil {
-		return nil, "the platform didn't answer: " + err.Error()
-	}
-	if text, ok := strings.CutPrefix(string(msg.Data), "error: "); ok {
-		return nil, text
-	}
-	woken := parseRoute(msg.Data)
-	if woken == nil || woken.Sleeping || len(woken.Targets) == 0 {
-		return nil, "it has no replicas to wake"
-	}
-	return woken, ""
 }
 
 // accessLog is one request, published to "edge.access" for the API to store.
@@ -283,23 +262,44 @@ func main() {
 	domain := env("APPS_DOMAIN", "localhost")
 	t := &routeTable{routes: map[string]*liveRoute{}, suffix: "." + domain}
 	go t.follow(watcher)
-	wk := &waker{nc: nc, table: t}
-	dash := dashboardHosts(env("DASHBOARD_HOSTS", ""))
-	handler := withDashboard(dash, env("DASHBOARD_UPSTREAM", env("API_ADDR", "127.0.0.1:8080")), newHandler(t, wk, nc, domain))
-	if len(dash) > 0 {
-		slog.Info("dashboard on the local network", "hosts", env("DASHBOARD_HOSTS", ""))
+	wk := newWaker(nc, envInt(os.Getenv, "EDGE_WAKE_WAITERS", 500))
+	lim := osLimits()
+	logLimits(lim)
+	conns := newConnCaps(lim.MaxConns, lim.MaxConnsPerIP) // one count for both listeners
+	conns.grace = lim.NewConnGrace
+	reqs := newRequestCaps(lim.MaxRequests, lim.MaxRequestsPerIP, lim.MaxRequestsApp, lim.MaxRequestsAppIP)
+	tlsAddr, addr := env("EDGE_TLS_ADDR", ":443"), env("EDGE_ADDR", ":80")
+	dash := newDashboard(os.Getenv, addr, tlsAddr)
+	handler := reqs.limit(withDashboard(dash, newHandler(t, wk, nc, domain, reqs)))
+	if hosts := slices.Sorted(maps.Keys(dash.hosts)); len(hosts) > 0 && os.Getenv("EDGE_SECRET") == "" {
+		slog.Error("EDGE_SECRET is unset (scripts/env-keys.sh generates it): not serving the dashboard", "hosts", hosts)
+	} else if len(hosts) > 0 && dash.secret != "" {
+		slog.Info("dashboard through the edge (https)", "hosts", hosts)
 	}
 
-	certs, err := newCertIssuer(env("EDGE_CA_DIR", "var/edge-ca"), func(host string) bool { return t.get(host) != nil })
+	certs, err := newCertIssuer(env("EDGE_CA_DIR", "var/edge-ca"), func(host string) bool { return dash.owns(host) || t.get(host) != nil })
 	if err != nil {
 		fatal("local CA", err)
 	}
-	go serveHTTPS(env("EDGE_TLS_ADDR", ":443"), handler, certs)
+	go serveHTTPS(lim, conns, tlsAddr, handler, certs)
 
-	addr := env("EDGE_ADDR", ":80")
+	ln, err := conns.listen(addr)
+	if err != nil {
+		fatal("listen", err)
+	}
 	slog.Info("edge listening", "addr", addr, "apps", "*."+domain)
-	if err := http.ListenAndServe(addr, handler); err != nil {
+	if err := lim.newServer(addr, handler, conns).Serve(ln); err != nil {
 		fatal("serve", err)
+	}
+}
+
+// logLimits logs the caps in use, and warns when they leave too few file descriptors.
+func logLimits(lim limits) {
+	slog.Info("edge limits", "fd_limit", lim.FDLimit, "max_conns", lim.MaxConns, "max_conns_per_ip", lim.MaxConnsPerIP,
+		"max_requests", lim.MaxRequests, "max_requests_per_ip", lim.MaxRequestsPerIP, "max_requests_per_app", lim.MaxRequestsApp,
+		"max_requests_per_app_per_ip", lim.MaxRequestsAppIP, "new_conn_grace", lim.NewConnGrace, "trusted_proxies", len(trustedProxies))
+	if lim.tight() {
+		slog.Warn("EDGE_MAX_CONNS and EDGE_MAX_REQUESTS add up to most of the fd limit; the edge may run out of files", "fd_limit", lim.FDLimit)
 	}
 }
 
@@ -365,8 +365,10 @@ func natsCredentialed(urls string) bool {
 
 // newHandler serves each request from the route for its host: 404 when there's
 // none, 503 when its app is asleep and can't be woken, otherwise proxied to a
-// replica, with an access log line published to nc.
-func newHandler(t *routeTable, wk *waker, nc *nats.Conn, domain string) http.HandlerFunc {
+// replica, with an access log line published to nc. An app with as many requests
+// waiting on it as reqs allows gets 503s until some are answered (429s for one client
+// over its share of the app).
+func newHandler(t *routeTable, wk *waker, nc *nats.Conn, domain string, reqs *requestCaps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		host := strings.ToLower(r.Host)
 		if h, _, err := net.SplitHostPort(host); err == nil {
@@ -377,11 +379,24 @@ func newHandler(t *routeTable, wk *waker, nc *nats.Conn, domain string) http.Han
 			http.Error(w, fmt.Sprintf("There's no app at %s.", host), http.StatusNotFound)
 			return
 		}
+		w, done, over, ok := reqs.app(rt.Service, clientIP(r), w)
+		if !ok {
+			w.Header().Set("Retry-After", "5")
+			if shared(over) {
+				http.Error(w, "This app is busy right now. Try again in a moment.", http.StatusServiceUnavailable)
+			} else {
+				http.Error(w, "Too many requests at once to this app from your network. Try again in a moment.", http.StatusTooManyRequests)
+			}
+			return
+		}
+		defer done()
 		start := time.Now()
 		if rt.Sleeping {
-			woken, problem := wk.wake(rt)
-			if woken == nil {
-				slog.Warn("waking an app", "host", host, "problem", problem)
+			woken, err := wk.wake(r.Context(), rt)
+			if err != nil {
+				if !errors.Is(err, errWakeBusy) && r.Context().Err() == nil { // a flood or a client leaving isn't worth a line each
+					slog.Warn("waking an app", "host", host, "problem", err)
+				}
 				// The problem is for operators (it's logged above), not the app's visitors.
 				http.Error(w, "This app is asleep and couldn't be started. Try again in a moment.", http.StatusServiceUnavailable)
 				return
@@ -391,7 +406,10 @@ func newHandler(t *routeTable, wk *waker, nc *nats.Conn, domain string) http.Han
 		}
 		rec := &recorder{ResponseWriter: w}
 		target := serve(rt, rec, r)
-		client, _, _ := net.SplitHostPort(r.RemoteAddr)
+		client := ""
+		if ip := clientIP(r); ip != nil {
+			client = ip.String()
+		}
 		line, _ := json.Marshal(accessLog{
 			TS: start.UTC(), Service: rt.Service, Deployment: rt.Deployment, Host: host, Method: r.Method,
 			Path: r.URL.Path, Status: rec.status, DurationMS: float64(time.Since(start).Microseconds()) / 1000,
@@ -401,12 +419,17 @@ func newHandler(t *routeTable, wk *waker, nc *nats.Conn, domain string) http.Han
 	}
 }
 
-// serveHTTPS serves handler over TLS on addr, with certificates from certs. It
-// blocks, and exits the process if the listener fails.
-func serveHTTPS(addr string, handler http.Handler, certs *certIssuer) {
-	srv := &http.Server{Addr: addr, Handler: handler, TLSConfig: &tls.Config{GetCertificate: certs.get, MinVersion: tls.VersionTLS12}}
+// serveHTTPS serves handler over TLS on addr, within lim and conns, with certificates
+// from certs. It blocks, and exits the process if the listener fails.
+func serveHTTPS(lim limits, conns *connCaps, addr string, handler http.Handler, certs *certIssuer) {
+	srv := lim.newServer(addr, handler, conns)
+	srv.TLSConfig = &tls.Config{GetCertificate: certs.get, MinVersion: tls.VersionTLS12}
+	ln, err := conns.listen(addr)
+	if err != nil {
+		fatal("listen https", err)
+	}
 	slog.Info("edge listening (https)", "addr", addr, "ca", certs.caFile)
-	if err := srv.ListenAndServeTLS("", ""); err != nil {
+	if err := srv.ServeTLS(ln, "", ""); err != nil {
 		fatal("serve https", err)
 	}
 }

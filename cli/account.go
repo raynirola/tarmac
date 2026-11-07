@@ -1,4 +1,4 @@
-// Accounts, workspaces, members, tokens, the audit log and usage.
+// Accounts, workspaces, members, the audit log and usage. API tokens are in tokens.go.
 //
 // tarmac login stores an API token in ~/.config/tarmac/credentials.json (readable only by you);
 // TARMAC_TOKEN overrides it, e.g. in CI. Requests act in the stored workspace, or
@@ -283,8 +283,70 @@ func workspaceCmd(args []string) error {
 		}
 		fmt.Println("Now working in", args[1])
 		return nil
+	case args[0] == "suspended":
+		return suspendedCmd(args[1:])
 	}
-	return errors.New("usage: tarmac workspace [list | create <name> | use <slug>]")
+	return errors.New("usage: tarmac workspace [list | create <name> | use <slug> | suspended]")
+}
+
+// suspendedUsage is how operators use tarmac workspace suspended.
+const suspendedUsage = "usage: tarmac workspace suspended [list | restore <workspace> --owner <email> | delete <workspace> [--yes]]"
+
+// suspendedCmd, for the platform's operators, lists the suspended workspaces, restores
+// one to an owner (its services start again), or deletes one with everything in it.
+func suspendedCmd(args []string) error {
+	flags := flag.NewFlagSet("suspended", flag.ExitOnError)
+	owner := flags.String("owner", "", "email of the account that owns the restored workspace")
+	yes := flags.Bool("yes", false, "don't ask for confirmation")
+	pos := parseFlags(flags, args)
+	switch {
+	case len(pos) == 0 || pos[0] == "list":
+		return listSuspended()
+	case pos[0] == "restore" && len(pos) == 2 && *owner != "":
+		var w struct{ Slug, Name string }
+		if err := sendJSON(http.MethodPost, "/v1/suspended-workspaces/"+url.PathEscape(pos[1])+"/restore", map[string]string{"owner": *owner}, &w); err != nil {
+			return err
+		}
+		fmt.Printf("Restored %s (%s) to %s; its services are starting again.\n", w.Name, w.Slug, *owner)
+		return nil
+	case pos[0] == "delete" && len(pos) == 2:
+		if err := confirm("This deletes workspace "+pos[1]+" with every project, service and database in it.", pos[1], *yes); err != nil {
+			return err
+		}
+		if err := sendJSON(http.MethodDelete, "/v1/suspended-workspaces/"+url.PathEscape(pos[1]), nil, nil); err != nil {
+			return err
+		}
+		fmt.Println("Deleted workspace", pos[1])
+		return nil
+	}
+	return errors.New(suspendedUsage)
+}
+
+// listSuspended prints the suspended workspaces, the latest suspended first.
+func listSuspended() error {
+	var list []struct {
+		ID, Slug, Name     string
+		SuspendedAt        string `json:"suspended_at"`
+		StoppedAt          string `json:"stopped_at"`
+		Projects, Services int
+	}
+	if err := getJSON("/v1/suspended-workspaces", &list); err != nil {
+		return err
+	}
+	if len(list) == 0 {
+		fmt.Println("No suspended workspaces.")
+		return nil
+	}
+	tw := table()
+	fmt.Fprintln(tw, "WORKSPACE\tNAME\tSUSPENDED\tSTOPPED\tPROJECTS\tSERVICES")
+	for _, w := range list {
+		stopped := "not yet"
+		if w.StoppedAt != "" {
+			stopped = ago(w.StoppedAt)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%d\t%d\n", w.Slug, w.Name, ago(w.SuspendedAt), stopped, w.Projects, w.Services)
+	}
+	return tw.Flush()
 }
 
 // membersCmd lists the workspace's members and invitations, invites someone,
@@ -357,45 +419,6 @@ func joinCmd(args []string) error {
 	}
 	fmt.Printf("Joined %s as %s, and switched to it.\n", w.Name, w.Role)
 	return nil
-}
-
-// tokensCmd lists the user's API tokens, creates one (printed once), or revokes one.
-func tokensCmd(args []string) error {
-	switch {
-	case len(args) == 0 || args[0] == "list":
-		var ts []struct {
-			ID, Name, CreatedAt string
-			LastUsedAt          string `json:"last_used_at"`
-			Current             bool
-		}
-		if err := getJSON("/v1/tokens", &ts); err != nil {
-			return err
-		}
-		tw := table()
-		fmt.Fprintln(tw, "TOKEN\tNAME\tCREATED\tLAST USED")
-		for _, t := range ts {
-			name := t.Name
-			if t.Current {
-				name += " (this one)"
-			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", t.ID, name, ago(t.CreatedAt), orDash(ago(t.LastUsedAt)))
-		}
-		return tw.Flush()
-	case args[0] == "create" && len(args) >= 2:
-		var t struct{ ID, Token string }
-		if err := sendJSON(http.MethodPost, "/v1/tokens", map[string]string{"name": strings.Join(args[1:], " ")}, &t); err != nil {
-			return err
-		}
-		fmt.Printf("Created %s. It's shown once; store it as a secret, e.g. TARMAC_TOKEN in CI:\n\n  %s\n", t.ID, t.Token)
-		return nil
-	case args[0] == "revoke" && len(args) == 2:
-		if err := sendJSON(http.MethodDelete, "/v1/tokens/"+url.PathEscape(args[1]), nil, nil); err != nil {
-			return err
-		}
-		fmt.Println("Revoked", args[1])
-		return nil
-	}
-	return errors.New("usage: tarmac tokens [list | create <name> | revoke <id>]")
 }
 
 // auditCmd prints the workspace's audit log, newest first.

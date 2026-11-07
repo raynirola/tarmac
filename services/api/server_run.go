@@ -60,11 +60,14 @@ func (s *server) startBackgroundWork(ctx context.Context) {
 	go s.runAlerts()
 	go s.runDomainChecks()
 	go s.runReaper()
+	go s.runLogSweeper() // old and orphaned log files (logfiles.go)
 	go s.runBuildCleanup()
 	go s.runPITRBackups()
+	go s.runArchiveAccounts() // each archive's own storage account (pitr_storage.go)
 	go s.runFailover()
 	go s.runAutoscaler()
 	go s.runSleeper()
+	go s.runSuspensionSweep()
 	go s.watchVolumes()
 	if err := s.serveWakes(); err != nil {
 		fatal("wake-ups", err)
@@ -85,7 +88,10 @@ func (s *server) listenAndServe() {
 	addr := env("API_ADDR", "127.0.0.1:8080")
 	slog.Info("api listening", "addr", addr)
 	go watchStalls()
-	if err := http.ListenAndServe(addr, guard(watchRequests(rt.mux))); err != nil {
+	if loopbackName(urlHost(s.dashboardURL)) {
+		slog.Warn("DASHBOARD_URL is on localhost, so apps on localhost ports get the dashboard's cookies; use " + defaultDashboardURL)
+	}
+	if err := http.ListenAndServe(addr, guard(s.onDashboardHost(watchRequests(rt.mux)))); err != nil {
 		fatal("serve", err)
 	}
 }

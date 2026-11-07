@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -62,10 +63,14 @@ func githubEnvironment(svc Service) string {
 	return fmt.Sprintf("%s/%s/%s", svc.env.project.Name, svc.env.Name, svc.Name)
 }
 
-// deployCommit builds and deploys a commit to a service. A private repository's commit
-// isn't touched through an installation no admin has confirmed (checkRepoUse).
+// deployCommit builds and deploys a commit to a service. A commit isn't touched through
+// an installation another workspace has, nor a private one through an installation no
+// admin has confirmed (checkGitSource).
 func (s *server) deployCommit(ctx context.Context, svc Service, c GitCommit, rootDir, reason string) (*Deployment, error) {
-	if err := s.checkRepoUse(ctx, c.Installation, c.Repo); err != nil {
+	if err := s.refuseSuspended(ctx, svc.env.project.WorkspaceID); err != nil {
+		return nil, err
+	}
+	if err := s.checkGitSource(ctx, svc.env.project.WorkspaceID, c); err != nil {
 		slog.Warn("deploying from GitHub", "service", svc.Name, "repo", c.Repo, "sha", c.Short(), "err", err)
 		return nil, err
 	}
@@ -87,6 +92,25 @@ func (s *server) deployCommit(ctx context.Context, svc Service, c GitCommit, roo
 		return nil, err
 	}
 	return d, nil
+}
+
+// errInstallationElsewhere refuses a commit reached through a GitHub installation that
+// isn't connected to the workspace deploying it.
+var errInstallationElsewhere = &apiError{http.StatusForbidden, "this GitHub connection isn't part of this workspace any more; connect it again from the workspace page"}
+
+// checkGitSource fails unless commit c may be built in workspace wsID: its installation
+// is connected to wsID, and usable for its repository (checkRepoUse). It's checked
+// when a commit is fetched and again when its deployment runs, which may be later.
+func (s *server) checkGitSource(ctx context.Context, wsID string, c GitCommit) error {
+	var bound bool
+	if err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM github_installations WHERE id = $1 AND workspace_id = $2)`,
+		c.Installation, wsID).Scan(&bound); err != nil {
+		return err
+	}
+	if !bound {
+		return errInstallationElsewhere
+	}
+	return s.checkRepoUse(ctx, c.Installation, c.Repo)
 }
 
 // failedCommit reports a commit that couldn't even start deploying.

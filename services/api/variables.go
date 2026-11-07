@@ -69,7 +69,8 @@ func (s *server) resolveEnv(ctx context.Context, svc Service, depth int) ([]EnvV
 
 // envSources merges a service's variables by key, later sources winning: project
 // (shared) → environment → the service's own → platform. References
-// are left as they are.
+// are left as they are. A preview of a protected environment gets no secret shared
+// variables (withholdsSharedSecrets).
 func (s *server) envSources(ctx context.Context, svc Service) (map[string]EnvVar, error) {
 	byKey := map[string]EnvVar{}
 	add := func(vars map[string]string, secret map[string]bool, source string) {
@@ -90,10 +91,47 @@ func (s *server) envSources(ctx context.Context, svc Service) (map[string]EnvVar
 		if err != nil {
 			return nil, err
 		}
+		if scope.col == scopeProject && len(secret) > 0 {
+			if vars, err = s.withoutSharedSecrets(ctx, svc.env, vars, secret); err != nil {
+				return nil, err
+			}
+		}
 		add(vars, secret, scope.source)
 	}
 	add(s.platformEnv(svc), nil, "platform")
 	return byKey, nil
+}
+
+// errSharedSecretWithheld is why a preview of a protected environment can't reference
+// a secret shared variable.
+const errSharedSecretWithheld = "secret shared variables aren't given to previews of a protected environment"
+
+// withholdsSharedSecrets says whether environment e gets no secret shared variables: it
+// is a pull request preview of a protected environment, which anyone who can push a
+// branch can deploy to.
+func (s *server) withholdsSharedSecrets(ctx context.Context, e Environment) (bool, error) {
+	return s.previewOfProtected(ctx, e)
+}
+
+// withoutSharedSecrets is the project's variables vars less its secret ones, by secret,
+// if environment e withholds them (withholdsSharedSecrets); else vars.
+func (s *server) withoutSharedSecrets(ctx context.Context, e Environment, vars map[string]string, secret map[string]bool) (map[string]string, error) {
+	withheld, err := s.withholdsSharedSecrets(ctx, e)
+	if err != nil || !withheld {
+		return vars, err
+	}
+	return notSecret(vars, secret), nil
+}
+
+// notSecret is vars less the keys secret marks.
+func notSecret(vars map[string]string, secret map[string]bool) map[string]string {
+	out := make(map[string]string, len(vars))
+	for k, v := range vars {
+		if !secret[k] {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // hideSecrets blanks the values of secret variables, for showing them.
@@ -138,6 +176,13 @@ func (s *server) refValue(ctx context.Context, svc Service, name, key string, de
 			return "", errUnreadable, false
 		}
 		if v, ok := vars[key]; ok {
+			if secret[key] {
+				if withheld, err := s.withholdsSharedSecrets(ctx, svc.env); err != nil {
+					return "", errUnreadable, false
+				} else if withheld {
+					return "", errSharedSecretWithheld, false
+				}
+			}
 			return v, "", secret[key]
 		}
 		return "", "no shared variable " + key, false

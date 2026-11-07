@@ -86,6 +86,9 @@ func (r fakeRow) Scan(dest ...any) error {
 	return nil
 }
 
+// testToken is an API token to store in tests.
+var testToken = newToken{ID: "tok_1", Name: "ci", Hash: "hash", Scope: scopeFull, Expires: time.Now().Add(time.Hour)}
+
 // TestCredentialWritesNeedCurrentEpoch checks that sessions, API tokens and password
 // changes are written for an account read before it was signed out everywhere only
 // while it's still at that epoch: once it's moved on, each is refused.
@@ -95,7 +98,7 @@ func TestCredentialWritesNeedCurrentEpoch(t *testing.T) {
 		"session": func(db querier, u User) error {
 			return insertSession(ctx, db, u, "hash", time.Now().Add(time.Hour))
 		},
-		"API token": func(db querier, u User) error { return insertAPIToken(ctx, db, u, "tok_1", "ci", "hash") },
+		"API token": func(db querier, u User) error { return insertAPIToken(ctx, db, u, testToken) },
 		"password":  func(db querier, u User) error { return setPassword(ctx, db, u, "bcrypt") },
 	}
 	for name, write := range writes {
@@ -124,7 +127,7 @@ func TestCredentialWritesLockTheAccount(t *testing.T) {
 	ctx := context.Background()
 	db := &fakeAccountDB{}
 	insertSession(ctx, db, User{ID: "usr_1"}, "hash", time.Now())
-	insertAPIToken(ctx, db, User{ID: "usr_1"}, "tok_1", "ci", "hash")
+	insertAPIToken(ctx, db, User{ID: "usr_1"}, testToken)
 	for _, sql := range db.sql {
 		if !strings.Contains(sql, "FROM users WHERE id = $2 AND credentials_epoch") || !strings.HasSuffix(strings.TrimSpace(sql), "FOR SHARE") {
 			t.Errorf("credential insert doesn't check and lock the account:\n%s", sql)
@@ -213,6 +216,7 @@ func TestLeaveWorkspacesSQL(t *testing.T) {
 		"DELETE FROM github_installations WHERE workspace_id IN (SELECT id FROM suspended)",
 		"DELETE FROM notification_channels WHERE workspace_id IN (SELECT id FROM suspended)",
 		"DELETE FROM invitations WHERE workspace_id IN (SELECT id FROM suspended) AND accepted_at IS NULL",
+		"WHERE invited_by = $1 AND workspace_id IN (SELECT workspace_id FROM left_ws)", // what it sent the others stops working
 	} {
 		if !strings.Contains(leaveWorkspacesSQL, want) {
 			t.Errorf("leaveWorkspacesSQL lacks %q", want)

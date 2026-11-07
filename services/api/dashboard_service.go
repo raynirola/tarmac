@@ -338,6 +338,7 @@ func (s *server) servicePageTelemetry(r *http.Request, svc Service, logsFrom str
 	}
 	look.Go(func(d map[string]any) {
 		if rules, err := s.alertRules(r.Context(), svc.ID); err == nil {
+			maskAlertHooks(r.Context(), rules)
 			d["Alerts"] = rules
 		}
 	})
@@ -393,7 +394,9 @@ func (s *server) servicePageLogSearch(r *http.Request, svc Service, data map[str
 	}
 	q, err := parseLogQuery(r)
 	if err == nil {
-		data["LogResults"], err = s.searchLogs(r.Context(), []Service{svc}, q)
+		var next time.Time
+		data["LogResults"], next, err = s.searchLogs(r.Context(), []Service{svc}, q)
+		data["LogMore"] = !next.IsZero()
 	}
 	data["LogQuery"], data["LogSince"], data["LogStream"], data["Searched"] = q.Text, r.URL.Query().Get("since"), q.Stream, true
 	if err != nil {

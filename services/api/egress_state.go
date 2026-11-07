@@ -95,6 +95,9 @@ func (p *networkPolicies) status(id string) string {
 	case time.Since(st.At) > networkPolicyStale:
 		return fmt.Sprintf("not checked for %s", time.Since(st.At).Round(time.Minute))
 	}
+	if n := storagePendingOn(id); n > 0 {
+		return fmt.Sprintf("in place, but %d archiving database(s) aren't on the storage network yet: their archives fall behind", n)
+	}
 	return "ok"
 }
 
@@ -106,21 +109,46 @@ func (p *networkPolicies) apply(n *node) {
 }
 
 // check makes sure node n's policy is still in place (the policy wanted now, its
-// chains, the jumps to them, the boot-time unit), re-applying it if not.
+// chains, the jumps to them, the boot-time unit), re-applying it if not. On a node
+// where it can't be kept across a reboot, whose rules are all there, it's left to the
+// next apply: re-applying every minute would only fail the same way.
 func (p *networkPolicies) check(n *node) {
 	ctx, cancel := context.WithTimeout(context.Background(), networkPolicyCheckTime)
 	err := verifyNetworkPolicy(ctx, n)
 	cancel()
 	p.record(n.ID, false, err)
-	if err != nil {
+	if err != nil && !p.onlyNotKept(n.ID, err) {
 		p.apply(n)
 	}
 }
 
+// onlyNotKept says node id's last apply put the rules in place but couldn't keep them
+// across a reboot (policyNotKept), and that all the check found missing, in err, is
+// what comes of that: the policy's boot-time copy, which such an apply doesn't save
+// (policyUnsaved), and the boot-time unit and Docker's need of it. A policy that
+// changed since ("the current policy") is applied, so it takes effect within a minute
+// there too.
+func (p *networkPolicies) onlyNotKept(id string, err error) bool {
+	p.mu.Lock()
+	applyErr := p.state[id].ApplyErr
+	p.mu.Unlock()
+	_, items, ok := strings.Cut(err.Error(), "missing: ")
+	if !strings.HasPrefix(applyErr, policyNotKept) || !ok {
+		return false
+	}
+	for _, item := range strings.Split(items, ", ") {
+		if item != policyUnsaved && !strings.Contains(item, "boot-time") && !strings.HasPrefix(item, "Docker's") {
+			return false
+		}
+	}
+	return true
+}
+
 // runNetworkPolicy applies every reachable node's policy now and every
 // networkPolicyEvery, checks it every networkPolicyCheckEvery, and applies a node's
-// whenever it's kicked (it came back), then moves its archiving databases onto its
-// storage network if they aren't yet. One goroutine does it all, so a node's policy is
+// whenever it's kicked (it came back). After each apply, it moves the node's archiving
+// databases onto its storage network if they aren't yet (in the background; a move
+// that failed is tried again then). One goroutine does it all, so a node's policy is
 // never applied twice at once.
 func (s *server) runNetworkPolicy() {
 	if networkPolicyOff() {
@@ -135,7 +163,13 @@ func (s *server) runNetworkPolicy() {
 			}
 		}
 	}
-	each(nodePolicies.apply)
+	applyAll := func() {
+		each(func(n *node) {
+			nodePolicies.apply(n)
+			go s.moveToStorageNetwork(n)
+		})
+	}
+	each(nodePolicies.apply) // databases move once recovery is done (recreateForStorageNetwork)
 	apply := time.NewTicker(networkPolicyEvery)
 	defer apply.Stop()
 	check := time.NewTicker(networkPolicyCheckEvery)
@@ -143,7 +177,7 @@ func (s *server) runNetworkPolicy() {
 	for {
 		select {
 		case <-apply.C:
-			each(nodePolicies.apply)
+			applyAll()
 		case <-check.C:
 			each(nodePolicies.check)
 		case id := <-nodePolicies.kicks:
