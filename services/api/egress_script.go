@@ -7,6 +7,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"os"
@@ -19,6 +21,7 @@ import (
 const (
 	policyDir      = "/etc/tarmac"
 	policyRules    = policyDir + "/network-policy.rules"
+	policySum      = policyDir + "/network-policy.sum"
 	policyBoot     = policyDir + "/network-policy.sh"
 	policyUnit     = "tarmac-network-policy"
 	policyUnitFile = "/etc/systemd/system/" + policyUnit + ".service"
@@ -28,9 +31,24 @@ const (
 // script is the shell script that puts the policy in place on a node. It finds the
 // node's own networks, gateways and resolvers, replaces the TARMAC-* chains in one
 // iptables-restore and makes sure they're jumped to. If they changed, it drops the
-// tracked connections containers had open to what's now denied. Then it saves them,
-// with a boot-time unit that restores them before Docker starts.
+// tracked connections containers had open, through NAT, to what's now denied. Then it
+// saves them, with a boot-time unit that restores them before Docker starts, and last
+// of all the policy's digest, which the check compares with the one it's given.
 func (p egressPolicy) script() string {
+	return p.body() +
+		"printf '%s\\n' " + p.digest() + " > " + policySum + ".new && mv -f " + policySum + ".new " + policySum + "\n" +
+		`echo "in place: denied $(echo $deny $nets $gws | wc -w) destinations"` + "\n"
+}
+
+// digest identifies the policy the platform wants on a node: a hash of everything
+// that puts it in place (the node's own networks are found there, as it's applied).
+func (p egressPolicy) digest() string {
+	sum := sha256.Sum256([]byte(p.body()))
+	return hex.EncodeToString(sum[:])
+}
+
+// body is the script up to its last steps: saving the policy's digest and saying so.
+func (p egressPolicy) body() string {
 	var b strings.Builder
 	w := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
 	w("set -eu")
@@ -41,6 +59,7 @@ func (p egressPolicy) script() string {
 	w(`nets=$(ip -4 route show scope link proto kernel | awk '{d=""; for(i=1;i<NF;i++) if($i=="dev") d=$(i+1); if(d!="" && d!="lo" && d!="docker0" && d!="docker_gwbridge" && d!~/^(br-|veth|vx-)/) print $1}')`)
 	w(`ctrnets=$(ip -4 route show scope link proto kernel | awk '{d=""; for(i=1;i<NF;i++) if($i=="dev") d=$(i+1); if(d=="docker0" || d=="docker_gwbridge" || d~/^br-/) print $1}')`)
 	w(`gws=$(ip -4 route show default | awk '{for(i=1;i<NF;i++) if($i=="via") print $(i+1)}')`)
+	w(`locals=$(ip -4 -o addr show | awk '$2!="lo" && $2!="docker0" && $2!="docker_gwbridge" && $2!~/^(br-|veth|vx-)/ {split($4,a,"/"); print a[1]}')`)
 	w(`dns=$(cat /etc/resolv.conf /run/systemd/resolve/resolv.conf 2>/dev/null | awk '$1=="nameserver" && $2~/^[0-9.]+$/ && $2!~/^127\./ {print $2}' | sort -u)`)
 	w("deny=%q", strings.Join(p.Deny, " "))
 	w("rules=$(")
@@ -51,7 +70,6 @@ func (p egressPolicy) script() string {
 	w(`changed=1; if [ -f %s ] && [ "$(cat %s)" = "$rules" ]; then changed=0; fi`, policyRules, policyRules)
 	b.WriteString(policyFlush)
 	b.WriteString(policyPersist())
-	w(`echo "in place: denied $(echo $deny $nets $gws | wc -w) destinations"`)
 	return b.String()
 }
 
@@ -59,9 +77,22 @@ func (p egressPolicy) script() string {
 // Container traffic (from the bridges) is checked in the -CTR chains, where every
 // packet in a connection's original direction is: what a container itself started,
 // even a connection it opened before the rules were there. Packets in the reply
-// direction (to the node's own connections, to the edge reaching a published port)
-// pass.
+// direction pass only on connections TARMAC-MARK marked as they began: those a
+// container began (whose other direction these chains check), and those the node or
+// the outside began with a handshake (the node's own connections, the edge reaching a
+// published port). One that conntrack picked up mid-stream from the node's side (its next
+// packet after the entry went) isn't marked, so a container can't turn a connection it
+// opened itself into a reply that passes.
 func (p egressPolicy) rules(w func(string, ...any)) {
+	w("echo '*mangle'")
+	w("echo ':TARMAC-MARK - [0:0]'")
+	w("echo '-A TARMAC-MARK -m conntrack ! --ctstate NEW -j RETURN'")
+	for _, i := range containerIfaces {
+		w("echo '-A TARMAC-MARK -i %s -j CONNMARK --set-xmark %s'", i, policyConnMark)
+	}
+	w("echo '-A TARMAC-MARK -p tcp ! --syn -j RETURN'")
+	w("echo '-A TARMAC-MARK -j CONNMARK --set-xmark %s'", policyConnMark)
+	w("echo COMMIT")
 	w("echo '*filter'")
 	for _, c := range []string{"TARMAC-FORWARD", "TARMAC-FORWARD-CTR", "TARMAC-INPUT", "TARMAC-INPUT-CTR"} {
 		w("echo ':%s - [0:0]'", c)
@@ -70,7 +101,7 @@ func (p egressPolicy) rules(w func(string, ...any)) {
 	for _, i := range containerIfaces {
 		w("echo '-A TARMAC-FORWARD -i %s -j TARMAC-FORWARD-CTR'", i)
 	}
-	w("echo '-A TARMAC-FORWARD-CTR -m conntrack --ctdir REPLY -j RETURN'")
+	w("echo '-A TARMAC-FORWARD-CTR -m conntrack --ctdir REPLY -m connmark --mark %s -j RETURN'", policyConnMark)
 	w("echo '-A TARMAC-FORWARD-CTR -p icmp -m conntrack --ctstate RELATED -j RETURN'")
 	w(`for d in $dns; do echo "-A TARMAC-FORWARD-CTR -d $d -p udp --dport 53 -j RETURN"; echo "-A TARMAC-FORWARD-CTR -d $d -p tcp --dport 53 -j RETURN"; done`)
 	for _, port := range p.MirrorPorts {
@@ -89,7 +120,7 @@ func (p egressPolicy) rules(w func(string, ...any)) {
 	for _, i := range containerIfaces {
 		w("echo '-A TARMAC-INPUT -i %s -j TARMAC-INPUT-CTR'", i)
 	}
-	w("echo '-A TARMAC-INPUT-CTR -m conntrack --ctdir REPLY -j RETURN'")
+	w("echo '-A TARMAC-INPUT-CTR -m conntrack --ctdir REPLY -m connmark --mark %s -j RETURN'", policyConnMark)
 	w("echo '-A TARMAC-INPUT-CTR -p icmp -m conntrack --ctstate RELATED -j RETURN'")
 	w("echo '-A TARMAC-INPUT-CTR -p udp --dport 53 -j RETURN'")
 	w("echo '-A TARMAC-INPUT-CTR -p tcp --dport 53 -j RETURN'")
@@ -103,7 +134,12 @@ func (p egressPolicy) rules(w func(string, ...any)) {
 	w("echo COMMIT")
 }
 
-// policyJumps makes sure INPUT and DOCKER-USER jump to the policy's chains. Docker
+// policyConnMark is the conntrack mark, one bit and its mask, on connections whose
+// replies containers may send (TARMAC-MARK, in rules).
+const policyConnMark = "0x400000/0x400000"
+
+// policyJumps makes sure INPUT, DOCKER-USER and mangle's PREROUTING and OUTPUT (where
+// connections begin) jump to the policy's chains. Docker
 // keeps a DOCKER-USER chain that's already there, and jumps to it from FORWARD before
 // its own rules accept container traffic, so at boot, before Docker starts, the chain
 // is made here. A jump from FORWARD itself (where an earlier version put it) goes.
@@ -112,6 +148,8 @@ iptables -w -C DOCKER-USER -j TARMAC-FORWARD 2>/dev/null || iptables -w -I DOCKE
 iptables -w -C FORWARD -j DOCKER-USER 2>/dev/null || iptables -w -I FORWARD 1 -j DOCKER-USER
 while iptables -w -D FORWARD -j TARMAC-FORWARD 2>/dev/null; do :; done
 iptables -w -C INPUT -j TARMAC-INPUT 2>/dev/null || iptables -w -I INPUT 1 -j TARMAC-INPUT
+iptables -w -t mangle -C PREROUTING -j TARMAC-MARK 2>/dev/null || iptables -w -t mangle -I PREROUTING 1 -j TARMAC-MARK
+iptables -w -t mangle -C OUTPUT -j TARMAC-MARK 2>/dev/null || iptables -w -t mangle -I OUTPUT 1 -j TARMAC-MARK
 `
 
 // policyPersist saves the rules just applied and installs the boot-time unit that
@@ -148,14 +186,19 @@ fi
 }
 
 // policyFlush drops, when the rules changed and conntrack is installed, the tracked
-// connections from containers' networks to what's denied, so nothing a container had
-// open carries on through NAT. The rules refuse those connections' packets anyway.
+// connections from containers' networks to what's denied that go through NAT (their
+// replies come back to one of the node's own addresses), so nothing a container had
+// open carries on through it. The rules refuse those connections' packets anyway.
+// Connections to the node itself aren't NATed and are left: dropping one would only let
+// the node's next packet on it start a new entry, picked up mid-stream.
 const policyFlush = `if [ "$changed" = 1 ] && command -v conntrack >/dev/null; then
 ` + policyCIDR + `
   for s in $ctrnets; do
     for d in $deny $nets $gws; do
-      set -- $(cidr "$s") $(cidr "$d")
-      conntrack -D -s "$1" --mask-src "$2" -d "$3" --mask-dst "$4" >/dev/null 2>&1 || true
+      for l in $locals; do
+        set -- $(cidr "$s") $(cidr "$d")
+        conntrack -D -s "$1" --mask-src "$2" -d "$3" --mask-dst "$4" -q "$l" >/dev/null 2>&1 || true
+      done
     done
   done
 fi
@@ -201,17 +244,26 @@ start() { /bin/sh ` + policyBoot + `; }
 `
 
 // verifyScript checks that a node's policy is still in place: the jumps to its chains,
-// as many rules in them as were last applied, and the boot-time unit. If anything is
-// missing it says what and exits 5.
-const verifyScript = `set -u
+// as many rules in them as were last applied, the boot-time unit, and that what was
+// last applied in full is policy p (its digest). If anything is missing it says what
+// and exits 5.
+func (p egressPolicy) verifyScript() string {
+	return strings.Replace(verifyTemplate, "@DIGEST@", p.digest(), 1)
+}
+
+// verifyTemplate is verifyScript's script, @DIGEST@ standing for the policy's digest.
+const verifyTemplate = `set -u
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 missing=""
+[ "$(cat ` + policySum + ` 2>/dev/null)" = "@DIGEST@" ] || missing="$missing, the current policy"
 iptables -w -C INPUT -j TARMAC-INPUT 2>/dev/null || missing="$missing, the INPUT jump"
 iptables -w -C DOCKER-USER -j TARMAC-FORWARD 2>/dev/null || missing="$missing, the DOCKER-USER jump"
 iptables -w -C FORWARD -j DOCKER-USER 2>/dev/null || missing="$missing, the FORWARD jump"
+iptables -w -t mangle -C PREROUTING -j TARMAC-MARK 2>/dev/null || missing="$missing, the PREROUTING jump"
+iptables -w -t mangle -C OUTPUT -j TARMAC-MARK 2>/dev/null || missing="$missing, the OUTPUT jump"
 if [ -f ` + policyRules + ` ]; then
   want=$(grep -c '^-A TARMAC-' ` + policyRules + `)
-  have=$(iptables -w -S 2>/dev/null | grep -c '^-A TARMAC-')
+  have=$( (iptables -w -S; iptables -w -t mangle -S) 2>/dev/null | grep -c '^-A TARMAC-')
   [ "$want" = "$have" ] || missing="$missing, rules ($have of $want)"
 else
   missing="$missing, the saved rules"
@@ -220,6 +272,8 @@ if [ -d /run/systemd/system ] && command -v systemctl >/dev/null; then
   systemctl is-enabled --quiet ` + policyUnit + `.service 2>/dev/null || missing="$missing, the boot-time unit"
 elif command -v rc-update >/dev/null; then
   [ -x ` + policyInitFile + ` ] || missing="$missing, the boot-time service"
+else
+  missing="$missing, a boot-time unit (neither systemd nor OpenRC is here)"
 fi
 if [ -n "$missing" ]; then echo "missing: ${missing#, }" >&2; exit 5; fi
 echo ok
@@ -249,7 +303,7 @@ func applyNetworkPolicy(ctx context.Context, n *node) error {
 
 // verifyNetworkPolicy checks that node n's policy is still in place.
 func verifyNetworkPolicy(ctx context.Context, n *node) error {
-	_, err := runHelper(ctx, n, verifyScript)
+	_, err := runHelper(ctx, n, fleet.egressPolicyFor(n).verifyScript())
 	return err
 }
 

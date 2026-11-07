@@ -15,10 +15,20 @@ import (
 )
 
 // policyState is a node's network policy as last applied or checked: when, and what
-// was wrong.
+// was wrong. A failed apply stands until an apply succeeds: a check that finds the
+// earlier rules still there doesn't mean the policy wanted now is in place.
 type policyState struct {
-	At  time.Time
-	Err string
+	At       time.Time
+	ApplyErr string // the last apply's error
+	CheckErr string // what the last check, since the last apply, found missing
+}
+
+// err is what's wrong with the policy, "" if nothing.
+func (s policyState) err() string {
+	if s.ApplyErr != "" {
+		return s.ApplyErr
+	}
+	return s.CheckErr
 }
 
 // networkPolicies tracks each node's policy, and takes requests to apply one now.
@@ -43,21 +53,27 @@ func (p *networkPolicies) kick(id string) {
 	}
 }
 
-// record notes an attempt or check on node id, logging when the policy goes in or
-// isn't in place.
-func (p *networkPolicies) record(id string, err error) {
+// record notes an apply (applied) or a check on node id, logging when the policy goes
+// in or isn't in place. An apply sets the policy's state; a check can only make it
+// worse, never clearing a failed apply.
+func (p *networkPolicies) record(id string, applied bool, err error) {
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
 	p.mu.Lock()
 	prev, seen := p.state[id]
-	st := policyState{At: time.Now()}
-	if err != nil {
-		st.Err = err.Error()
+	st := prev
+	st.At, st.CheckErr = time.Now(), msg
+	if applied {
+		st.ApplyErr, st.CheckErr = msg, ""
 	}
 	p.state[id] = st
 	p.mu.Unlock()
 	switch {
 	case err != nil:
 		slog.Error("a node's network policy isn't in place: its containers can reach the node and the platform", "node", id, "err", err)
-	case !seen || prev.Err != "":
+	case st.err() == "" && (!seen || prev.err() != ""):
 		slog.Info("network policy in place", "node", id)
 	}
 }
@@ -74,8 +90,8 @@ func (p *networkPolicies) status(id string) string {
 	switch {
 	case !ok:
 		return "not in place yet"
-	case st.Err != "":
-		return "not in place: " + st.Err
+	case st.err() != "":
+		return "not in place: " + st.err()
 	case time.Since(st.At) > networkPolicyStale:
 		return fmt.Sprintf("not checked for %s", time.Since(st.At).Round(time.Minute))
 	}
@@ -86,21 +102,19 @@ func (p *networkPolicies) status(id string) string {
 func (p *networkPolicies) apply(n *node) {
 	ctx, cancel := context.WithTimeout(context.Background(), networkPolicyTimeout)
 	defer cancel()
-	p.record(n.ID, applyNetworkPolicy(ctx, n))
+	p.record(n.ID, true, applyNetworkPolicy(ctx, n))
 }
 
-// check makes sure node n's policy is still in place (its chains, the jumps to them,
-// the boot-time unit), re-applying it if not.
+// check makes sure node n's policy is still in place (the policy wanted now, its
+// chains, the jumps to them, the boot-time unit), re-applying it if not.
 func (p *networkPolicies) check(n *node) {
 	ctx, cancel := context.WithTimeout(context.Background(), networkPolicyCheckTime)
 	err := verifyNetworkPolicy(ctx, n)
 	cancel()
-	if err == nil {
-		p.record(n.ID, nil)
-		return
+	p.record(n.ID, false, err)
+	if err != nil {
+		p.apply(n)
 	}
-	p.record(n.ID, err)
-	p.apply(n)
 }
 
 // runNetworkPolicy applies every reachable node's policy now and every

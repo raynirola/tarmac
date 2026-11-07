@@ -62,8 +62,11 @@ func TestEgressScript(t *testing.T) {
 	s := p.script()
 	for _, want := range []string{
 		`deny="169.254.0.0/16 192.168.64.1"`,
-		"-A TARMAC-FORWARD-CTR -m conntrack --ctdir REPLY -j RETURN",
-		"-A TARMAC-INPUT-CTR -m conntrack --ctdir REPLY -j RETURN",
+		"-A TARMAC-FORWARD-CTR -m conntrack --ctdir REPLY -m connmark --mark " + policyConnMark + " -j RETURN",
+		"-A TARMAC-INPUT-CTR -m conntrack --ctdir REPLY -m connmark --mark " + policyConnMark + " -j RETURN",
+		"-A TARMAC-MARK -p tcp ! --syn -j RETURN",
+		`iptables -w -t mangle -C PREROUTING -j TARMAC-MARK 2>/dev/null || iptables -w -t mangle -I PREROUTING 1 -j TARMAC-MARK`,
+		`iptables -w -t mangle -C OUTPUT -j TARMAC-MARK 2>/dev/null || iptables -w -t mangle -I OUTPUT 1 -j TARMAC-MARK`,
 		"-A TARMAC-FORWARD-CTR -o br-+ -j RETURN",
 		"-A TARMAC-FORWARD -i docker0 -j TARMAC-FORWARD-CTR",
 		"-A TARMAC-FORWARD -i br-+ -j TARMAC-FORWARD-CTR",
@@ -84,15 +87,32 @@ func TestEgressScript(t *testing.T) {
 		"Before=network-pre.target docker.service containerd.service",
 		"systemctl enable --quiet " + policyUnit + ".service",
 		"rc-update add " + policyUnit + " boot",
-		`conntrack -D -s "$1" --mask-src "$2" -d "$3" --mask-dst "$4"`,
+		// Only connections through NAT (replies to one of the node's own addresses).
+		`conntrack -D -s "$1" --mask-src "$2" -d "$3" --mask-dst "$4" -q "$l"`,
+		"> " + policySum + ".new",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("script lacks %q", want)
 		}
 	}
-	// Nothing lets an established connection a container started through unchecked.
+	// Nothing lets an established connection a container started through unchecked,
+	// nor a reply on a connection whatever began it.
 	if strings.Contains(s, "ESTABLISHED") {
 		t.Error("the script lets established connections through before checking them")
+	}
+	if strings.Contains(s, "--ctdir REPLY -j RETURN") {
+		t.Error("the script lets replies through on any connection")
+	}
+	// The digest is saved last, once the policy is saved with its boot-time unit, and
+	// it's what the check is given.
+	if strings.Index(s, policySum) < strings.Index(s, "rc-update add") {
+		t.Error("the digest is saved before the boot-time unit is in place")
+	}
+	if !strings.Contains(s, p.digest()) || !strings.Contains(p.verifyScript(), `= "`+p.digest()+`" ]`) {
+		t.Error("the check isn't given the digest the script saves")
+	}
+	if other := (egressPolicy{Deny: []string{"169.254.0.0/16"}}); other.digest() == p.digest() {
+		t.Error("two policies have the same digest")
 	}
 	// Traffic to other containers is left to Docker after published ports are refused,
 	// and before the deny list is.
@@ -111,7 +131,7 @@ func TestEgressScript(t *testing.T) {
 		t.Error("a policy without mirrors opened their port")
 	}
 	if sh, err := exec.LookPath("sh"); err == nil {
-		for name, script := range map[string]string{"apply": s, "verify": verifyScript, "boot": policyBootScript, "openrc": policyOpenRC} {
+		for name, script := range map[string]string{"apply": s, "verify": p.verifyScript(), "boot": policyBootScript, "openrc": policyOpenRC} {
 			if out, err := exec.Command(sh, "-n", "-c", script).CombinedOutput(); err != nil {
 				t.Errorf("%s script isn't valid sh: %v: %s", name, err, out)
 			}
@@ -125,6 +145,17 @@ type packet struct {
 	dport               int
 	dir                 string   // conntrack direction: ORIGINAL or REPLY
 	states              []string // conntrack states: NEW, ESTABLISHED, DNAT...
+	syn                 bool     // a TCP SYN
+	marked              bool     // its connection has policyConnMark
+}
+
+// marked says whether TARMAC-MARK marks a connection whose first packet is began
+// (in is "" for one the node itself began, in OUTPUT).
+func marked(t *testing.T, rules []string, began packet) bool {
+	t.Helper()
+	began.states = []string{"NEW"}
+	verdict(t, rules, "TARMAC-MARK", &began)
+	return began.marked
 }
 
 // policyRulesFor runs p's rules commands in sh, with the node's networks, gateways and
@@ -146,8 +177,9 @@ func policyRulesFor(t *testing.T, p egressPolicy, nets, gws, dns string) []strin
 }
 
 // verdict walks chain for pkt as iptables would, for the matches the policy uses:
-// "REJECT", or "" if it falls through (Docker's own rules then decide).
-func verdict(t *testing.T, rules []string, chain string, pkt packet) string {
+// "REJECT", or "" if it falls through (Docker's own rules then decide). CONNMARK marks
+// pkt's connection.
+func verdict(t *testing.T, rules []string, chain string, pkt *packet) string {
 	t.Helper()
 	for _, r := range rules {
 		f := strings.Fields(r)
@@ -155,33 +187,47 @@ func verdict(t *testing.T, rules []string, chain string, pkt packet) string {
 			continue
 		}
 		target, match := "", true
-		for i := 2; i+1 < len(f); i += 2 {
-			k, v := f[i], f[i+1]
+		for i := 2; i < len(f); i++ {
+			neg := f[i] == "!"
+			if neg {
+				i++
+			}
+			k, v := f[i], ""
+			if k != "--syn" && i+1 < len(f) {
+				i++
+				v = f[i]
+			}
+			var m bool
 			switch k {
-			case "-m":
+			case "-m", "--set-xmark":
+				continue
 			case "-j":
 				target = v
+				continue
 			case "-i":
-				match = match && ifaceMatch(v, pkt.in)
+				m = ifaceMatch(v, pkt.in)
 			case "-o":
-				match = match && ifaceMatch(v, pkt.out)
+				m = ifaceMatch(v, pkt.out)
 			case "-d":
-				match = match && cidrContains(v, pkt.dst)
+				m = cidrContains(v, pkt.dst)
 			case "-p":
-				match = match && v == pkt.proto
+				m = v == pkt.proto
+			case "--syn":
+				m = pkt.proto == "tcp" && pkt.syn
 			case "--dport", "--ctorigdstport":
-				match = match && v == strconv.Itoa(pkt.dport)
+				m = v == strconv.Itoa(pkt.dport)
 			case "--ctdir":
-				match = match && v == pkt.dir
+				m = v == pkt.dir
+			case "--mark":
+				m = v == policyConnMark && pkt.marked
 			case "--ctstate":
-				any := false
 				for _, s := range strings.Split(v, ",") {
-					any = any || slices.Contains(pkt.states, s)
+					m = m || slices.Contains(pkt.states, s)
 				}
-				match = match && any
 			default:
 				t.Fatalf("rule %q: unknown match %s", r, k)
 			}
+			match = match && m != neg
 		}
 		if !match {
 			continue
@@ -191,6 +237,8 @@ func verdict(t *testing.T, rules []string, chain string, pkt packet) string {
 			return ""
 		case "REJECT":
 			return "REJECT"
+		case "CONNMARK":
+			pkt.marked = true
 		default:
 			if v := verdict(t, rules, target, pkt); v != "" {
 				return v
@@ -224,30 +272,54 @@ func TestEgressRules(t *testing.T) {
 	p := egressPolicy{Deny: []string{"169.254.0.0/16", "172.18.0.0/16", "192.168.64.1"}, MirrorPorts: []int{5051}, StoragePort: storageRelayPort}
 	rules := policyRulesFor(t, p, "192.168.5.0/24", "192.168.5.2", "192.168.5.3")
 	est, nw := []string{"ESTABLISHED"}, []string{"NEW"}
+	// How a connection began, if not by a container on the packet's interface: the node
+	// itself (in OUTPUT) or the outside, with a handshake or picked up mid-stream.
+	node, nodePicked := &packet{proto: "tcp", syn: true}, &packet{proto: "tcp"}
+	outside, outsidePicked := &packet{in: "eth0", proto: "tcp", syn: true}, &packet{in: "eth0", proto: "tcp"}
 	for _, c := range []struct {
 		name, chain string
 		pkt         packet
 		want        string
+		began       *packet
 	}{
-		{"an established connection to the relay host", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "192.168.64.1", proto: "tcp", dport: 15050, dir: "ORIGINAL", states: est}, "REJECT"},
-		{"a new one to metadata", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "169.254.169.254", proto: "tcp", dport: 80, dir: "ORIGINAL", states: nw}, "REJECT"},
-		{"the host gateway", "TARMAC-FORWARD", packet{in: "docker0", out: "eth0", dst: "192.168.5.2", proto: "tcp", dport: 5432, dir: "ORIGINAL", states: est}, "REJECT"},
-		{"another tenant's published port", "TARMAC-FORWARD", packet{in: "br-a1", out: "br-b2", dst: "172.19.0.4", proto: "tcp", dport: 3000, dir: "ORIGINAL", states: []string{"ESTABLISHED", "DNAT"}}, "REJECT"},
-		{"a reply to the edge through the SSH host", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "192.168.64.1", proto: "tcp", dport: 40000, dir: "REPLY", states: []string{"ESTABLISHED", "DNAT"}}, ""},
-		{"DNS on the node's network", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "192.168.5.3", proto: "udp", dport: 53, dir: "ORIGINAL", states: nw}, ""},
-		{"the internet", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "1.1.1.1", proto: "tcp", dport: 443, dir: "ORIGINAL", states: est}, ""},
-		{"inside a network overlapping a deny entry", "TARMAC-FORWARD", packet{in: "br-a1", out: "br-a1", dst: "172.18.0.5", proto: "tcp", dport: 5432, dir: "ORIGINAL", states: est}, ""},
-		{"a builder to the mirror", "TARMAC-FORWARD", packet{in: "docker0", out: "docker0", dst: "172.17.0.9", proto: "tcp", dport: 5051, dir: "ORIGINAL", states: []string{"NEW", "DNAT"}}, ""},
-		{"not from a container", "TARMAC-FORWARD", packet{in: "eth0", out: "br-a1", dst: "192.168.64.1", proto: "tcp", dport: 80, dir: "ORIGINAL", states: nw}, ""},
-		{"an established connection to the node's API", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "tcp", dport: 8080, dir: "ORIGINAL", states: est}, "REJECT"},
-		{"a reply to the node's health check", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "tcp", dport: 51000, dir: "REPLY", states: est}, ""},
-		{"the storage relay from the storage network", "TARMAC-INPUT", packet{in: storageBridge, dst: "172.30.0.1", proto: "tcp", dport: storageRelayPort, dir: "ORIGINAL", states: nw}, ""},
-		{"the storage relay from elsewhere", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "tcp", dport: storageRelayPort, dir: "ORIGINAL", states: nw}, "REJECT"},
-		{"the node's DNS", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "udp", dport: 53, dir: "ORIGINAL", states: nw}, ""},
+		// Replies on connections the node's side picked up mid-stream, once their entry
+		// went (the container's own in-window RST, say): the container turned a
+		// connection it opened before the rules into one the node seems to have begun.
+		{"a reply on a connection to the node's sshd, picked up", "TARMAC-INPUT", packet{in: "br-a1", dst: "192.168.5.15", proto: "tcp", dport: 51000, dir: "REPLY", states: est}, "REJECT", nodePicked},
+		{"a reply on one to the bridge's gateway, picked up", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "tcp", dport: 51000, dir: "REPLY", states: est}, "REJECT", nodePicked},
+		{"a reply on one to the relay host, picked up", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "192.168.64.1", proto: "tcp", dport: 15050, dir: "REPLY", states: est}, "REJECT", outsidePicked},
+		{"a reply to the node's own UDP query", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "udp", dport: 41000, dir: "REPLY", states: est}, "", &packet{proto: "udp"}},
+		{"a mirror's reply to a builder", "TARMAC-FORWARD", packet{in: "br-m1", out: "docker0", dst: "172.17.0.9", proto: "tcp", dport: 41000, dir: "REPLY", states: []string{"ESTABLISHED", "DNAT"}}, "", &packet{in: "docker0", proto: "tcp", syn: true}},
+		{"a container's own connection to the node, picked up", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "tcp", dport: 22, dir: "ORIGINAL", states: est}, "REJECT", &packet{in: "br-a1", proto: "tcp"}},
+		{"an established connection to the relay host", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "192.168.64.1", proto: "tcp", dport: 15050, dir: "ORIGINAL", states: est}, "REJECT", nil},
+		{"a new one to metadata", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "169.254.169.254", proto: "tcp", dport: 80, dir: "ORIGINAL", states: nw}, "REJECT", nil},
+		{"the host gateway", "TARMAC-FORWARD", packet{in: "docker0", out: "eth0", dst: "192.168.5.2", proto: "tcp", dport: 5432, dir: "ORIGINAL", states: est}, "REJECT", nil},
+		{"another tenant's published port", "TARMAC-FORWARD", packet{in: "br-a1", out: "br-b2", dst: "172.19.0.4", proto: "tcp", dport: 3000, dir: "ORIGINAL", states: []string{"ESTABLISHED", "DNAT"}}, "REJECT", nil},
+		{"a reply to the edge through the SSH host", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "192.168.64.1", proto: "tcp", dport: 40000, dir: "REPLY", states: []string{"ESTABLISHED", "DNAT"}}, "", outside},
+		{"DNS on the node's network", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "192.168.5.3", proto: "udp", dport: 53, dir: "ORIGINAL", states: nw}, "", nil},
+		{"the internet", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "1.1.1.1", proto: "tcp", dport: 443, dir: "ORIGINAL", states: est}, "", nil},
+		{"inside a network overlapping a deny entry", "TARMAC-FORWARD", packet{in: "br-a1", out: "br-a1", dst: "172.18.0.5", proto: "tcp", dport: 5432, dir: "ORIGINAL", states: est}, "", nil},
+		{"a builder to the mirror", "TARMAC-FORWARD", packet{in: "docker0", out: "docker0", dst: "172.17.0.9", proto: "tcp", dport: 5051, dir: "ORIGINAL", states: []string{"NEW", "DNAT"}}, "", nil},
+		{"not from a container", "TARMAC-FORWARD", packet{in: "eth0", out: "br-a1", dst: "192.168.64.1", proto: "tcp", dport: 80, dir: "ORIGINAL", states: nw}, "", nil},
+		{"an established connection to the node's API", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "tcp", dport: 8080, dir: "ORIGINAL", states: est}, "REJECT", nil},
+		{"a reply to the node's health check", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "tcp", dport: 51000, dir: "REPLY", states: est}, "", node},
+		{"the storage relay from the storage network", "TARMAC-INPUT", packet{in: storageBridge, dst: "172.30.0.1", proto: "tcp", dport: storageRelayPort, dir: "ORIGINAL", states: nw}, "", nil},
+		{"the storage relay from elsewhere", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "tcp", dport: storageRelayPort, dir: "ORIGINAL", states: nw}, "REJECT", nil},
+		{"the node's DNS", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "udp", dport: 53, dir: "ORIGINAL", states: nw}, "", nil},
 	} {
-		if got := verdict(t, rules, c.chain, c.pkt); got != c.want {
+		began := packet{in: c.pkt.in, proto: c.pkt.proto, syn: true}
+		if c.began != nil {
+			began = *c.began
+		}
+		c.pkt.marked = marked(t, rules, began)
+		if got := verdict(t, rules, c.chain, &c.pkt); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
+	}
+	// Only a connection's first packet marks it.
+	late := packet{proto: "tcp", syn: true, states: est}
+	if verdict(t, rules, "TARMAC-MARK", &late); late.marked {
+		t.Error("an established connection was marked")
 	}
 }
 
@@ -266,13 +338,22 @@ func TestPolicyCIDR(t *testing.T) {
 	}
 }
 
-// TestVerifyScript checks what the check looks for.
+// TestVerifyScript checks what the check looks for: the policy wanted now, every jump
+// and rule, and a boot-time unit (missing on a node with neither systemd nor OpenRC).
 func TestVerifyScript(t *testing.T) {
+	p := egressPolicy{Deny: []string{"169.254.0.0/16"}}
+	v := p.verifyScript()
 	for _, want := range []string{"-C INPUT -j TARMAC-INPUT", "-C DOCKER-USER -j TARMAC-FORWARD", "-C FORWARD -j DOCKER-USER",
-		"grep -c '^-A TARMAC-' " + policyRules, "is-enabled --quiet " + policyUnit, "exit 5"} {
-		if !strings.Contains(verifyScript, want) {
+		"-t mangle -C PREROUTING -j TARMAC-MARK", "-t mangle -C OUTPUT -j TARMAC-MARK", "iptables -w -t mangle -S",
+		"grep -c '^-A TARMAC-' " + policyRules, "is-enabled --quiet " + policyUnit, "exit 5",
+		`[ "$(cat ` + policySum + ` 2>/dev/null)" = "` + p.digest() + `" ]`,
+		"else\n  missing=\"$missing, a boot-time unit"} {
+		if !strings.Contains(v, want) {
 			t.Errorf("verify script lacks %q", want)
 		}
+	}
+	if strings.Contains(v, "@DIGEST@") {
+		t.Error("the verify script wasn't given the policy's digest")
 	}
 	if !strings.Contains(policyBootScript, "iptables-restore -w --noflush < "+policyRules) || !strings.Contains(policyBootScript, policyJumps) {
 		t.Error("the boot script doesn't restore the saved rules and their jumps")
@@ -332,13 +413,32 @@ func TestPolicyStatus(t *testing.T) {
 	if got := p.status("n"); got != "not in place yet" {
 		t.Errorf("before any attempt: %q", got)
 	}
-	p.record("n", errTest("iptables-restore isn't installed"))
+	p.record("n", true, errTest("iptables-restore isn't installed"))
 	if got := p.status("n"); got != "not in place: iptables-restore isn't installed" {
 		t.Errorf("after a failure: %q", got)
 	}
-	p.record("n", nil)
+	// A check that passes (the earlier rules still there) doesn't clear a failed apply.
+	p.record("n", false, nil)
+	if got := p.status("n"); got != "not in place: iptables-restore isn't installed" {
+		t.Errorf("a check after a failed apply: %q", got)
+	}
+	p.record("n", true, nil)
 	if got := p.status("n"); got != "ok" {
 		t.Errorf("after it's applied: %q", got)
+	}
+	p.record("n", false, errTest("missing: the INPUT jump"))
+	if got := p.status("n"); got != "not in place: missing: the INPUT jump" {
+		t.Errorf("after a check failed: %q", got)
+	}
+	p.record("n", false, nil)
+	if got := p.status("n"); got != "ok" {
+		t.Errorf("after a check passed: %q", got)
+	}
+	// Applied in place but not for good (no boot-time unit): a check still can't clear it.
+	p.record("n", true, errTest("applied, but neither systemd nor OpenRC is here to restore it after a reboot"))
+	p.record("n", false, nil)
+	if got := p.status("n"); !strings.HasPrefix(got, "not in place: applied, but") {
+		t.Errorf("a check after an apply that couldn't install a boot-time unit: %q", got)
 	}
 	p.state["n"] = policyState{At: time.Now().Add(-networkPolicyStale - time.Minute)}
 	if got := p.status("n"); !strings.HasPrefix(got, "not checked for") {
