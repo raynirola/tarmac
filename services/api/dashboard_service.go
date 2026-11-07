@@ -93,7 +93,7 @@ func (s *server) servicePageEngine(r *http.Request, svc Service, data map[string
 		data["Uses"] = uses
 	}
 	if envVars, err := s.variables(r.Context(), scopeEnvironment, svc.env.ID); err == nil {
-		data["VarGroups"] = engineVarGroups(svc.Name, engineKeys(svc), envVars)
+		data["Vars"] = engineVars(svc.Name, engineKeys(svc), envVars)
 	}
 	if e, ok := engines.Get(svc.Engine); ok {
 		injects := sortedKeys(e.AppEnv(svc.Credentials, svc.Name, 0))

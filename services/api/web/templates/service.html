@@ -141,12 +141,11 @@
 <div class="dlist uses">{{range .Uses}}<a class="urow" href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{.Service.Name}}">{{icon .Service}}
   <span class="uname">{{.Service.Name}} <span class="kind">{{.Service.Type}}</span></span></a>
 {{else}}<div class="empty-state"><strong>No service references {{.Svc.Name}} yet</strong><p>Add its variables to {{.Svc.Environment}}'s from the list below, or reference one in a service's own variables.</p></div>{{end}}</div>
-{{with .VarGroups}}<div class="section-head"><h2 id="variables-offered">Variables</h2></div>
-<p class="lead">What {{$.Svc.Name}} offers. Reference any of them as <code>{{$ref}}</code> in <a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}#vars">{{$.Svc.Environment}}'s variables</a> (every service gets those) or in one service's own. To use one under another name, set e.g. <code>REPORTS_URL=${{"{{"}}{{$.Svc.Name}}.DATABASE_URL}}</code>.</p>
-<div class="card vargroups">{{range .}}<div class="vgroup"><div class="vghead"><strong>{{.Label}}</strong>{{with .Help}}<span>{{.}}</span>{{end}}</div>
-  <table class="vtable">{{range .Vars}}<tr><td class="vk"><code>{{.Key}}</code></td>
+{{with .Vars}}<div class="section-head"><h2 id="variables-offered">Variables</h2></div>
+<p class="lead">What {{$.Svc.Name}} offers. Reference any of them as <code>{{$ref}}</code> in <a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}#vars">{{$.Svc.Environment}}'s variables</a> (every service gets those) or in one service's own. To use one under another name, set e.g. <code>MY_{{(index . 0).Key}}=${{"{{"}}{{$.Svc.Name}}.{{(index . 0).Key}}}}</code>.</p>
+<div class="card vars-offered"><table class="vtable">{{range .}}<tr><td class="vk"><code>{{.Key}}</code></td>
     <td class="vr"><code class="muted">${{"{{"}}{{$.Svc.Name}}.{{.Key}}}}</code><button type="button" class="link" data-copy="${{"{{"}}{{$.Svc.Name}}.{{.Key}}}}">Copy</button></td>
-    <td class="vs">{{if .InEnv}}<span class="badge live" title="{{$.Svc.Environment}} has {{.Key}} referencing {{$.Svc.Name}}">in {{$.Svc.Environment}}</span>{{else}}<span class="muted" title="Not in {{$.Svc.Environment}}'s variables as a reference to {{$.Svc.Name}}">not in environment</span>{{end}}</td></tr>{{end}}</table></div>{{end}}</div>{{end}}
+    <td class="vs">{{if .InEnv}}<span class="badge live" title="{{$.Svc.Environment}} has {{.Key}} referencing {{$.Svc.Name}}">in {{$.Svc.Environment}}</span>{{else}}<span class="muted" title="Not in {{$.Svc.Environment}}'s variables as a reference to {{$.Svc.Name}}">not in environment</span>{{end}}</td></tr>{{end}}</table></div>{{end}}
 {{end}}
 </section>
 {{if or .MY .MYErr}}<section class="tab" data-tab="stats">

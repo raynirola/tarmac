@@ -10,6 +10,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -126,13 +127,6 @@ func (s *server) usersOf(ctx context.Context, target Service) ([]Service, error)
 	return users, err
 }
 
-// engineVarGroup is a set of an engine's variables read by the same kind of client,
-// for its page.
-type engineVarGroup struct {
-	Label, Help string
-	Vars        []engineVar
-}
-
 // engineVar is one variable an engine offers, and whether its environment has it as a
 // reference to the engine.
 type engineVar struct {
@@ -140,44 +134,37 @@ type engineVar struct {
 	InEnv bool
 }
 
-// engineVarGroups sorts the variables an engine offers (keys) into groups by what
-// reads them, in a fixed order; envVars are its environment's variables, for InEnv.
-func engineVarGroups(name string, keys []string, envVars map[string]string) []engineVarGroup {
-	groups := []engineVarGroup{
-		{Label: "Connection URL", Help: "One string with everything needed to connect. Most libraries and ORMs take this."},
-		{Label: "Laravel", Help: "Laravel's config reads these: database.php for DB_*, the redis and s3 settings for the rest."},
-		{Label: "psql and libpq", Help: "Postgres's own clients read these, so psql connects with no arguments."},
-		{Label: "Host, port and credentials", Help: "For clients configured piece by piece."},
-		{Label: "S3", Help: "AWS SDKs and S3-compatible clients read these."},
-		{Label: "Read replicas and pooling", Help: "Present while it has read replicas or connection pooling on."},
-		{Label: "Other"},
-	}
-	for _, k := range keys {
-		i := 6
+// engineVars lists the variables an engine offers (keys) for its page: connection URLs
+// first, then each kind of client's (Laravel's DB_*, libpq's PG*), host, port and
+// credentials, S3's, and replicas' and pooling's, alphabetically within each; envVars are
+// its environment's variables, for InEnv.
+func engineVars(name string, keys []string, envVars map[string]string) []engineVar {
+	rank := func(k string) int {
 		switch {
 		case strings.Contains(k, "READ") || strings.Contains(k, "POOL"):
-			i = 5
-		case k == "DATABASE_URL" || k == "MONGODB_URI" || k == "MONGO_URL" || k == "REDIS_URL" || k == "AMQP_URL" || k == "RABBITMQ_URL" || k == "S3_URL":
-			i = 0
-		case strings.HasPrefix(k, "DB_"):
-			i = 1
-		case strings.HasPrefix(k, "PG"):
-			i = 2
-		case strings.HasPrefix(k, "AWS_") || strings.HasPrefix(k, "S3_"):
-			i = 4
+			return 5
 		case strings.HasSuffix(k, "_URL") || strings.HasSuffix(k, "_URI"):
-			i = 0
-		default:
-			i = 3
+			return 0
+		case strings.HasPrefix(k, "DB_"):
+			return 1
+		case strings.HasPrefix(k, "PG"):
+			return 2
+		case strings.HasPrefix(k, "AWS_") || strings.HasPrefix(k, "S3_"):
+			return 4
 		}
-		v, ok := envVars[k]
-		groups[i].Vars = append(groups[i].Vars, engineVar{Key: k, InEnv: ok && strings.Contains(v, "${{"+name+".")})
+		return 3
 	}
-	var out []engineVarGroup
-	for _, g := range groups {
-		if len(g.Vars) > 0 {
-			out = append(out, g)
+	sorted := slices.Clone(keys)
+	slices.SortStableFunc(sorted, func(a, b string) int {
+		if c := cmp.Compare(rank(a), rank(b)); c != 0 {
+			return c
 		}
+		return strings.Compare(a, b)
+	})
+	out := make([]engineVar, 0, len(sorted))
+	for _, k := range sorted {
+		v, ok := envVars[k]
+		out = append(out, engineVar{Key: k, InEnv: ok && strings.Contains(v, "${{"+name+".")})
 	}
 	return out
 }

@@ -704,10 +704,7 @@
   .urow + .urow { border-top: 1px solid var(--line); } .urow:hover { background: var(--subtle); }
   .urow .svc-icon { width: 1.2rem; height: 1.2rem; padding: 1px; }
   .urow .uname { font-weight: 500; } .urow .kind { color: var(--muted); font-weight: 400; font-size: 12px; margin-left: .3rem; }
-  .vargroups { overflow: hidden; }
-  .vgroup + .vgroup { border-top: 1px solid var(--line); }
-  .vghead { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .7rem; padding: .7rem 1rem .5rem; background: var(--subtle); border-bottom: 1px solid var(--line); }
-  .vghead strong { font-size: 13px; font-weight: 600; } .vghead span { color: var(--muted); font-size: 12.5px; }
+  .vars-offered { overflow: hidden; }
   table.vtable { table-layout: fixed; } table.vtable td { padding: .45rem 1rem; }
   table.vtable td.vk { width: 13rem; } table.vtable td.vs { width: 10rem; text-align: right; font-size: 12px; }
   table.vtable td.vr { overflow: hidden; text-overflow: ellipsis; }
