@@ -59,7 +59,8 @@ func transferViaRegistry(ctx context.Context, n *node, image string) error {
 	ref := registryHere + "/" + image
 	registryMu.RLock() // not while the registry collects garbage (registry_gc.go)
 	defer registryMu.RUnlock()
-	here := withNode(ctx, fleet.node(localNode))
+	// Its push, pull and tag commands, and nothing else, get the registry's account.
+	here := withRegistryAuth(withNode(ctx, fleet.node(localNode)))
 	if err := docker(here, io.Discard, "tag", image, ref); err != nil {
 		return err
 	}
@@ -76,7 +77,7 @@ func transferViaRegistry(ctx context.Context, n *node, image string) error {
 	if pinned == "" {
 		return fmt.Errorf("pushing %s: the registry returned no digest", image)
 	}
-	there := withNode(ctx, n)
+	there := withRegistryAuth(withNode(ctx, n))
 	if err := ensureRegistryRelay(there); err != nil {
 		return fmt.Errorf("preparing to send %s: %w", image, err)
 	}
