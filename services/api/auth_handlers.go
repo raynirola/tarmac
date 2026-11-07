@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -14,44 +15,117 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// signup creates a user, who joins a workspace through an invitation or gets a new one
-// of their own. TARMAC_SIGNUP=invite allows only invited signups (and the first account).
+// signup creates a password account; see signUp.
 func (s *server) signup(ctx context.Context, email, name, password, invite string) (User, error) {
-	email, err := checkCredentials(email, password)
+	return signUp(ctx, s, signupRequest{Email: email, Name: name, Password: password, Invite: invite}, inviteOnly())
+}
+
+// inviteOnly reports whether only invited people may sign up (TARMAC_SIGNUP=invite);
+// the first account always can.
+func inviteOnly() bool { return os.Getenv("TARMAC_SIGNUP") == "invite" }
+
+// signupRequest is what someone signing up with a password gives.
+type signupRequest struct {
+	Email, Name, Password string
+	Invite                string // an invitation's token, if they were invited
+}
+
+// pendingInvite is an invitation that can still be accepted.
+type pendingInvite struct {
+	Email string // who it's for
+	Role  string
+}
+
+// signupStore is the storage signUp works through. The server is one; tests use a fake
+// to check what happens, and in what order.
+type signupStore interface {
+	anyUsers(ctx context.Context) (bool, error)
+	pendingInvitation(ctx context.Context, token string) (pendingInvite, error)
+	createUser(ctx context.Context, email, name, password string, verified bool) (User, error)
+	createWorkspace(ctx context.Context, u User, name string) (Workspace, error)
+	sendVerification(ctx context.Context, u User) error
+}
+
+// signUp creates a password account. Everything that can refuse it is checked before
+// the account exists: the email and password, invite-only signups, and the invitation
+// (which must be pending and for this email). The first account on an install is
+// confirmed from the start and gets its own workspace. Anyone else gets a confirmation
+// email; an invited account joins the inviting workspace once it confirms (markVerified),
+// and an uninvited one gets its own workspace now.
+func signUp(ctx context.Context, st signupStore, req signupRequest, inviteOnly bool) (User, error) {
+	email, err := checkCredentials(req.Email, req.Password)
 	if err != nil {
 		return User{}, err
 	}
-	var users int
-	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM users`).Scan(&users); err != nil {
+	existing, err := st.anyUsers(ctx)
+	if err != nil {
 		return User{}, err
 	}
-	if users > 0 && invite == "" && os.Getenv("TARMAC_SIGNUP") == "invite" {
+	invite := strings.TrimSpace(req.Invite)
+	switch {
+	case invite != "":
+		inv, err := st.pendingInvitation(ctx, invite)
+		if err != nil {
+			return User{}, err
+		}
+		if err := inviteFits(inv, email); err != nil {
+			return User{}, err
+		}
+	case existing && inviteOnly:
 		return User{}, &apiError{http.StatusForbidden, "signups are by invitation only"}
 	}
+	name := strings.TrimSpace(req.Name)
 	if name == "" {
 		name = strings.SplitN(email, "@", 2)[0]
 	}
-	u, err := s.createUser(ctx, email, name, password)
+	u, err := st.createUser(ctx, email, name, req.Password, !existing)
 	if errors.Is(err, errExists) {
 		return u, conflictf("%s already has an account; sign in instead", email)
 	}
 	if err != nil {
 		return u, err
 	}
-	return u, s.placeNewUser(ctx, u, invite)
+	if invite == "" {
+		if _, err := st.createWorkspace(ctx, u, u.Name+"'s workspace"); err != nil {
+			return u, err
+		}
+	}
+	if !u.EmailVerified {
+		if err := st.sendVerification(ctx, u); err != nil { // they can ask again from the dashboard
+			slog.Warn("sending the confirmation email", "user", u.ID, "err", err)
+		}
+	}
+	return u, nil
 }
 
-// placeNewUser gives a new account its first workspace: the inviting one, or a new one
-// of its own.
-func (s *server) placeNewUser(ctx context.Context, u User, invite string) error {
-	var err error
-	if invite != "" {
-		_, err = s.acceptInvitation(ctx, u, invite)
-	} else {
-		_, err = s.createWorkspace(ctx, u, u.Name+"'s workspace")
+// inviteFits checks that invitation inv is for email.
+func inviteFits(inv pendingInvite, email string) error {
+	if !strings.EqualFold(inv.Email, email) {
+		return &apiError{http.StatusForbidden, "that invitation is for " + inv.Email + "; sign up with that address"}
 	}
-	return err
+	return nil
 }
+
+// anyUsers reports whether any account exists yet.
+func (s *server) anyUsers(ctx context.Context) (bool, error) {
+	var exists bool
+	err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users)`).Scan(&exists)
+	return exists, err
+}
+
+// pendingInvitation is the invitation with this token, if it's still pending.
+func (s *server) pendingInvitation(ctx context.Context, token string) (pendingInvite, error) {
+	var inv pendingInvite
+	err := s.db.QueryRow(ctx, `SELECT email, role FROM invitations WHERE token_hash = $1 AND accepted_at IS NULL AND expires_at > now()`,
+		hashSecret(token)).Scan(&inv.Email, &inv.Role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return inv, errNoInvitation
+	}
+	return inv, err
+}
+
+// errNoInvitation answers an invitation token that can't be used.
+var errNoInvitation = notFoundf("that invitation doesn't exist, was used, or expired")
 
 // handleSignup creates an account from {"email", "name"?, "password", "invite"?} and
 // signs it in, returning an API token for the CLI.

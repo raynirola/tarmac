@@ -66,12 +66,23 @@ const (
 	minPasswordLen  = 10
 )
 
-// User is an account.
+// User is an account. EmailVerified is whether its owner has proved they control Email
+// (a confirmation link, a password reset, or GitHub's verified primary email).
 type User struct {
-	ID        string    `json:"id"`
-	Email     string    `json:"email"`
-	Name      string    `json:"name"`
-	CreatedAt time.Time `json:"created_at"`
+	ID            string    `json:"id"`
+	Email         string    `json:"email"`
+	Name          string    `json:"name"`
+	EmailVerified bool      `json:"email_verified"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+// needVerified refuses what an account with an unconfirmed email may not do: accepting
+// invitations, linking GitHub, inviting people and creating more workspaces.
+func needVerified(u User) error {
+	if !u.EmailVerified {
+		return &apiError{http.StatusForbidden, "confirm your email address first: use the link we sent to " + u.Email + ", or ask for a new one"}
+	}
+	return nil
 }
 
 // Workspace is a workspace, with the current user's role in it when listed for them.

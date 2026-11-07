@@ -139,6 +139,8 @@ func (s *server) apiAccountRoutes(rt *router) {
 	rt.HandleFunc("POST /v1/auth/logout", s.handleLogout)
 	rt.HandleFunc("POST /v1/auth/password/forgot", s.handleForgotPassword)
 	rt.HandleFunc("POST /v1/auth/password/reset", s.handleResetPassword)
+	rt.HandleFunc("POST /v1/auth/verify", s.handleVerifyEmail)
+	rt.HandleFunc("POST /v1/me/verify", s.handleResendVerification)
 	rt.HandleFunc("GET /v1/me", s.handleMe)
 	rt.HandleFunc("PATCH /v1/me", s.handleUpdateMe)
 	rt.HandleFunc("POST /v1/me/password", s.handleChangePassword)

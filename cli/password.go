@@ -51,7 +51,7 @@ func passwordCmd(args []string) error {
 		if err := sendJSON(http.MethodPost, "/v1/auth/password/reset", map[string]string{"token": pos[1], "password": password}, nil); err != nil {
 			return err
 		}
-		fmt.Println("Password changed. Dashboard sessions were signed out; sign in again with tarmac login or at the dashboard.")
+		fmt.Println("Password changed. You're signed out everywhere and your API tokens are revoked; sign in again with tarmac login.")
 		return nil
 	}
 	return errors.New("usage: tarmac password forgot [--email e] | tarmac password reset <link>")

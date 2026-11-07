@@ -33,9 +33,10 @@ func (s *server) hasPassword(ctx context.Context, userID string) (bool, error) {
 }
 
 // changePassword checks the current password (unless the account has none, like one made
-// with GitHub), and signs out the user's dashboard sessions other than keepSession (a
-// session token; empty signs out all of them). API tokens keep working.
-func (s *server) changePassword(ctx context.Context, userID, current, password, keepSession string) error {
+// with GitHub), and signs the user out everywhere but the request making the change:
+// every dashboard session other than keepSession (a session's secret) ends, and every
+// API token other than keepToken (a token's ID) is revoked. Empty keeps none.
+func (s *server) changePassword(ctx context.Context, userID, current, password, keepSession, keepToken string) error {
 	if len(password) < minPasswordLen {
 		return badRequestf("passwords are at least %d characters", minPasswordLen)
 	}
@@ -54,9 +55,16 @@ func (s *server) changePassword(ctx context.Context, userID, current, password, 
 		if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2 WHERE id = $1`, userID, string(newHash)); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2`, userID, hashSecret(keepSession))
-		return err
+		return signOutEverywhere(ctx, tx, userID, keepSession, keepToken)
 	})
+}
+
+// requestSession is the session secret a request was made with, if it came with one.
+func requestSession(r *http.Request) string {
+	if c, err := r.Cookie(sessionCookie); err == nil {
+		return c.Value
+	}
+	return ""
 }
 
 // handleUpdateMe takes {"name"}.
@@ -75,7 +83,7 @@ func (s *server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleChangePassword takes {"current_password", "password"}; it signs out every
-// dashboard session.
+// session and revokes every API token except the one the request came with.
 func (s *server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
 	var req struct {
@@ -86,7 +94,11 @@ func (s *server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if err := s.changePassword(r.Context(), p.User.ID, req.Current, req.Password, ""); err != nil {
+	keepSession := ""
+	if p.TokenID == "" {
+		keepSession = requestSession(r)
+	}
+	if err := s.changePassword(r.Context(), p.User.ID, req.Current, req.Password, keepSession, p.TokenID); err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -135,15 +147,11 @@ func (s *server) actionUpdateProfile(w http.ResponseWriter, r *http.Request) {
 // the current dashboard session and signing out the others.
 func (s *server) actionChangePassword(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
-	keep := ""
-	if c, err := r.Cookie(sessionCookie); err == nil {
-		keep = c.Value
-	}
-	err := s.changePassword(r.Context(), p.User.ID, r.FormValue("current"), r.FormValue("password"), keep)
+	err := s.changePassword(r.Context(), p.User.ID, r.FormValue("current"), r.FormValue("password"), requestSession(r), "")
 	if err == nil {
 		s.auditAs(r, p.User, "", "account.password_changed", p.User.Email, http.StatusOK, nil)
 	}
-	done(w, r, "/account", err, "Password changed. Your other dashboard sessions are signed out.")
+	done(w, r, "/account", err, "Password changed. You're signed out everywhere else, and your API tokens are revoked.")
 }
 
 // accountPage is the account page's template.

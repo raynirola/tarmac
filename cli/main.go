@@ -47,7 +47,7 @@ var commands = map[string]func([]string) error{
 	"preview": preview,
 	"signup":  signupCmd, "login": loginCmd, "logout": logoutCmd, "whoami": whoami, "workspace": workspaceCmd,
 	"workspaces": workspaceCmd, "members": membersCmd, "join": joinCmd, "tokens": tokensCmd, "audit": auditCmd, "usage": usageCmd,
-	"password": passwordCmd, "github": githubCmd, "nodes": nodesCmd, "notify": notifyCmd, "notifications": notifyCmd,
+	"password": passwordCmd, "verify": verifyCmd, "github": githubCmd, "nodes": nodesCmd, "notify": notifyCmd, "notifications": notifyCmd,
 	"deployments": deployments, "logs": logs, "redeploy": redeploy, "restart": restartCmd, "rollback": rollback, "cancel": cancelCmd,
 	"health": health,
 }

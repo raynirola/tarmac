@@ -108,8 +108,11 @@ func readPassword(prompt string) (string, error) {
 // authResponse is the API's answer to a sign-in: a token, the user, and the
 // workspaces they belong to.
 type authResponse struct {
-	Token      string `json:"token"`
-	User       struct{ Email, Name string }
+	Token string `json:"token"`
+	User  struct {
+		Email, Name   string
+		EmailVerified bool `json:"email_verified"`
+	}
 	Workspaces []struct{ Slug, Name, Role string }
 }
 
@@ -137,7 +140,31 @@ func saveLogin(resp authResponse) error {
 		fmt.Printf(", in workspace %s (%s)", resp.Workspaces[0].Name, resp.Workspaces[0].Role)
 	}
 	fmt.Println(".")
+	if !resp.User.EmailVerified {
+		fmt.Printf("Confirm your email: open the link we sent to %s (or: tarmac verify <link>).\n", resp.User.Email)
+	}
 	return nil
+}
+
+// verifyCmd confirms the account's email with a link from its confirmation email, or,
+// with no link, asks for a new one.
+func verifyCmd(args []string) error {
+	switch len(args) {
+	case 0:
+		if err := sendJSON(http.MethodPost, "/v1/me/verify", nil, nil); err != nil {
+			return err
+		}
+		fmt.Println("A confirmation link is on its way. Then: tarmac verify <link>")
+		return nil
+	case 1:
+		var u struct{ Email string }
+		if err := sendJSON(http.MethodPost, "/v1/auth/verify", map[string]string{"token": args[0]}, &u); err != nil {
+			return err
+		}
+		fmt.Printf("Confirmed %s.\n", u.Email)
+		return nil
+	}
+	return errors.New("usage: tarmac verify [<link>]")
 }
 
 // emailAndPassword parses the sign-in flags of command name and returns the

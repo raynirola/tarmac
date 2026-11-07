@@ -10,6 +10,7 @@ account and workspace
   tarmac logout / tarmac whoami
   tarmac password forgot [--email e]         email a reset link
   tarmac password reset <link>               choose a new password
+  tarmac verify [<link>]                     confirm your email with its link, or email a new one
   tarmac workspace [list | create <name> | use <slug>]
   tarmac members [invite <email> --role developer | role <email> <role> | remove <email>]
   tarmac join <invitation link>
