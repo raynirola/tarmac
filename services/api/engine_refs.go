@@ -74,15 +74,23 @@ func (s *server) dropEngineReferences(ctx context.Context, e Environment, name s
 	return s.updateVariables(ctx, scopeEnvironment, e.ID, nil, unset)
 }
 
-// usersOf lists the services in target's environment that run code and have a
+// engineUse is a service that uses an engine-backed one: the variables of it that
+// reference the engine, and the levels they're set at (project, environment, service).
+type engineUse struct {
+	Service Service
+	Keys    []string
+	From    []string
+}
+
+// usesOf lists the services in target's environment that run code and have a
 // variable (project-wide, environment-wide or their own) referencing target.
-func (s *server) usersOf(ctx context.Context, target Service) ([]Service, error) {
+func (s *server) usesOf(ctx context.Context, target Service) ([]engineUse, error) {
 	all, err := s.listServices(ctx, target.env)
 	if err != nil {
 		return nil, err
 	}
 	mark := "${{" + target.Name + "."
-	var users []Service
+	var uses []engineUse
 	for _, svc := range all {
 		if !runsCode(svc.Type) {
 			continue
@@ -92,14 +100,86 @@ func (s *server) usersOf(ctx context.Context, target Service) ([]Service, error)
 		if err != nil {
 			return nil, err
 		}
-		for _, v := range vars {
-			if strings.Contains(v.Value, mark) {
-				users = append(users, svc)
-				break
+		u := engineUse{Service: svc}
+		for _, k := range slices.Sorted(maps.Keys(vars)) {
+			if v := vars[k]; strings.Contains(v.Value, mark) {
+				u.Keys = append(u.Keys, k)
+				if !slices.Contains(u.From, v.Source) {
+					u.From = append(u.From, v.Source)
+				}
 			}
 		}
+		if len(u.Keys) > 0 {
+			uses = append(uses, u)
+		}
 	}
-	return users, nil
+	return uses, nil
+}
+
+// usersOf is usesOf's services.
+func (s *server) usersOf(ctx context.Context, target Service) ([]Service, error) {
+	uses, err := s.usesOf(ctx, target)
+	var users []Service
+	for _, u := range uses {
+		users = append(users, u.Service)
+	}
+	return users, err
+}
+
+// engineVarGroup is a set of an engine's variables read by the same kind of client,
+// for its page.
+type engineVarGroup struct {
+	Label, Help string
+	Vars        []engineVar
+}
+
+// engineVar is one variable an engine offers, and whether its environment has it as a
+// reference to the engine.
+type engineVar struct {
+	Key   string
+	InEnv bool
+}
+
+// engineVarGroups sorts the variables an engine offers (keys) into groups by what
+// reads them, in a fixed order; envVars are its environment's variables, for InEnv.
+func engineVarGroups(name string, keys []string, envVars map[string]string) []engineVarGroup {
+	groups := []engineVarGroup{
+		{Label: "Connection URL", Help: "One string with everything needed to connect. Most libraries and ORMs take this."},
+		{Label: "Laravel", Help: "Laravel's config reads these: database.php for DB_*, the redis and s3 settings for the rest."},
+		{Label: "psql and libpq", Help: "Postgres's own clients read these, so psql connects with no arguments."},
+		{Label: "Host, port and credentials", Help: "For clients configured piece by piece."},
+		{Label: "S3", Help: "AWS SDKs and S3-compatible clients read these."},
+		{Label: "Read replicas and pooling", Help: "Present while it has read replicas or connection pooling on."},
+		{Label: "Other"},
+	}
+	for _, k := range keys {
+		i := 6
+		switch {
+		case strings.Contains(k, "READ") || strings.Contains(k, "POOL"):
+			i = 5
+		case k == "DATABASE_URL" || k == "MONGODB_URI" || k == "MONGO_URL" || k == "REDIS_URL" || k == "AMQP_URL" || k == "RABBITMQ_URL" || k == "S3_URL":
+			i = 0
+		case strings.HasPrefix(k, "DB_"):
+			i = 1
+		case strings.HasPrefix(k, "PG"):
+			i = 2
+		case strings.HasPrefix(k, "AWS_") || strings.HasPrefix(k, "S3_"):
+			i = 4
+		case strings.HasSuffix(k, "_URL") || strings.HasSuffix(k, "_URI"):
+			i = 0
+		default:
+			i = 3
+		}
+		v, ok := envVars[k]
+		groups[i].Vars = append(groups[i].Vars, engineVar{Key: k, InEnv: ok && strings.Contains(v, "${{"+name+".")})
+	}
+	var out []engineVarGroup
+	for _, g := range groups {
+		if len(g.Vars) > 0 {
+			out = append(out, g)
+		}
+	}
+	return out
 }
 
 // releaseUsersOfEngine redeploys every live service that uses the engine-backed

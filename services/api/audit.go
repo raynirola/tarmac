@@ -35,6 +35,10 @@ func (rt *router) HandleFunc(pattern string, h http.HandlerFunc) {
 // auditActions are readable names for changes, by route; anything missing is logged by
 // its route.
 var auditActions = map[string]string{
+	"POST /v1/projects/{project}/environments/{env}/services/{service}/password/rotate": "service.password_rotate",
+	"POST /v1/projects/{project}/environments/{env}/services/{service}/upgrade":         "service.upgrade",
+	"POST /account/password":                                                                 "account.password",
+	"POST /account/tokens":                                                                   "token.create",
 	"POST /v1/projects":                                                                      "project.create",
 	"DELETE /v1/projects/{project}":                                                          "project.delete",
 	"PATCH /v1/projects/{project}/variables":                                                 "variables.set_shared",
@@ -186,12 +190,47 @@ func (s *server) audited(pattern string, h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// auditAction is a route's readable action name, or the route itself.
+// auditAction is a route's readable action name: from auditActions, else made from
+// the route (POST .../services/{service}/password/rotate is service.password_rotate).
+// Entries written before a route had a name hold the route, so listing runs them
+// through here too.
 func auditAction(pattern string) string {
 	if a, ok := auditActions[pattern]; ok {
 		return a
 	}
-	return pattern
+	method, path, ok := strings.Cut(pattern, " ")
+	if !ok {
+		return pattern // already a name
+	}
+	var segs []string
+	for _, s := range strings.Split(path, "/") {
+		if s != "" && s != "v1" {
+			segs = append(segs, s)
+		}
+	}
+	last := -1
+	for i, s := range segs {
+		if strings.HasPrefix(s, "{") {
+			last = i
+		}
+	}
+	noun, tail := "", []string(nil)
+	switch {
+	case last > 0:
+		noun, tail = strings.TrimSuffix(segs[last-1], "s"), segs[last+1:]
+	case len(segs) > 0:
+		noun, tail = strings.TrimSuffix(segs[0], "s"), segs[1:]
+	default:
+		return pattern
+	}
+	verb := strings.ReplaceAll(strings.Join(tail, "_"), "-", "_")
+	if verb == "" {
+		verb = map[string]string{http.MethodDelete: "delete", http.MethodPost: "create"}[method]
+		if verb == "" {
+			verb = "update"
+		}
+	}
+	return noun + "." + verb
 }
 
 // auditTarget names what a request acted on, from its path: shop/production/web, a deployment ID...
@@ -280,7 +319,9 @@ func (s *server) auditEvents(ctx context.Context, wsID, project string, limit in
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (AuditEvent, error) {
 		var e AuditEvent
-		return e, row.Scan(&e.ID, &e.Actor, &e.Via, &e.Action, &e.Target, &e.Status, &e.Details, &e.IP, &e.At)
+		err := row.Scan(&e.ID, &e.Actor, &e.Via, &e.Action, &e.Target, &e.Status, &e.Details, &e.IP, &e.At)
+		e.Action = auditAction(e.Action)
+		return e, err
 	})
 }
 

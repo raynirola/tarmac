@@ -135,11 +135,21 @@
   <div class="tile-head"><div><div class="label">{{.Label}}</div><div class="value">{{.Value}}</div></div>
     {{if .Peak}}<dl class="range-stats"><dt>avg</dt><dd>{{.Avg}}</dd><dt>peak</dt><dd>{{.Peak}}</dd></dl>{{end}}</div>
   {{.Chart}}</div>{{end}}</div>{{end}}
-{{if .Svc.Engine}}<div class="section-head"><h2 id="links">Used by</h2></div>
-<div class="card">{{if .Svc.UsedBy}}<table>{{range .Svc.UsedBy}}<tr><td><a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{.}}">{{.}}</a></td></tr>{{end}}</table>
-{{else}}<p class="pad muted">No service references it yet.</p>{{end}}
-{{with .Injects}}<div class="pad"><p class="muted" style="margin:0 0 .4rem">It offers these; reference one as <code>${{"{{"}}{{$.Svc.Name}}.KEY}}</code> in the <a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}#vars">environment's variables</a> or a service's own.</p><div class="chips">{{range .}}<code>{{.}}</code>{{end}}</div></div>{{end}}
-</div>{{end}}
+{{if .Svc.Engine}}{{$ref := printf "${{%s.KEY}}" .Svc.Name}}
+<div class="section-head"><h2 id="links">Used by</h2></div>
+<p class="lead">Services whose variables reference {{.Svc.Name}}. They redeploy with its new values when it becomes ready, and when its password, read replicas or pooling change.</p>
+<div class="dlist uses">{{range .Uses}}<a class="urow" href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}/{{.Service.Name}}">{{icon .Service}}
+  <span class="uname">{{.Service.Name}} <span class="kind">{{.Service.Type}}</span></span>
+  <span class="ufrom">{{len .Keys}} variable{{if ne (len .Keys) 1}}s{{end}} · {{range $i, $f := .From}}{{if $i}} and {{end}}{{if eq $f "environment"}}from {{$.Svc.Environment}}{{else if eq $f "service"}}its own{{else if eq $f "project"}}shared{{else}}{{$f}}{{end}}{{end}}</span>
+  <span class="ukeys" title="{{join .Keys ", "}}">{{join .Keys ", "}}</span></a>
+{{else}}<div class="empty-state"><strong>No service references {{.Svc.Name}} yet</strong><p>Add its variables to {{.Svc.Environment}}'s from the list below, or reference one in a service's own variables.</p></div>{{end}}</div>
+{{with .VarGroups}}<div class="section-head"><h2 id="variables-offered">Connection variables</h2></div>
+<p class="lead">What {{$.Svc.Name}} offers. Reference any of them as <code>{{$ref}}</code> in <a href="/p/{{$.Svc.Project}}/{{$.Svc.Environment}}#vars">{{$.Svc.Environment}}'s variables</a> (every service gets those) or in one service's own. To use one under another name, set e.g. <code>REPORTS_URL=${{"{{"}}{{$.Svc.Name}}.DATABASE_URL}}</code>.</p>
+<div class="card vargroups">{{range .}}<div class="vgroup"><div class="vghead"><strong>{{.Label}}</strong>{{with .Help}}<span>{{.}}</span>{{end}}</div>
+  <table class="vtable">{{range .Vars}}<tr><td class="vk"><code>{{.Key}}</code></td>
+    <td class="vr"><code class="muted">${{"{{"}}{{$.Svc.Name}}.{{.Key}}}}</code><button type="button" class="link" data-copy="${{"{{"}}{{$.Svc.Name}}.{{.Key}}}}">Copy</button></td>
+    <td class="vs">{{if .InEnv}}<span class="badge live" title="{{$.Svc.Environment}} has {{.Key}} referencing {{$.Svc.Name}}">in {{$.Svc.Environment}}</span>{{else}}<span class="muted" title="Not in {{$.Svc.Environment}}'s variables as a reference to {{$.Svc.Name}}">not in environment</span>{{end}}</td></tr>{{end}}</table></div>{{end}}</div>{{end}}
+{{end}}
 </section>
 {{if or .MY .MYErr}}<section class="tab" data-tab="stats">
 {{with .MYErr}}<p class="err">{{.}}</p>{{end}}

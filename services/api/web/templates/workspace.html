@@ -68,10 +68,15 @@
 </table></div>{{else}}<p class="muted">Usage needs ClickHouse, which isn't reachable.</p>{{end}}
 
 </section>
-<section class="tab" data-tab="activity"><h2>Activity</h2>
-<div class="card scroll"><table><tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th>Result</th></tr>
-{{range .Audit}}<tr><td class="muted">{{ago .At}}</td><td>{{.Actor}} <span class="muted">via {{.Via}}</span></td><td><code>{{.Action}}</code></td>
-<td class="wrap">{{.Target}}{{range $k, $v := .Details}} <span class="muted">{{$k}}={{$v}}</span>{{end}}</td>
-<td><span class="badge {{if lt .Status 300}}live{{else if lt .Status 500}}building{{else}}failed{{end}}">{{.Status}}</span></td></tr>{{end}}
+<section class="tab" data-tab="activity"><div class="stitle"><h2>Activity <span class="muted" style="font-weight:400">· the latest 50 changes</span></h2></div>
+<div class="card scroll"><table class="audit"><colgroup><col class="c-when"><col class="c-who"><col class="c-action"><col><col class="c-res"></colgroup>
+<tr><th>When</th><th>Who</th><th>Action</th><th>Target</th><th class="num">Result</th></tr>
+{{range .Audit}}<tr><td class="muted" title="{{utc .At}}">{{ago .At}}</td>
+<td class="who"><span class="trunc" title="{{.Actor}}">{{.Actor}}</span><span class="muted via">via {{.Via}}</span></td>
+<td><code class="trunc" title="{{.Action}}">{{.Action}}</code></td>
+<td class="tgt">{{with .Target}}<span class="trunc" title="{{.}}">{{.}}</span>{{else}}<span class="muted">–</span>{{end}}
+  {{with .Details}}<div class="adetails">{{range $k, $v := .}}<span class="kv" title="{{$k}}={{$v}}"><span class="k">{{$k}}</span><code>{{$v}}</code></span>{{end}}</div>{{end}}</td>
+<td class="num"><span class="badge {{if lt .Status 400}}live{{else if lt .Status 500}}awaiting_approval{{else}}failed{{end}}" title="HTTP {{.Status}}">{{if lt .Status 400}}ok{{else}}{{.Status}}{{end}}</span></td></tr>
+{{else}}<tr><td colspan="5" class="muted">Nothing yet. Changes made from the dashboard, the CLI and the API show here.</td></tr>{{end}}
 </table></div></section>
 {{end}}

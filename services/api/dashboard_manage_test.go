@@ -87,7 +87,8 @@ func TestManagePagesRender(t *testing.T) {
 			"cron": {servicePage, map[string]any{"Svc": Service{Name: "nightly", Type: typeCron, Schedule: "0 3 * * *", Project: "shop", Environment: "production"}}},
 			"database": {servicePage, map[string]any{"Svc": db, "CanBackup": true, "MaskedURL": "postgres://u:••••••@127.0.0.1:5432/db",
 				"Backups": []Backup{{ID: "b1", Status: "completed", StartedAt: now}}, "Environments": p.Environments,
-				"Injects": []string{"DATABASE_URL"}}},
+				"Injects": []string{"DATABASE_URL"}, "Uses": []engineUse{{Service: app, Keys: []string{"DATABASE_URL"}, From: []string{"environment"}}},
+				"VarGroups": engineVarGroups("db", []string{"DATABASE_URL", "DB_HOST", "PGHOST", "DATABASE_READ_URL"}, map[string]string{"DATABASE_URL": "${{db.DATABASE_URL}}"})}},
 		}
 		live.Project, live.Environment, live.Service = "shop", "production", "web"
 		live.Git = &GitCommit{Repo: "acme/shop", SHA: "8c78e9f0aa", Branch: "main", Message: "remove route", Author: "ray"}

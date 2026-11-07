@@ -32,3 +32,19 @@ func TestPublicErrors(t *testing.T) {
 		t.Errorf("log: %q", got)
 	}
 }
+
+// Routes without a name in auditActions get one made from the route, and stored routes
+// read back as names.
+func TestAuditActionNames(t *testing.T) {
+	for pattern, want := range map[string]string{
+		"POST /v1/projects/{project}/environments/{env}/services/{service}/password/rotate": "service.password_rotate",
+		"DELETE /v1/projects/{project}/environments/{env}/services/{service}/domains/{d}":   "domain.delete",
+		"PUT /v1/projects/{project}/environments/{env}/services/{service}/thing-x":          "service.thing_x",
+		"POST /account/password": "account.password",
+		"service.create":         "service.create",
+	} {
+		if got := auditAction(pattern); got != want {
+			t.Errorf("%s: %s, want %s", pattern, got, want)
+		}
+	}
+}

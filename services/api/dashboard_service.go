@@ -89,6 +89,12 @@ func (s *server) servicePageEngine(r *http.Request, svc Service, data map[string
 	}
 	data["MaskedURL"] = maskPassword(svc.ConnURL, svc.Credentials["password"])
 	s.servicePagePITR(r, svc, data, look)
+	if uses, err := s.usesOf(r.Context(), svc); err == nil {
+		data["Uses"] = uses
+	}
+	if envVars, err := s.variables(r.Context(), scopeEnvironment, svc.env.ID); err == nil {
+		data["VarGroups"] = engineVarGroups(svc.Name, engineKeys(svc), envVars)
+	}
 	if e, ok := engines.Get(svc.Engine); ok {
 		injects := sortedKeys(e.AppEnv(svc.Credentials, svc.Name, 0))
 		data["Injects"], data["RefKey"] = injects, ""

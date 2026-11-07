@@ -3708,7 +3708,8 @@
         },
         "tags": [
           "rotate"
-        ]
+        ],
+        "x-tarmac-audit-action": "service.password_rotate"
       }
     },
     "/v1/projects/{project}/environments/{env}/services/{service}/pitr": {
@@ -4511,7 +4512,8 @@
         },
         "tags": [
           "upgrade"
-        ]
+        ],
+        "x-tarmac-audit-action": "service.upgrade"
       }
     },
     "/v1/projects/{project}/environments/{env}/services/{service}/vacuum": {

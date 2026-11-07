@@ -686,3 +686,35 @@
   .injected .recs { border: 0; border-top: 1px solid var(--line); border-radius: 0; max-height: 15rem; overflow-y: auto; }
   .recs.refs label { color: var(--fg); } .recs.refs label .v { color: var(--muted); font-size: 11.5px; }
   .recs label:has(input:not(:checked)) { opacity: .55; }
+  /* The workspace's activity: fixed columns, so a long command or route never widens the page. */
+  table.audit { table-layout: fixed; }
+  table.audit col.c-when { width: 6.5rem; } table.audit col.c-who { width: 13rem; } table.audit col.c-action { width: 12.5rem; } table.audit col.c-res { width: 4.5rem; }
+  table.audit td { vertical-align: top; }
+  table.audit .trunc { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+  table.audit td.who .via { display: block; font-size: 12px; }
+  table.audit .adetails { display: flex; flex-direction: column; gap: .15rem; margin-top: .3rem; }
+  table.audit .adetails .kv { display: flex; gap: .45rem; min-width: 0; font-size: 12px; }
+  table.audit .adetails .k { flex: none; color: var(--muted); }
+  table.audit .adetails code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mid); font-size: 11.5px; }
+  @media (max-width: 760px) { table.audit col.c-who { width: 8rem; } table.audit col.c-action { width: 8rem; } table.audit col.c-when { width: 4.5rem; } }
+  /* An engine's page: who uses it, and the variables it offers by kind of client. */
+  p.lead { margin: -.2rem 0 .8rem; color: var(--muted); font-size: 13px; max-width: 46rem; }
+  p.lead code { font-size: 12px; color: var(--mid); }
+  .urow { display: grid; grid-template-columns: 1.3rem minmax(8rem, 12rem) minmax(9rem, 14rem) minmax(0, 1fr); align-items: center; gap: .9rem; padding: .7rem 1.1rem; color: var(--fg); text-decoration: none; font-size: 13.5px; }
+  .urow + .urow { border-top: 1px solid var(--line); } .urow:hover { background: var(--subtle); }
+  .urow .svc-icon { width: 1.2rem; height: 1.2rem; padding: 1px; }
+  .urow .uname { font-weight: 500; } .urow .kind { color: var(--muted); font-weight: 400; font-size: 12px; margin-left: .3rem; }
+  .urow .ufrom { color: var(--mid); font-size: 12.5px; }
+  .urow .ukeys { color: var(--muted); font: 11.5px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  @media (max-width: 760px) { .urow { grid-template-columns: 1.3rem 1fr; } .urow .ufrom, .urow .ukeys { grid-column: 2; } }
+  .vargroups { overflow: hidden; }
+  .vgroup + .vgroup { border-top: 1px solid var(--line); }
+  .vghead { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .7rem; padding: .7rem 1rem .5rem; background: var(--subtle); border-bottom: 1px solid var(--line); }
+  .vghead strong { font-size: 13px; font-weight: 600; } .vghead span { color: var(--muted); font-size: 12.5px; }
+  table.vtable { table-layout: fixed; } table.vtable td { padding: .45rem 1rem; }
+  table.vtable td.vk { width: 13rem; } table.vtable td.vs { width: 10rem; text-align: right; font-size: 12px; }
+  table.vtable td.vr { overflow: hidden; text-overflow: ellipsis; }
+  table.vtable td.vr code { font-size: 11.5px; margin-right: .6rem; }
+  table.vtable td.vr button.link { font-size: 12px; opacity: 0; }
+  table.vtable tr:hover td.vr button.link, table.vtable td.vr button.link:focus-visible { opacity: 1; }
+  @media (max-width: 640px) { table.vtable td.vk { width: auto; } table.vtable td.vs { display: none; } table.vtable td.vr { display: none; } }
