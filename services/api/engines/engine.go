@@ -7,6 +7,7 @@ package engines
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -268,18 +269,34 @@ func randomHex(n int) string {
 }
 
 // SplitExecEnvs separates a command's leading ExecEnv elements, as KEY=value pairs,
-// from the command itself. Only leading ones count: everything from the command's first
-// real argument on is the command's, whatever it looks like.
-func SplitExecEnvs(cmd []string) (env, argv []string) {
-	for i, a := range cmd {
-		k, v, ok := SplitExecEnv(a)
+// from the command itself. Only leading ones count. Anything after them holding a NUL
+// byte, which no real argument can, is an error (ErrMisplacedExecEnv): it's an ExecEnv
+// element out of place, or text made to look like one, and passing it on as an
+// argument would put its value where any process listing shows it.
+func SplitExecEnvs(cmd []string) (env, argv []string, err error) {
+	i := 0
+	for ; i < len(cmd); i++ {
+		k, v, ok := SplitExecEnv(cmd[i])
 		if !ok {
-			return env, cmd[i:]
+			break
 		}
 		env = append(env, k+"="+v)
 	}
-	return env, nil
+	argv = cmd[i:]
+	for _, a := range argv {
+		if strings.ContainsRune(a, 0) {
+			return nil, nil, ErrMisplacedExecEnv
+		}
+	}
+	if len(argv) == 0 {
+		argv = nil
+	}
+	return env, argv, nil
 }
+
+// ErrMisplacedExecEnv is SplitExecEnvs' error for a command with an ExecEnv element
+// (or any NUL byte) after its first real argument. The command isn't run.
+var ErrMisplacedExecEnv = errors.New("a command's environment settings must come before the command")
 
 // SplitExecEnv reads an ExecEnv element.
 func SplitExecEnv(arg string) (key, value string, ok bool) {

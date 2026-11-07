@@ -5,8 +5,12 @@
 // same project (a PR preview, a development environment), can plant files a production
 // build then picks up. Each builder's cache is capped (BUILD_CACHE_MAX_PER_WORKSPACE,
 // which now applies per environment), a builder is stopped after an hour without builds
-// (it starts again on the next one), and removed with its cache after a week without
-// any (the environment may be gone, as previews are).
+// (it starts again on the next one), and removed with its cache after a day without
+// any, or as soon as its environment is deleted (removeBuilder).
+//
+// A workspace runs at most BUILD_CONCURRENCY_PER_WORKSPACE builds at once (default 2);
+// the rest wait their turn (buildQueue), so one tenant can't start builders without
+// bound however many environments or deploys it starts.
 //
 // Builders pull public images through the pull-through mirrors in compose.yaml, so a new
 // workspace's first build doesn't download Railpack's base images again: they're
@@ -21,6 +25,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,16 +37,20 @@ const (
 	builderVersion = "2" // bump when the builder's config changes; older builders are recreated
 )
 
-// builderSetup serialises creating builders; builderUsed is when each was last used,
-// for stopping idle ones.
+// builderSetup serialises creating and removing builders, and guards builderActive;
+// builderUsed is when each was last used, for stopping idle ones.
 var (
-	builderSetup sync.Mutex
-	builderUsed  sync.Map // builder name → time.Time of its last build
+	builderSetup  sync.Mutex
+	builderUsed   sync.Map           // builder name → time.Time of its last build
+	builderActive = map[string]int{} // builder name → builds running on it
 )
 
 // builderRetention is how long a builder is kept without a build before it's removed
-// with its cache; build cache older than this is dropped anyway (pruneBuilders).
-const builderRetention = 7 * 24 * time.Hour
+// with its cache (pruneBuilders).
+const builderRetention = 24 * time.Hour
+
+// builderIdle is how long a builder runs without a build before it's stopped.
+const builderIdle = time.Hour
 
 // builderName is the name of the builder of an environment in a workspace.
 func builderName(wsID, envID string) string {
@@ -55,35 +64,83 @@ func builderMarker(name string) string {
 	return filepath.Join(dataDir, "builders", name+".version")
 }
 
-// ensureBuilder returns the environment's builder, creating it on first use.
-func ensureBuilder(ctx context.Context, wsID, envID string) (string, error) {
-	name := builderName(wsID, envID)
+// ensureBuilder returns the environment's builder, creating it on first use, and marks
+// a build running on it until release is called: pruneBuilders neither stops nor
+// removes a builder while a build runs on it.
+func ensureBuilder(ctx context.Context, wsID, envID string) (name string, release func(), err error) {
+	name = builderName(wsID, envID)
 	builderUsed.Store(name, time.Now())
 	builderSetup.Lock()
 	defer builderSetup.Unlock()
+	if err := createBuilder(ctx, name); err != nil {
+		return "", nil, err
+	}
+	builderActive[name]++
+	release = sync.OnceFunc(func() {
+		builderSetup.Lock()
+		defer builderSetup.Unlock()
+		if _, ok := builderUsed.Load(name); ok { // not removed meanwhile (removeBuilder)
+			builderUsed.Store(name, time.Now())
+		}
+		if builderActive[name]--; builderActive[name] <= 0 {
+			delete(builderActive, name)
+		}
+	})
+	return name, release, nil
+}
+
+// createBuilder makes the builder called name unless it exists with the current
+// config. builderSetup must be held.
+func createBuilder(ctx context.Context, name string) error {
 	marker := builderMarker(name)
 	now := time.Now()
 	os.Chtimes(marker, now, now) // used now, for pruneBuilders; missing until it's made
 	current, _ := os.ReadFile(marker)
 	if docker(ctx, io.Discard, "buildx", "inspect", name) == nil {
 		if string(current) == builderVersion {
-			return name, nil
+			return nil
 		}
 		docker(ctx, io.Discard, "buildx", "rm", "-f", name) // made with an older config
 	}
 	config, err := builderConfig(ctx)
 	if err != nil {
-		return "", infra(err)
+		return infra(err)
 	}
 	var out strings.Builder
 	if err := docker(ctx, &out, "buildx", "create", "--name", name, "--driver", "docker-container",
 		"--driver-opt", "image="+buildkitImage, "--buildkitd-config", config, "--bootstrap"); err != nil {
-		return "", infra(fmt.Errorf("creating the environment's builder: %w: %s", err, lastLine(out.String())))
+		return infra(fmt.Errorf("creating the environment's builder: %w: %s", err, lastLine(out.String())))
 	}
 	os.MkdirAll(filepath.Dir(marker), 0o755)
 	os.WriteFile(marker, []byte(builderVersion), 0o644)
-	slog.Info("created an environment builder", "workspace", wsID, "environment", envID, "builder", name)
-	return name, nil
+	slog.Info("created an environment builder", "builder", name)
+	return nil
+}
+
+// removeBuilder removes the builder of a deleted environment with its cache, if it has
+// one. A build still running on it fails; its environment is gone.
+func removeBuilder(ctx context.Context, wsID, envID string) {
+	name := builderName(wsID, envID)
+	builderSetup.Lock()
+	defer builderSetup.Unlock()
+	dropBuilder(ctx, name)
+}
+
+// dropBuilder removes the builder called name and its cache (buildx rm keeps no state
+// unless asked), and forgets it. builderSetup must be held.
+func dropBuilder(ctx context.Context, name string) {
+	if docker(ctx, io.Discard, "buildx", "inspect", name) != nil {
+		os.Remove(builderMarker(name))
+		builderUsed.Delete(name)
+		return // never made, or already gone
+	}
+	if err := docker(ctx, io.Discard, "buildx", "rm", "-f", name); err != nil {
+		slog.Warn("removing a builder", "builder", name, "err", err)
+		return
+	}
+	os.Remove(builderMarker(name))
+	builderUsed.Delete(name)
+	slog.Info("removed an environment builder", "builder", name)
 }
 
 // dataDir is where builder configs live; set at start-up.
@@ -114,7 +171,8 @@ func builderConfig(ctx context.Context) (string, error) {
 }
 
 // pruneBuilders caps each builder's cache, stops idle ones and removes those unused for
-// builderRetention, including any left from when builders were per workspace.
+// builderRetention, including any left from when builders were per workspace. A
+// builder a build is running on is left alone.
 func pruneBuilders(ctx context.Context) {
 	out, err := dockerOutput(ctx, "buildx", "ls", "--format", "{{.Name}}")
 	if err != nil {
@@ -125,20 +183,31 @@ func pruneBuilders(ctx context.Context) {
 		if !strings.HasPrefix(name, "tarmac-ws-") {
 			continue
 		}
-		if builderExpired(name, time.Now()) {
-			if err := docker(ctx, io.Discard, "buildx", "rm", "-f", name); err == nil {
-				os.Remove(builderMarker(name))
-				builderUsed.Delete(name)
-			}
+		if pruneIdleBuilder(ctx, name, time.Now()) {
 			continue
 		}
 		docker(ctx, io.Discard, "buildx", "prune", "--builder", name, "-f", "--filter", "until=168h")
 		docker(ctx, io.Discard, "buildx", "prune", "--builder", name, "-f", "--max-used-space", limit)
-		last, ok := builderUsed.Load(name)
-		if !ok || time.Since(last.(time.Time)) > time.Hour {
-			docker(ctx, io.Discard, "buildx", "stop", name)
-		}
 	}
+}
+
+// pruneIdleBuilder removes the builder called name if it has expired, or stops it
+// after builderIdle without a build, unless a build is running on it. It says whether
+// the builder was removed.
+func pruneIdleBuilder(ctx context.Context, name string, now time.Time) bool {
+	builderSetup.Lock()
+	defer builderSetup.Unlock()
+	if builderActive[name] > 0 {
+		return false
+	}
+	if builderExpired(name, now) {
+		dropBuilder(ctx, name)
+		return true
+	}
+	if last, ok := builderUsed.Load(name); !ok || now.Sub(last.(time.Time)) > builderIdle {
+		docker(ctx, io.Discard, "buildx", "stop", name)
+	}
+	return false
 }
 
 // builderExpired says a builder has gone builderRetention without starting a build, by
@@ -154,4 +223,69 @@ func builderExpired(name string, now time.Time) bool {
 	}
 	info, err := os.Stat(builderMarker(name))
 	return err != nil || now.Sub(info.ModTime()) > builderRetention
+}
+
+// buildQueue holds each workspace's builds to at most a few at once; the rest wait,
+// in the order they came, for a running one to finish.
+type buildQueue struct {
+	mu    sync.Mutex
+	limit func() int
+	slots map[string]*buildSlots
+}
+
+// buildSlots are a workspace's places for running builds, and how many builds hold or
+// wait for one.
+type buildSlots struct {
+	running chan struct{}
+	users   int
+}
+
+// builds is the platform's buildQueue.
+var builds = &buildQueue{limit: buildConcurrency, slots: map[string]*buildSlots{}}
+
+// buildConcurrency is how many builds a workspace runs at once:
+// BUILD_CONCURRENCY_PER_WORKSPACE, default 2.
+func buildConcurrency() int {
+	n, err := strconv.Atoi(env("BUILD_CONCURRENCY_PER_WORKSPACE", "2"))
+	if err != nil || n < 1 {
+		return 2
+	}
+	return n
+}
+
+// acquire waits for one of the workspace's places for a build, calling waiting first
+// if none is free, and returns a release that frees it. It gives up when ctx ends.
+func (q *buildQueue) acquire(ctx context.Context, wsID string, waiting func()) (release func(), err error) {
+	q.mu.Lock()
+	slots := q.slots[wsID]
+	if slots == nil {
+		slots = &buildSlots{running: make(chan struct{}, q.limit())}
+		q.slots[wsID] = slots
+	}
+	slots.users++
+	q.mu.Unlock()
+	leave := func() {
+		q.mu.Lock()
+		if slots.users--; slots.users == 0 {
+			delete(q.slots, wsID)
+		}
+		q.mu.Unlock()
+	}
+	select {
+	case slots.running <- struct{}{}:
+	default:
+		if waiting != nil {
+			waiting()
+		}
+		select {
+		case slots.running <- struct{}{}:
+		case <-ctx.Done():
+			leave()
+			return nil, ctx.Err()
+		}
+	}
+	return sync.OnceFunc(func() {
+		<-slots.running
+		leave()
+	}), nil
 }

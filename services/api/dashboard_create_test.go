@@ -5,10 +5,11 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"io"
 	"net/http/httptest"
 	"os"
-	"slices"
 	"strings"
 	"tarmac/api/engines"
 	"testing"
@@ -94,23 +95,49 @@ func TestMultilineEnv(t *testing.T) {
 // (a user's console command) can pass for one, and that no engine command carries a
 // password in its arguments.
 func TestExecEnv(t *testing.T) {
-	args, env := execArgs("c1", []string{engines.ExecEnv("REDISCLI_AUTH", "pw"), "valkey-cli", "ping"}, ExecOpts{Stdin: true})
-	if strings.Join(args, " ") != "exec -i -e REDISCLI_AUTH c1 valkey-cli ping" || len(env) != 1 || env[0] != "REDISCLI_AUTH=pw" {
-		t.Fatalf("args %q env %q", args, env)
+	args, env, err := execArgs("c1", []string{engines.ExecEnv("REDISCLI_AUTH", "pw"), "valkey-cli", "ping"}, ExecOpts{Stdin: true})
+	if err != nil || strings.Join(args, " ") != "exec -i -e REDISCLI_AUTH c1 valkey-cli ping" || len(env) != 1 || env[0] != "REDISCLI_AUTH=pw" {
+		t.Fatalf("args %q env %q err %v", args, env, err)
 	}
 	// A console command is the user's text after sh -c: never an ExecEnv element, even
-	// one built with the real marker, nor one spelled with the old fixed marker.
+	// one built with the real marker, nor one spelled with the old fixed marker. Nor is
+	// it passed on as an argument, where its value would show: the command is refused.
 	for _, smuggled := range []string{engines.ExecEnv("DOCKER_HOST", "tcp://127.0.0.1:8123"), "\x00tarmac-env:DOCKER_HOST=tcp://127.0.0.1:8123"} {
-		args, env := execArgs("c1", []string{"sh", "-c", smuggled}, ExecOpts{})
-		if env != nil || len(args) != 5 || args[4] != smuggled {
-			t.Errorf("smuggled ExecEnv taken: args %q env %q", args, env)
+		args, env, err := execArgs("c1", []string{"sh", "-c", smuggled}, ExecOpts{})
+		if !errors.Is(err, engines.ErrMisplacedExecEnv) || env != nil || args != nil {
+			t.Errorf("smuggled ExecEnv not refused: args %q env %q err %v", args, env, err)
 		}
-		if env, argv := engines.SplitExecEnvs([]string{"\x00tarmac-env:K=v", "sh"}); env != nil || len(argv) != 2 {
-			t.Errorf("old fixed marker still read: %q %q", env, argv)
+	}
+	if env, argv, err := engines.SplitExecEnvs([]string{"\x00tarmac-env:K=v", "sh"}); err == nil || env != nil || argv != nil {
+		t.Errorf("old fixed marker not refused: %q %q %v", env, argv, err)
+	}
+	// A misplaced ExecEnv element (a platform bug) is an error, never a literal argument
+	// holding the marker and the secret, wherever it sits.
+	for _, cmd := range [][]string{
+		{"mysqladmin", engines.ExecEnv("MYSQL_PWD", "s3cr3t"), "ping"},
+		{engines.ExecEnv("A", "1"), "sh", engines.ExecEnv("MYSQL_PWD", "s3cr3t")},
+	} {
+		if env, argv, err := engines.SplitExecEnvs(cmd); !errors.Is(err, engines.ErrMisplacedExecEnv) || env != nil || argv != nil {
+			t.Errorf("misplaced ExecEnv in %q passed: env %q argv %q", engines.Redact(cmd), env, argv)
+		}
+		if args, _, err := execArgs("c1", cmd, ExecOpts{}); err == nil || args != nil {
+			t.Errorf("execArgs took a misplaced ExecEnv: %q", engines.Redact(args))
+		}
+		c := dockerRuntime{}.ExecCommand(context.Background(), "c1", cmd, ExecOpts{})
+		if out, err := c.CombinedOutput(); !errors.Is(err, engines.ErrMisplacedExecEnv) || strings.Contains(strings.Join(c.Args, " "), "s3cr3t") {
+			t.Errorf("ExecCommand ran a misplaced ExecEnv: %q %v %s", c.Args, err, out)
+		}
+		if err := execIn(context.Background(), "c1", cmd, "", io.Discard, io.Discard); !errors.Is(err, engines.ErrMisplacedExecEnv) {
+			t.Errorf("execIn ran a misplaced ExecEnv: %v", err)
+		}
+		// Nor does any other docker command take one (docker run with a container's args).
+		c = dockerCmd(context.Background(), append([]string{"run", "--rm", "img"}, cmd...)...)
+		if err := c.Run(); !errors.Is(err, engines.ErrMisplacedExecEnv) || strings.Contains(strings.Join(c.Args, " "), "s3cr3t") {
+			t.Errorf("docker took a misplaced ExecEnv: %q %v", c.Args, err)
 		}
 	}
 	// A name the docker client reads for itself never goes into its environment.
-	args, env = execArgs("c1", []string{engines.ExecEnv("DOCKER_HOST", "tcp://x:2375"), "sh"}, ExecOpts{})
+	args, env, _ = execArgs("c1", []string{engines.ExecEnv("DOCKER_HOST", "tcp://x:2375"), "sh"}, ExecOpts{})
 	if strings.Join(args, " ") != "exec -e DOCKER_HOST=tcp://x:2375 c1 sh" || env != nil {
 		t.Fatalf("reserved name: args %q env %q", args, env)
 	}
@@ -127,7 +154,7 @@ func TestExecEnv(t *testing.T) {
 			cmds = append(cmds, b.BackupCommand(c), b.RestoreCommand(c))
 		}
 		for _, cmd := range cmds {
-			if _, argv := engines.SplitExecEnvs(cmd); slices.ContainsFunc(argv, func(a string) bool { _, _, ok := engines.SplitExecEnv(a); return ok }) {
+			if _, _, err := engines.SplitExecEnvs(cmd); err != nil {
 				t.Errorf("%s: an ExecEnv element after the command starts in %q", typ, engines.Redact(cmd))
 			}
 			for _, a := range cmd {

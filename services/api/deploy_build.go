@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/csv"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -58,12 +59,21 @@ func (s *server) buildConfig(ctx context.Context, svc Service, vars map[string]s
 // auto-detection) fed to BuildKit. config holds the build's KEY=value variables; the
 // environment also names its Railpack caches, so a preview's or another environment's
 // build never writes a cache this one reads. It returns what the image runs (icons.go),
-// which may be empty, and with Railpack is returned even if the build fails.
+// which may be empty, and with Railpack is returned even if the build fails. It waits
+// its turn if the workspace already runs its most builds at once (buildQueue).
 func (s *server) build(ctx context.Context, image, src string, config []string, wsID, envID string, log deployLog) (string, error) {
-	builder, err := ensureBuilder(ctx, wsID, envID)
+	done, err := builds.acquire(ctx, wsID, func() {
+		log.step("waiting for other builds in this workspace to finish")
+	})
 	if err != nil {
 		return "", err
 	}
+	defer done()
+	builder, release, err := ensureBuilder(ctx, wsID, envID)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	if _, err := os.Stat(filepath.Join(src, "Dockerfile")); err == nil {
 		return buildWithDockerfile(ctx, builder, image, src, log)
 	}
@@ -143,20 +153,20 @@ func railpackBuild(ctx context.Context, builder, image, src, plan string, config
 	// baked in one environment's values (e.g. Laravel's config cache) would be reused in
 	// another's build. Railpack's frontend uses the hash to invalidate those layers.
 	secretsHash := sha256.Sum256([]byte(strings.Join(config, "\n")))
-	// Railpack plans read the variables given to prepare as BuildKit secrets. Each is
-	// read from a private file, so no value is in buildx's arguments or its environment,
-	// which is the platform's minimal one (toolEnv).
-	secrets, cleanup, err := writeBuildSecrets(config)
+	// Railpack plans read the variables given to prepare as BuildKit secrets, which
+	// buildx reads from its environment (buildSecrets): never from its arguments, and
+	// never under a variable's own name, so none can reconfigure buildx.
+	secrets, err := buildSecrets(config)
 	if err != nil {
-		return infra(fmt.Errorf("writing build secrets: %w", err))
+		return infra(fmt.Errorf("passing build secrets: %w", err))
 	}
-	defer cleanup()
+	defer secrets.cleanup()
 	build := exec.CommandContext(ctx, "docker", "buildx", "build", "--builder", builder, "--progress=plain",
 		"--build-arg", "BUILDKIT_SYNTAX="+railpackFrontend,
 		"--build-arg", "secrets-hash="+hex.EncodeToString(secretsHash[:]),
 		"-f", plan, "-t", image, "--load")
-	build.Env = toolEnv("")
-	build.Args = append(append(build.Args, secrets...), src)
+	build.Env = toolEnv("", secrets.env...)
+	build.Args = append(append(build.Args, secrets.args...), src)
 	counter := newCacheCounter()
 	shown := newBuildOutput(log)
 	out := io.MultiWriter(shown, counter)
@@ -169,33 +179,102 @@ func railpackBuild(ctx context.Context, builder, image, src, plan string, config
 	return err
 }
 
-// writeBuildSecrets writes each of config's KEY=value variables to its own private file
-// (0600, in a directory only the API can read) and returns buildx's --secret options
-// for them, with a cleanup that removes the files.
-func writeBuildSecrets(config []string) (args []string, cleanup func(), err error) {
-	dir, err := os.MkdirTemp("", "tarmac-build-secrets-*")
-	if err != nil {
-		return nil, nil, err
-	}
-	cleanup = func() { os.RemoveAll(dir) }
-	for i, kv := range config {
-		k, v, _ := strings.Cut(kv, "=")
-		path := filepath.Join(dir, strconv.Itoa(i))
-		if err := os.WriteFile(path, []byte(v), 0o600); err != nil {
-			cleanup()
-			return nil, nil, err
-		}
-		args = append(args, "--secret", secretSpec(k, path))
-	}
-	return args, cleanup, nil
+// Limits on what buildSecrets passes in buildx's environment: Linux refuses a single
+// environment entry over 128KiB, and macOS an environment and arguments over 1MiB in
+// all. A value beyond them goes in a file instead.
+const (
+	maxEnvSecret  = 64 << 10
+	maxEnvSecrets = 512 << 10
+)
+
+// buildSecretPrefix names the environment entries buildSecrets passes values in.
+const buildSecretPrefix = "TARMAC_BUILD_SECRET_"
+
+// buildSecretSet is how a build's variables reach buildx as BuildKit secrets: its
+// --secret options, the KEY=value entries for its environment, and a cleanup that
+// removes any files they're read from.
+type buildSecretSet struct {
+	args, env []string
+	cleanup   func()
 }
 
-// secretSpec is buildx's --secret value for a secret read from a file. buildx reads it
-// as one CSV record, so the fields are quoted where they need it.
-func secretSpec(id, path string) string {
+// buildSecrets passes each of config's KEY=value variables to buildx as the secret
+// KEY. Values sit in buildx's environment under names of the platform's own
+// (TARMAC_BUILD_SECRET_n), so they touch no disk, show in no process listing (only
+// the API's own user can read another process's environment) and can't reconfigure
+// buildx whatever a variable is called. A value too large for an environment is
+// written to a 0600 file in a private directory of its own (buildSecretsDir), removed
+// on cleanup, or at the API's next start-up if it stops before then.
+func buildSecrets(config []string) (buildSecretSet, error) {
+	set := buildSecretSet{cleanup: func() {}}
+	var dir string
+	inEnv := 0
+	for i, kv := range config {
+		k, v, _ := strings.Cut(kv, "=")
+		name := buildSecretPrefix + strconv.Itoa(i)
+		if len(name)+1+len(v) <= maxEnvSecret && inEnv+len(name)+1+len(v) <= maxEnvSecrets {
+			inEnv += len(name) + 1 + len(v)
+			set.env = append(set.env, name+"="+v)
+			set.args = append(set.args, "--secret", secretSpec(k, "env", name))
+			continue
+		}
+		if dir == "" {
+			d, err := newBuildSecretsDir()
+			if err != nil {
+				return buildSecretSet{}, err
+			}
+			dir, set.cleanup = d, func() { os.RemoveAll(d) }
+		}
+		path := filepath.Join(dir, strconv.Itoa(i))
+		if err := writePrivate(path, v); err != nil {
+			set.cleanup()
+			return buildSecretSet{}, err
+		}
+		set.args = append(set.args, "--secret", secretSpec(k, "src", path))
+	}
+	return set, nil
+}
+
+// buildSecretsDir is where buildSecrets writes values too large for an environment:
+// a directory under the data directory that only the API's user can enter.
+func buildSecretsDir() string { return filepath.Join(dataDir, "build-secrets") }
+
+// newBuildSecretsDir makes a private directory (0700) for one build's secret files in
+// buildSecretsDir, which it makes private too.
+func newBuildSecretsDir() (string, error) {
+	root := buildSecretsDir()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(root, 0o700); err != nil { // made earlier with a looser mode
+		return "", err
+	}
+	return os.MkdirTemp(root, "build-*")
+}
+
+// writePrivate writes v to a new file at path that only the API's user can read.
+func writePrivate(path, v string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(v)
+	return errors.Join(err, f.Close())
+}
+
+// clearBuildSecrets removes secret files builds left behind when the API stopped in
+// the middle of one; it runs at start-up, before any build.
+func clearBuildSecrets() error {
+	return os.RemoveAll(buildSecretsDir())
+}
+
+// secretSpec is buildx's --secret value for the secret id read from source (env or
+// src) ref. buildx reads it as one CSV record, so the fields are quoted where they
+// need it.
+func secretSpec(id, source, ref string) string {
 	var b strings.Builder
 	w := csv.NewWriter(&b)
-	w.Write([]string{"id=" + id, "src=" + path})
+	w.Write([]string{"id=" + id, source + "=" + ref})
 	w.Flush()
 	return strings.TrimSuffix(b.String(), "\n")
 }
