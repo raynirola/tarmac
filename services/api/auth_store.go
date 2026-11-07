@@ -37,8 +37,10 @@ func (s *server) createUser(ctx context.Context, a newAccount) (User, error) {
 		hash = &h
 	}
 	u := User{ID: "usr_" + newID(), Email: a.Email, Name: a.Name, EmailVerified: a.Verified, CreatedAt: time.Now().UTC()}
-	tag, err := s.db.Exec(ctx, `INSERT INTO users (id, email, name, password_hash, email_verified, creates_workspaces, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING`, u.ID, a.Email, a.Name, hash, a.Verified, a.CreatesWorkspaces, u.CreatedAt)
+	// An unconfirmed password signup may not be its address's owner's (recoverAccount).
+	recoverable := !a.Verified && hash != nil
+	tag, err := s.db.Exec(ctx, `INSERT INTO users (id, email, name, password_hash, email_verified, creates_workspaces, created_at, recoverable)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING`, u.ID, a.Email, a.Name, hash, a.Verified, a.CreatesWorkspaces, u.CreatedAt, recoverable)
 	if err == nil && tag.RowsAffected() == 0 {
 		err = errExists
 	}

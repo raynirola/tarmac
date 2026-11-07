@@ -179,15 +179,12 @@ func TestRecoverAccount(t *testing.T) {
 		{"only invited, invite-only install", 0, false},
 	} {
 		db := &fakeAccountDB{epoch: 2, suspended: c.suspended, creates: c.creates}
-		u := User{ID: "usr_1", Name: "a name its maker chose", Email: "ann@example.com", Epoch: 2}
+		u := User{ID: "usr_1", Name: "Ann", Email: "ann@example.com", Epoch: 2}
 		if err := recoverAccount(context.Background(), db, &u, "bcrypt"); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		if u.Epoch != 3 {
 			t.Errorf("%s: epoch %d, want 3", c.name, u.Epoch)
-		}
-		if u.Name != "ann" {
-			t.Errorf("%s: name %q, want it reset to ann", c.name, u.Name)
 		}
 		// No workspace is made here, where a request already under way could reach it:
 		// the owner makes one when they next sign in.
@@ -209,7 +206,8 @@ func TestRecoverAccount(t *testing.T) {
 // in, and suspends, and cuts off, those nobody else is in.
 func TestLeaveWorkspacesSQL(t *testing.T) {
 	for _, want := range []string{
-		"DELETE FROM memberships WHERE user_id = $1 RETURNING workspace_id",
+		"DELETE FROM memberships WHERE user_id = $1 AND (SELECT recoverable FROM users WHERE id = $1) RETURNING workspace_id", // only accounts its owner may not have made
+		"UPDATE users SET creates_workspaces = true WHERE id = $1 AND EXISTS (SELECT 1 FROM suspended)",                       // never left with no workspace and no way to make one
 		"SET suspended_at = now()",
 		"m.user_id <> $1", // the deleted membership is still in the statement's snapshot
 		"DELETE FROM github_installations WHERE workspace_id IN (SELECT id FROM suspended)",

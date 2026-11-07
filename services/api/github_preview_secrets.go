@@ -34,7 +34,10 @@ const minScrubbedValue = 8
 // are only marked checked. It runs at start-up; a preview that fails is tried again at
 // the next.
 func (s *server) dropPreviewSecrets() {
-	ctx := context.Background()
+	// Bounded: start-up waits for it, and a preview it can't finish stays unchecked for
+	// the next start-up.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
 	if _, err := s.db.Exec(ctx, `UPDATE pr_previews x SET secrets_checked = true FROM environments b
 		WHERE b.id = x.base_env_id AND NOT b.protected AND NOT x.secrets_checked`); err != nil {
 		slog.Error("checking previews for copied secrets", "err", err)
@@ -231,13 +234,8 @@ func (s *server) releaseScrubbed(ctx context.Context, svcID string, scrub secret
 	if err != nil || svc.engineBacked() {
 		return err
 	}
-	// Its containers hold the secrets in their environment: stop them before the
-	// redeploy, so they don't keep running with them if it fails. A preview is down
-	// for the moment that takes; stopped, they aren't started again on their own.
-	for _, in := range live.Instances {
-		if err := runner.Stop(withNode(ctx, fleet.node(in.Node)), stopGrace*time.Second, in.Container); err != nil {
-			slog.Warn("stopping a preview's containers before removing its secrets", "service", svc.Name, "err", err)
-		}
+	if err := removeServiceContainers(ctx, svc.ID); err != nil {
+		return err // tried again at the next start-up: the preview stays unchecked
 	}
 	_, err = s.startDeployment(ctx, svc, triggerSecretCleanup, "",
 		deployPlan{Scrub: &scrub, Reason: "secret variables of the protected environment it previews were removed"})
@@ -305,4 +303,32 @@ func (s *server) scrubbedLiveConfig(ctx context.Context, svc Service, scrub secr
 	}
 	cfg := live.Config
 	return &cfg, nil
+}
+
+// removeServiceContainers removes every container of service svcID, on every node: its
+// replicas and any job run, which hold the copied secrets in their environment. Removed,
+// not stopped: a failed redeploy resumes stopped ones, and so does waking from sleep,
+// while a removed one is recreated from its deployment's (scrubbed) config. A node that
+// isn't up might still run one, so that's an error, for a retry.
+func removeServiceContainers(ctx context.Context, svcID string) error {
+	for _, n := range fleet.all() {
+		if !n.up.Load() {
+			return fmt.Errorf("a node isn't reachable to remove its containers")
+		}
+		nctx := withNode(ctx, n)
+		list, err := runner.List(nctx, "tarmac.service="+svcID, true)
+		if err != nil {
+			return err
+		}
+		names := make([]string, 0, len(list))
+		for _, in := range list {
+			names = append(names, in.Name)
+		}
+		if len(names) > 0 {
+			if err := runner.Remove(nctx, names...); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

@@ -65,8 +65,9 @@ func TestEgressScript(t *testing.T) {
 		"-A TARMAC-FORWARD-CTR -m conntrack --ctdir REPLY -m connmark --mark " + policyConnMark + " -j RETURN",
 		"-A TARMAC-INPUT-CTR -m conntrack --ctdir REPLY -m connmark --mark " + policyConnMark + " -j RETURN",
 		"-A TARMAC-MARK -p tcp ! --syn -j RETURN",
-		"-A TARMAC-MARK -i br-+ -m addrtype --src-type LOCAL -j DROP", // no forged node addresses
-		"-A TARMAC-MARK -i docker0 -m addrtype --src-type LOCAL -j DROP",
+		"-A TARMAC-SPOOF -i br-+ -m rpfilter --invert -j DROP", // no forged sources
+		"-A TARMAC-SPOOF -i docker0 -m rpfilter --invert -j DROP",
+		`iptables -w -t raw -C PREROUTING -j TARMAC-SPOOF 2>/dev/null || iptables -w -t raw -I PREROUTING 1 -j TARMAC-SPOOF`,
 		`iptables -w -t mangle -C PREROUTING -j TARMAC-MARK 2>/dev/null || iptables -w -t mangle -I PREROUTING 1 -j TARMAC-MARK`,
 		`iptables -w -t mangle -C OUTPUT -j TARMAC-MARK 2>/dev/null || iptables -w -t mangle -I OUTPUT 1 -j TARMAC-MARK`,
 		"-A TARMAC-FORWARD-CTR -o br-+ -j RETURN",
@@ -148,7 +149,7 @@ type packet struct {
 	dir                 string   // conntrack direction: ORIGINAL or REPLY
 	states              []string // conntrack states: NEW, ESTABLISHED, DNAT...
 	syn                 bool     // a TCP SYN
-	srcLocal            bool     // its source is one of the node's own addresses
+	spoofed             bool     // its source isn't routed back through the interface it came in on
 	marked              bool     // its connection has policyConnMark
 }
 
@@ -157,6 +158,9 @@ type packet struct {
 func marked(t *testing.T, rules []string, began packet) bool {
 	t.Helper()
 	began.states = []string{"NEW"}
+	if verdict(t, rules, "TARMAC-SPOOF", &began) == "DROP" { // raw, before conntrack: no entry at all
+		return false
+	}
 	verdict(t, rules, "TARMAC-MARK", &began)
 	return began.marked
 }
@@ -196,7 +200,7 @@ func verdict(t *testing.T, rules []string, chain string, pkt *packet) string {
 				i++
 			}
 			k, v := f[i], ""
-			if k != "--syn" && i+1 < len(f) {
+			if k != "--syn" && k != "--invert" && i+1 < len(f) { // flags without a value
 				i++
 				v = f[i]
 			}
@@ -217,8 +221,8 @@ func verdict(t *testing.T, rules []string, chain string, pkt *packet) string {
 				m = v == pkt.proto
 			case "--syn":
 				m = pkt.proto == "tcp" && pkt.syn
-			case "--src-type":
-				m = v == "LOCAL" && pkt.srcLocal
+			case "--invert": // -m rpfilter --invert: the reverse-path check fails
+				m = pkt.spoofed
 			case "--dport", "--ctorigdstport":
 				m = v == strconv.Itoa(pkt.dport)
 			case "--ctdir":
@@ -295,7 +299,8 @@ func TestEgressRules(t *testing.T) {
 		{"a reply on one to the relay host, picked up", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "192.168.64.1", proto: "tcp", dport: 15050, dir: "REPLY", states: est}, "REJECT", outsidePicked},
 		// A sibling container forges the first packet "from" the node's address on the
 		// shared bridge, to plant a marked entry the victim's replies would ride.
-		{"a reply on a connection forged from the node's address", "TARMAC-INPUT", packet{in: "br-a1", dst: "192.168.5.15", proto: "tcp", dport: 51000, dir: "REPLY", states: est}, "REJECT", &packet{in: "br-a1", proto: "tcp", srcLocal: true}},
+		{"a reply on a connection forged from another host's address", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "192.168.64.1", proto: "udp", dport: 51000, dir: "REPLY", states: est}, "REJECT", &packet{in: "br-a1", proto: "udp", spoofed: true}},
+		{"a reply on a connection forged from the node's address", "TARMAC-INPUT", packet{in: "br-a1", dst: "192.168.5.15", proto: "tcp", dport: 51000, dir: "REPLY", states: est}, "REJECT", &packet{in: "br-a1", proto: "tcp", spoofed: true}},
 		{"a reply to the node's own UDP query", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "udp", dport: 41000, dir: "REPLY", states: est}, "", &packet{proto: "udp"}},
 		{"a mirror's reply to a builder", "TARMAC-FORWARD", packet{in: "br-m1", out: "docker0", dst: "172.17.0.9", proto: "tcp", dport: 41000, dir: "REPLY", states: []string{"ESTABLISHED", "DNAT"}}, "", &packet{in: "docker0", proto: "tcp", syn: true}},
 		{"a container's own connection to the node, picked up", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "tcp", dport: 22, dir: "ORIGINAL", states: est}, "REJECT", &packet{in: "br-a1", proto: "tcp"}},
@@ -325,8 +330,8 @@ func TestEgressRules(t *testing.T) {
 		}
 	}
 	// A container's packet forging one of the node's addresses is dropped outright.
-	forged := packet{in: "br-a1", proto: "udp", srcLocal: true, states: nw}
-	if got := verdict(t, rules, "TARMAC-MARK", &forged); got != "DROP" || forged.marked {
+	forged := packet{in: "br-a1", proto: "udp", spoofed: true, states: nw}
+	if got := verdict(t, rules, "TARMAC-SPOOF", &forged); got != "DROP" || forged.marked {
 		t.Errorf("a forged packet: %q (marked %v), want it dropped unmarked", got, forged.marked)
 	}
 	// Only a connection's first packet marks it.

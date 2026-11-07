@@ -52,6 +52,9 @@ func (s *server) startFleet(ctx context.Context) {
 // scheduling, telemetry, alerts, domain checks, clean-up, backups, failover, scaling,
 // wake-ups and change notifications. Failing to serve wake-ups is fatal.
 func (s *server) startBackgroundWork(ctx context.Context) {
+	// Before the scheduler, the sleeper and the maintenance deploys can start a preview's
+	// containers from a config that still holds a protected environment's secrets.
+	s.dropPreviewSecrets()
 	go s.runScheduler()
 	s.startTelemetry(ctx)
 	go s.runAlerts()
@@ -70,7 +73,6 @@ func (s *server) startBackgroundWork(ctx context.Context) {
 	go s.rebindPorts()
 	go s.recreateArgvPasswords()
 	go s.recreateForStorageNetwork()
-	go s.dropPreviewSecrets()
 }
 
 // listenAndServe registers the routes and serves them on API_ADDR until serving

@@ -192,16 +192,16 @@ func (s *server) confirmEmail(ctx context.Context, token string, c confirmation)
 // tokens, and its workspaces (leaveWorkspaces). It moves u's credentials epoch on, so a
 // sign-in already under way can't add a credential after, and sets u.Epoch to the new one.
 func recoverAccount(ctx context.Context, tx querier, u *User, hash string) error {
-	// The name too: whoever made the account chose it.
+	// The name too, for an account whoever made it may have chosen it for (recoverable).
 	name, _, _ := strings.Cut(u.Email, "@")
-	if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2, name = $3 WHERE id = $1`, u.ID, hash, name); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2, name = CASE WHEN recoverable THEN $3 ELSE name END WHERE id = $1`,
+		u.ID, hash, name); err != nil {
 		return err
 	}
-	u.Name = name
 	if _, err := tx.Exec(ctx, `UPDATE password_resets SET used_at = now() WHERE user_id = $1 AND used_at IS NULL`, u.ID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM user_identities WHERE user_id = $1`, u.ID); err != nil {
+	if _, err := tx.Exec(ctx, `DELETE FROM user_identities WHERE user_id = $1 AND (SELECT recoverable FROM users WHERE id = $1)`, u.ID); err != nil {
 		return err
 	}
 	if err := leaveWorkspaces(ctx, tx, *u); err != nil {
@@ -212,14 +212,15 @@ func recoverAccount(ctx context.Context, tx querier, u *User, hash string) error
 	return err
 }
 
-// leaveWorkspacesSQL takes account $1 out of every workspace it's in. Those it leaves
-// with no members are suspended: nobody sees them any more, and their GitHub
-// installations, notification channels and pending invitations go, so nothing more
-// is deployed or sent from them. It answers how many were suspended, and whether the
-// account may have a workspace of its own (it's allowed to create them, or is an
-// operator).
+// leaveWorkspacesSQL takes account $1, if it's recoverable (an unconfirmed password
+// signup: whoever made it may not own its address), out of every workspace it's in.
+// Those it leaves with no members are suspended: nobody sees them any more, and their
+// GitHub installations, notification channels and pending invitations go, so nothing
+// more is deployed or sent from them. An account that had one suspended may create a
+// workspace of its own, even on an invite-only install, so its owner isn't left with
+// none. It answers how many were suspended, and whether the account may create one.
 const leaveWorkspacesSQL = `WITH left_ws AS (
-		DELETE FROM memberships WHERE user_id = $1 RETURNING workspace_id
+		DELETE FROM memberships WHERE user_id = $1 AND (SELECT recoverable FROM users WHERE id = $1) RETURNING workspace_id
 	), suspended AS (
 		UPDATE workspaces w SET suspended_at = now()
 		WHERE w.id IN (SELECT workspace_id FROM left_ws)
@@ -231,6 +232,8 @@ const leaveWorkspacesSQL = `WITH left_ws AS (
 		DELETE FROM notification_channels WHERE workspace_id IN (SELECT id FROM suspended)
 	), invites AS (
 		DELETE FROM invitations WHERE workspace_id IN (SELECT id FROM suspended) AND accepted_at IS NULL
+	), allow AS (
+		UPDATE users SET creates_workspaces = true WHERE id = $1 AND EXISTS (SELECT 1 FROM suspended)
 	)
 	SELECT (SELECT count(*) FROM suspended), (SELECT creates_workspaces OR operator FROM users WHERE id = $1)`
 

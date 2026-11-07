@@ -84,14 +84,20 @@ func (p egressPolicy) body() string {
 // packet after the entry went) isn't marked, so a container can't turn a connection it
 // opened itself into a reply that passes.
 func (p egressPolicy) rules(w func(string, ...any)) {
+	// A container only sends from an address of the network it's on. One that sends
+	// from any other (the node's, a gateway's, metadata's, another host's) is forging it,
+	// to plant a "reply" for a sibling container's connection: the reverse-path check
+	// drops it in raw's PREROUTING, before conntrack sees it, bridged between containers
+	// or not. (Local addresses fail the check too.) rpfilter only works in PREROUTING,
+	// so it has a chain of its own, not TARMAC-MARK, which OUTPUT also jumps to.
+	w("echo '*raw'")
+	w("echo ':TARMAC-SPOOF - [0:0]'")
+	for _, i := range containerIfaces {
+		w("echo '-A TARMAC-SPOOF -i %s -m rpfilter --invert -j DROP'", i)
+	}
+	w("echo COMMIT")
 	w("echo '*mangle'")
 	w("echo ':TARMAC-MARK - [0:0]'")
-	// A container never sends from one of the node's own addresses: one that does is
-	// forging it (to plant a "reply" for a sibling container's connection), so it's
-	// dropped before anything is marked, bridged between containers or not.
-	for _, i := range containerIfaces {
-		w("echo '-A TARMAC-MARK -i %s -m addrtype --src-type LOCAL -j DROP'", i)
-	}
 	w("echo '-A TARMAC-MARK -m conntrack ! --ctstate NEW -j RETURN'")
 	for _, i := range containerIfaces {
 		w("echo '-A TARMAC-MARK -i %s -j CONNMARK --set-xmark %s'", i, policyConnMark)
@@ -156,6 +162,7 @@ while iptables -w -D FORWARD -j TARMAC-FORWARD 2>/dev/null; do :; done
 iptables -w -C INPUT -j TARMAC-INPUT 2>/dev/null || iptables -w -I INPUT 1 -j TARMAC-INPUT
 iptables -w -t mangle -C PREROUTING -j TARMAC-MARK 2>/dev/null || iptables -w -t mangle -I PREROUTING 1 -j TARMAC-MARK
 iptables -w -t mangle -C OUTPUT -j TARMAC-MARK 2>/dev/null || iptables -w -t mangle -I OUTPUT 1 -j TARMAC-MARK
+iptables -w -t raw -C PREROUTING -j TARMAC-SPOOF 2>/dev/null || iptables -w -t raw -I PREROUTING 1 -j TARMAC-SPOOF
 `
 
 // policyPersist saves the rules just applied and installs the boot-time unit that
@@ -267,9 +274,10 @@ iptables -w -C DOCKER-USER -j TARMAC-FORWARD 2>/dev/null || missing="$missing, t
 iptables -w -C FORWARD -j DOCKER-USER 2>/dev/null || missing="$missing, the FORWARD jump"
 iptables -w -t mangle -C PREROUTING -j TARMAC-MARK 2>/dev/null || missing="$missing, the PREROUTING jump"
 iptables -w -t mangle -C OUTPUT -j TARMAC-MARK 2>/dev/null || missing="$missing, the OUTPUT jump"
+iptables -w -t raw -C PREROUTING -j TARMAC-SPOOF 2>/dev/null || missing="$missing, the anti-spoofing jump"
 if [ -f ` + policyRules + ` ]; then
   want=$(grep -c '^-A TARMAC-' ` + policyRules + `)
-  have=$( (iptables -w -S; iptables -w -t mangle -S) 2>/dev/null | grep -c '^-A TARMAC-')
+  have=$( (iptables -w -S; iptables -w -t mangle -S; iptables -w -t raw -S) 2>/dev/null | grep -c '^-A TARMAC-')
   [ "$want" = "$have" ] || missing="$missing, rules ($have of $want)"
 else
   missing="$missing, the saved rules"
