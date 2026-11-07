@@ -53,7 +53,7 @@ type server struct {
 // openPlatformDB connects to Postgres (DATABASE_URL), takes the single-instance lock
 // and applies pending migrations. Any failure is fatal.
 func openPlatformDB(ctx context.Context) *pgxpool.Pool {
-	db, err := pgxpool.New(ctx, env("DATABASE_URL", "postgres://tarmac:tarmac@localhost:5432/tarmac"))
+	db, err := pgxpool.New(ctx, env("DATABASE_URL", defaultDatabaseURL))
 	if err != nil {
 		fatal("postgres config", err)
 	}
@@ -96,7 +96,7 @@ func newServer(db *pgxpool.Pool, nc *nats.Conn, routes jetstream.KeyValue) *serv
 		dataDir:      env("DATA_DIR", "var"),
 		appURLFormat: env("APP_URL_FORMAT", "http://%s.localhost"),
 		appsDomain:   env("APPS_DOMAIN", "localhost"),
-		chURL:        env("CLICKHOUSE_URL", "http://tarmac:tarmac@localhost:8123/?database=tarmac"),
+		chURL:        env("CLICKHOUSE_URL", defaultClickHouseURL),
 		caFile:       filepath.Join(env("EDGE_CA_DIR", "var/edge-ca"), "ca.crt"),
 		store:        objectStore{endpoint: env("S3_ENDPOINT", "http://localhost:8333"), creds: platformStorageCredentials()},
 		railpack:     env("RAILPACK_BIN", ".tools/bin/railpack"),

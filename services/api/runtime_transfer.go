@@ -4,10 +4,11 @@
 // The registry's garbage collection is in registry_gc.go; deciding when an image needs
 // sending is ensureImage (nodes_images.go).
 //
-// The registry has no accounts: it's reachable only from this host's loopback and,
-// through the tunnel, from the nodes themselves, never from containers (each node's
-// network policy, egress.go). Nodes pull by digest, so even a tag changed between the
-// push and the pull can't swap the image.
+// Every push and pull needs the registry's account (registry_auth.go), which only the
+// platform's docker CLI holds; the registry is reachable only from this host's loopback
+// and, through the tunnel, from the nodes themselves, never from containers (each
+// node's network policy, egress.go). Nodes pull by digest, so even a tag changed
+// between the push and the pull can't swap the image.
 
 package main
 

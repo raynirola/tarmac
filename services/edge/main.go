@@ -306,7 +306,11 @@ func main() {
 // watchRoutes connects to NATS (NATS_URL), reconnecting forever, and watches
 // the routes bucket, creating it if it's new. It exits the process if any step fails.
 func watchRoutes(ctx context.Context) (*nats.Conn, jetstream.KeyWatcher) {
-	nc, err := nats.Connect(env("NATS_URL", nats.DefaultURL), nats.MaxReconnects(-1))
+	natsURL := env("NATS_URL", nats.DefaultURL)
+	if err := checkNATSCredentials(natsURL, os.Getenv); err != nil {
+		fatal("nats credentials", err)
+	}
+	nc, err := nats.Connect(natsURL, nats.MaxReconnects(-1))
 	if err != nil {
 		fatal("nats connect", err)
 	}
@@ -323,6 +327,40 @@ func watchRoutes(ctx context.Context) (*nats.Conn, jetstream.KeyWatcher) {
 		fatal("watch routes", err)
 	}
 	return nc, watcher
+}
+
+// checkNATSCredentials is nil when the NATS URL list carries credentials, the same ones
+// the API connects with, or the operator allowed otherwise for development
+// (PLATFORM_ALLOW_INSECURE=true, with a warning); else it's why the edge won't start.
+func checkNATSCredentials(urls string, getenv func(string) string) error {
+	if natsCredentialed(urls) {
+		return nil
+	}
+	if strings.EqualFold(getenv("PLATFORM_ALLOW_INSECURE"), "true") {
+		slog.Warn("PLATFORM_ALLOW_INSECURE is set: connecting to NATS without credentials")
+		return nil
+	}
+	return errors.New("NATS_URL has no credentials (scripts/env-keys.sh generates them); PLATFORM_ALLOW_INSECURE=true runs without, for development only")
+}
+
+// natsCredentialed reports whether every server in a NATS URL list carries credentials:
+// a user and password, or a token as the user, other than the password tarmac used to
+// ship with.
+func natsCredentialed(urls string) bool {
+	for _, raw := range strings.Split(urls, ",") {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || u.User == nil {
+			return false
+		}
+		secret, ok := u.User.Password()
+		if !ok {
+			secret = u.User.Username() // a token
+		}
+		if secret == "" || secret == "tarmac" {
+			return false
+		}
+	}
+	return true
 }
 
 // newHandler serves each request from the route for its host: 404 when there's

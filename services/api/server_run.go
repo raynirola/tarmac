@@ -38,6 +38,9 @@ func (s *server) startFleet(ctx context.Context) {
 	if err := loadNodes(s.dataDir); err != nil {
 		fatal("nodes", err)
 	}
+	if err := setupRegistryAuth(s.dataDir); err != nil { // before any push or pull (registry_auth.go)
+		fatal("registry credentials", err)
+	}
 	fleet.onReturn = s.fenceReturning // before anything checks the nodes
 	go s.runNetworkPolicy()           // what containers on the nodes may reach (egress.go)
 	go s.runTunnel()

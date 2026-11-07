@@ -17,6 +17,9 @@ import (
 func main() {
 	ctx := context.Background()
 
+	if err := checkServiceCredentials(); err != nil { // before connecting to any of them
+		fatal("backing service credentials", err)
+	}
 	db := openPlatformDB(ctx)
 	defer db.Close()
 	nc, routes := connectPlatformNATS(ctx)
