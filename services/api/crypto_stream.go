@@ -82,13 +82,12 @@ func (k *keyring) sealStream(ctx context.Context, wsID, name string, w io.Writer
 	}
 }
 
-// openStream decrypts an object written by sealStream. Objects without the magic
-// (stored before encryption) are returned as they are.
+// openStream decrypts an object written by sealStream; anything else is refused.
 func (k *keyring) openStream(ctx context.Context, wsID, name string, r io.Reader) (io.Reader, error) {
 	br := bufio.NewReaderSize(r, chunkSize+64)
 	head, err := br.Peek(len(streamMagic))
 	if err != nil || string(head) != streamMagic {
-		return br, nil
+		return nil, fmt.Errorf("object %s isn't encrypted", name)
 	}
 	br.Discard(len(streamMagic))
 	salt := make([]byte, 16)

@@ -17,11 +17,10 @@
 //
 // Values are AES-256-GCM with a random nonce, bound (as additional data) to their
 // workspace and kind, so a value can't be moved to another workspace or field. Stored
-// form: "tm1:" + base64(nonce || ciphertext). Values without the prefix are legacy
-// plaintext, which reads still accept and the start-up migration encrypts.
+// form: "tm1:" + base64(nonce || ciphertext); a value without the prefix is refused.
 //
 // This file seals and opens values. Master and workspace keys are in crypto_keys.go,
-// encrypted objects in crypto_stream.go, and the start-up migration in crypto_legacy.go.
+// and encrypted objects in crypto_stream.go.
 
 package main
 
@@ -40,7 +39,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// sealedPrefix starts every sealed value; values without it are legacy plaintext.
+// sealedPrefix starts every sealed value.
 const sealedPrefix = "tm1:"
 
 // What a sealed value is, part of its additional data.
@@ -126,11 +125,11 @@ func (k *keyring) seal(ctx context.Context, wsID, kind string, plaintext []byte)
 	return sealedPrefix + base64.RawStdEncoding.EncodeToString(sealed), nil
 }
 
-// open decrypts a stored value; legacy plaintext comes back as is.
+// open decrypts a stored value.
 func (k *keyring) open(ctx context.Context, wsID, kind, stored string) ([]byte, error) {
 	b64, ok := strings.CutPrefix(stored, sealedPrefix)
 	if !ok {
-		return []byte(stored), nil
+		return nil, fmt.Errorf("encryption: a %s value isn't sealed", kind)
 	}
 	sealed, err := base64.RawStdEncoding.DecodeString(b64)
 	if err != nil {
@@ -152,14 +151,14 @@ func (k *keyring) sealString(ctx context.Context, wsID, kind, v string) (string,
 	return k.seal(ctx, wsID, kind, []byte(v))
 }
 
-// openString opens a value sealed by sealString; legacy plaintext comes back as is.
+// openString opens a value sealed by sealString.
 func (k *keyring) openString(ctx context.Context, wsID, kind, v string) (string, error) {
 	b, err := k.open(ctx, wsID, kind, v)
 	return string(b), err
 }
 
 // sealJSON encrypts v as a JSON document whose value is the sealed string, so it fits
-// the existing jsonb columns.
+// a jsonb column.
 func (k *keyring) sealJSON(ctx context.Context, wsID, kind string, v any) ([]byte, error) {
 	plain, err := json.Marshal(v)
 	if err != nil {
@@ -172,20 +171,20 @@ func (k *keyring) sealJSON(ctx context.Context, wsID, kind string, v any) ([]byt
 	return json.Marshal(sealed)
 }
 
-// openJSON reads a jsonb column written by sealJSON (or a legacy plain document) into v.
+// openJSON reads a jsonb column written by sealJSON into v; NULL leaves v as it is.
 func (k *keyring) openJSON(ctx context.Context, wsID, kind string, raw []byte, v any) error {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil
 	}
 	var sealed string
-	if json.Unmarshal(raw, &sealed) == nil && strings.HasPrefix(sealed, sealedPrefix) {
-		plain, err := k.open(ctx, wsID, kind, sealed)
-		if err != nil {
-			return err
-		}
-		raw = plain
+	if err := json.Unmarshal(raw, &sealed); err != nil {
+		return fmt.Errorf("encryption: a %s document isn't sealed", kind)
 	}
-	return json.Unmarshal(raw, v)
+	plain, err := k.open(ctx, wsID, kind, sealed)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(plain, v)
 }
 
 // kindTOTP is a sealed account secret: an authenticator app's TOTP secret.

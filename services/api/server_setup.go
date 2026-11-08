@@ -124,8 +124,7 @@ func newServer(db *pgxpool.Pool, nc *nats.Conn, routes jetstream.KeyValue) *serv
 }
 
 // setupEncryption loads the master keys (and the KMS, if TARMAC_KMS_ADDR is set),
-// rewraps workspace keys under the current master key and encrypts any secrets still
-// stored in plaintext. Any failure is fatal.
+// and rewraps workspace keys under the current master key. Any failure is fatal.
 func (s *server) setupEncryption(ctx context.Context) {
 	var err error
 	if s.keys, err = loadKeyring(s.db, s.dataDir); err != nil {
@@ -142,9 +141,6 @@ func (s *server) setupEncryption(ctx context.Context) {
 	vault = s.keys
 	if err := s.keys.rewrap(ctx); err != nil {
 		fatal("rewrapping workspace keys", err)
-	}
-	if err := s.encryptLegacy(ctx); err != nil {
-		fatal("encrypting existing secrets", err)
 	}
 }
 
@@ -178,8 +174,7 @@ func (s *server) loadSettings() {
 
 // setupStorage creates the data directories and readies object storage: the
 // platform's account and the buckets. Without object storage, source archives and
-// backups are off; with it, objects stored before encryption are encrypted in the
-// background.
+// backups are off.
 func (s *server) setupStorage(ctx context.Context) {
 	dataDir = s.dataDir
 	for _, dir := range []string{"builds", "logs"} {
@@ -201,7 +196,5 @@ func (s *server) setupStorage(ctx context.Context) {
 	}
 	if err := s.store.ensureBuckets(ctx); err != nil {
 		slog.Warn("object storage unavailable; source archives and backups are off", "err", err)
-	} else {
-		go s.encryptLegacyObjects()
 	}
 }

@@ -25,7 +25,7 @@ func testKeyring(workspaces ...string) *keyring {
 }
 
 // TestSealOpen checks that a sealed value opens only for its workspace and kind, that
-// legacy plaintext passes through, and that nonces aren't reused.
+// an unsealed value is refused, and that nonces aren't reused.
 func TestSealOpen(t *testing.T) {
 	ctx := context.Background()
 	k := testKeyring("ws_a", "ws_b")
@@ -42,8 +42,8 @@ func TestSealOpen(t *testing.T) {
 	if _, err := k.openString(ctx, "ws_a", kindCredentials, sealed); err == nil {
 		t.Error("opened as another kind of value: values can be moved between fields")
 	}
-	if got, _ := k.openString(ctx, "ws_a", kindVariable, "plain legacy"); got != "plain legacy" {
-		t.Errorf("legacy plaintext: got %q", got)
+	if _, err := k.openString(ctx, "ws_a", kindVariable, "plain text"); err == nil {
+		t.Error("an unsealed value opened")
 	}
 	again, _ := k.sealString(ctx, "ws_a", kindVariable, "postgres://u:secret@db/app")
 	if again == sealed {
@@ -51,8 +51,8 @@ func TestSealOpen(t *testing.T) {
 	}
 }
 
-// TestSealJSON checks that sealed documents fit jsonb columns and that legacy plain
-// documents still read.
+// TestSealJSON checks that sealed documents fit jsonb columns, that plain documents
+// are refused, and that NULL reads as nothing.
 func TestSealJSON(t *testing.T) {
 	ctx := context.Background()
 	k := testKeyring("ws_a")
@@ -68,15 +68,17 @@ func TestSealJSON(t *testing.T) {
 	if err := k.openJSON(ctx, "ws_a", kindConfig, raw, &cfg); err != nil || cfg.Variables["API_KEY"] != "sk_live_x" {
 		t.Fatalf("openJSON = %+v, %v", cfg, err)
 	}
-	var legacy DeployConfig
-	if err := k.openJSON(ctx, "ws_a", kindConfig, []byte(`{"variables":{"A":"1"}}`), &legacy); err != nil || legacy.Variables["A"] != "1" {
-		t.Errorf("legacy document: %+v, %v", legacy, err)
+	var plain DeployConfig
+	if err := k.openJSON(ctx, "ws_a", kindConfig, []byte(`{"variables":{"A":"1"}}`), &plain); err == nil {
+		t.Errorf("a plain document opened: %+v", plain)
+	}
+	if err := k.openJSON(ctx, "ws_a", kindConfig, []byte("null"), &plain); err != nil {
+		t.Errorf("NULL: %v", err)
 	}
 }
 
 // TestStreams round-trips objects of sizes around the chunk size, and checks that
-// truncated objects, other workspaces and other names fail, and unencrypted ones pass
-// through.
+// truncated objects, other workspaces, other names and unencrypted objects fail.
 func TestStreams(t *testing.T) {
 	ctx := context.Background()
 	k := testKeyring("ws_a", "ws_b")
@@ -109,9 +111,7 @@ func TestStreams(t *testing.T) {
 			}
 		}
 	}
-	// Objects stored before encryption pass through.
-	r, _ := k.openStream(ctx, "ws_a", "tarmac-sources/old", strings.NewReader("plain tarball"))
-	if b, _ := io.ReadAll(r); string(b) != "plain tarball" {
-		t.Errorf("legacy object: %q", b)
+	if _, err := k.openStream(ctx, "ws_a", "tarmac-sources/plain", strings.NewReader("plain tarball")); err == nil {
+		t.Error("an unencrypted object opened")
 	}
 }
