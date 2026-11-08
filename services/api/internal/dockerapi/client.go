@@ -61,6 +61,12 @@ func (c *Client) Host() string { return c.host }
 // answer for the caller to read and close. A refusal (status 400 or more) is an *Error;
 // a failure to reach the daemon is a *LinkError, or ctx's error if ctx ended.
 func (c *Client) Request(ctx context.Context, method, path string, q url.Values, body any) (*http.Response, error) {
+	return c.RequestWithHeader(ctx, method, path, q, nil, body)
+}
+
+// RequestWithHeader is Request with header's fields added to the request, such as
+// X-Registry-Auth for a push or a pull.
+func (c *Client) RequestWithHeader(ctx context.Context, method, path string, q url.Values, header http.Header, body any) (*http.Response, error) {
 	var r io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -76,6 +82,9 @@ func (c *Client) Request(ctx context.Context, method, path string, q url.Values,
 	req, err := http.NewRequestWithContext(ctx, method, u, r)
 	if err != nil {
 		return nil, err
+	}
+	for k, v := range header {
+		req.Header[k] = v
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")

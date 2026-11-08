@@ -109,7 +109,7 @@ func dockerCmdEnv(ctx context.Context, passed []string, args ...string) *exec.Cm
 	}
 	args, multiline := withMultilineEnv(args) // values an env file can't hold (variables.go)
 	cmd := exec.CommandContext(ctx, "docker", args...)
-	cmd.Env = registryEnv(ctx, args, toolEnv(n.dockerHost, append(slices.Clone(passed), multiline...)...))
+	cmd.Env = toolEnv(n.dockerHost, append(slices.Clone(passed), multiline...)...)
 	// Remember where new containers and volumes are.
 	if len(args) > 0 && args[0] == "run" {
 		for i, a := range args {

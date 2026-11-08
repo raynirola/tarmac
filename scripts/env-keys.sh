@@ -4,8 +4,9 @@
 #
 #   S3_ACCESS_KEY, S3_SECRET_KEY: object storage's admin credentials (the API refuses to
 #   start without them, unless S3_ALLOW_ANONYMOUS=true).
-#   POSTGRES_PASSWORD, NATS_PASSWORD, CLICKHOUSE_PASSWORD, VALKEY_PASSWORD,
-#   REGISTRY_PASSWORD: the backing services' passwords (compose.yaml reads them), and
+#   REGISTRY_PASSWORD: the platform's credential for the API's registry token endpoint.
+#   POSTGRES_PASSWORD, NATS_PASSWORD, CLICKHOUSE_PASSWORD, VALKEY_PASSWORD: the backing
+#   services' passwords (compose.yaml reads them), and
 #   DATABASE_URL, NATS_URL, CLICKHOUSE_URL, VALKEY_URL carrying them to the API and the
 #   edge router. A URL that's empty, or still the old password-less default, is (re)written.
 #   EDGE_SECRET: what the edge router proves itself to the API with.

@@ -63,28 +63,25 @@ services:
       retries: 30
 
   # OCI registry for built app images. Host port 5050 because macOS AirPlay holds 5000.
-  # Every push and pull needs its account (services/api/registry_auth.go).
+  # Token auth: every request carries a short-lived token the API signs, scoped to the
+  # repositories it needs, one workspace's at most for anything that leaves the control
+  # plane (services/api/registry_token.go, registry_scope.go). It trusts the API's
+  # certificate, in a directory of its own under the API's data dir (the key stays
+  # elsewhere); `just up` makes it first. The realm is the API's token endpoint on the
+  # Mac's loopback, reached through Lima's host gateway (containers are kept from it).
   registry:
     image: registry:3
-    depends_on:
-      registry-auth: { condition: service_completed_successfully, restart: true } # a new password restarts it
     environment:
       REGISTRY_STORAGE_DELETE_ENABLED: "true" # tarmac deletes images no deployment needs (registry_gc.go)
-      REGISTRY_AUTH: htpasswd
-      REGISTRY_AUTH_HTPASSWD_REALM: tarmac
-      REGISTRY_AUTH_HTPASSWD_PATH: /auth/htpasswd
+      REGISTRY_AUTH: token
+      REGISTRY_AUTH_TOKEN_REALM: ${REGISTRY_TOKEN_REALM:-http://host.lima.internal:5049/token}
+      REGISTRY_AUTH_TOKEN_SERVICE: tarmac-registry
+      REGISTRY_AUTH_TOKEN_ISSUER: tarmac
+      REGISTRY_AUTH_TOKEN_ROOTCERTBUNDLE: /etc/distribution/token/token.crt
     ports: ["127.0.0.1:5050:5000"]
-    volumes: [registry:/var/lib/registry, registry-auth:/auth:ro]
-
-  # Writes the registry's account (bcrypt, which the registry image can't make) from
-  # REGISTRY_USER and REGISTRY_PASSWORD, then exits.
-  registry-auth:
-    image: httpd:2.4-alpine
-    environment:
-      REGISTRY_USER: ${REGISTRY_USER:-tarmac}
-      REGISTRY_PASSWORD: ${REGISTRY_PASSWORD:?run scripts/env-keys.sh to generate it in .env}
-    entrypoint: ["sh", "-c", "htpasswd -Bbn \"$$REGISTRY_USER\" \"$$REGISTRY_PASSWORD\" > /auth/htpasswd.new && mv /auth/htpasswd.new /auth/htpasswd"]
-    volumes: [registry-auth:/auth]
+    volumes:
+      - registry:/var/lib/registry
+      - ${DATA_DIR:-./var}/registry-certs:/etc/distribution/token:ro
 
   # S3-compatible object storage (source tarballs, backups, WAL archive).
   s3:
@@ -135,5 +132,4 @@ volumes:
   nats:
   clickhouse:
   registry:
-  registry-auth:
   s3:

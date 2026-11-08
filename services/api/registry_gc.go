@@ -1,7 +1,9 @@
 // The registry nodes fetch images through (TransferImage, runtime_transfer.go) keeps
 // every image pushed to it until pruneRegistry deletes the ones no deployment needs any
 // more, the same ones pruneImages removes from Docker, and has the registry free their
-// layers.
+// layers. It goes through every workspace's repositories, so its requests carry tokens
+// of the GC subject (list, read, delete; never push), each for what that one request
+// needs (registry_scope.go).
 
 package main
 
@@ -27,14 +29,19 @@ var registryClient = &http.Client{}
 // registryURL is the registry's HTTP API, as the platform reaches it (REGISTRY_URL).
 func registryURL() string { return "http://" + env("REGISTRY_URL", "localhost:5050") }
 
-// registryRequest is a request to path on the registry's API, with its credentials
-// (registry_auth.go).
-func registryRequest(ctx context.Context, method, path string) (*http.Request, error) {
+// registryRequest is a request to path on the registry's API, with a token of the GC
+// subject for access, what the request needs and nothing more
+// (registry_scope.go). Only the API's own garbage collection makes them.
+func registryRequest(ctx context.Context, method, path string, access registryAccess) (*http.Request, error) {
+	token, err := issueRegistryToken(registryGC, access)
+	if err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, method, registryURL()+path, nil)
 	if err != nil {
 		return nil, err
 	}
-	authorizeRegistry(req)
+	req.Header.Set("Authorization", "Bearer "+token)
 	return req, nil
 }
 
@@ -45,10 +52,10 @@ var manifestTypes = strings.Join([]string{
 	"application/vnd.docker.distribution.manifest.list.v2+json", "application/vnd.docker.distribution.manifest.v2+json",
 }, ", ")
 
-// registryGet GETs path from the registry's API and decodes its JSON into v; a 404 (a
-// repository with no tags left) leaves v as it is.
-func registryGet(ctx context.Context, path string, v any) error {
-	req, err := registryRequest(ctx, http.MethodGet, path)
+// registryGet GETs path from the registry's API, with a token for access, and decodes
+// its JSON into v; a 404 (a repository with no tags left) leaves v as it is.
+func registryGet(ctx context.Context, path string, access registryAccess, v any) error {
+	req, err := registryRequest(ctx, http.MethodGet, path, access)
 	if err != nil {
 		return err
 	}
@@ -68,7 +75,7 @@ func registryGet(ctx context.Context, path string, v any) error {
 
 // manifestDigest is the digest the registry stored for repo:tag, the one to delete.
 func manifestDigest(ctx context.Context, repo, tag string) (string, error) {
-	req, err := registryRequest(ctx, http.MethodHead, "/v2/"+repo+"/manifests/"+url.PathEscape(tag))
+	req, err := registryRequest(ctx, http.MethodHead, "/v2/"+repo+"/manifests/"+url.PathEscape(tag), repositoryAccess(repo, "pull"))
 	if err != nil {
 		return "", err
 	}
@@ -118,7 +125,7 @@ func registryRepos(ctx context.Context) ([]string, error) {
 	var repos []string
 	for last := ""; ; { // a page at a time; the registry caps a page's size
 		var page struct{ Repositories []string }
-		if err := registryGet(ctx, "/v2/_catalog?n=100&last="+url.QueryEscape(last), &page); err != nil {
+		if err := registryGet(ctx, "/v2/_catalog?n=100&last="+url.QueryEscape(last), catalogAccess, &page); err != nil {
 			return nil, err
 		}
 		repos = append(repos, page.Repositories...)
@@ -140,7 +147,7 @@ func registryDrops(ctx context.Context, repos []string, kept map[string]bool) ([
 			continue
 		}
 		var list struct{ Tags []string }
-		if err := registryGet(ctx, "/v2/"+repo+"/tags/list", &list); err != nil {
+		if err := registryGet(ctx, "/v2/"+repo+"/tags/list", repositoryAccess(repo, "pull"), &list); err != nil {
 			return nil, err
 		}
 		for _, tag := range list.Tags {
@@ -164,7 +171,7 @@ func registryDrops(ctx context.Context, repos []string, kept map[string]bool) ([
 func deleteRegistryManifests(ctx context.Context, drop []registryTag) (int, error) {
 	deleted := 0
 	for _, t := range drop {
-		req, err := registryRequest(ctx, http.MethodDelete, "/v2/"+t.repo+"/manifests/"+t.digest)
+		req, err := registryRequest(ctx, http.MethodDelete, "/v2/"+t.repo+"/manifests/"+t.digest, repositoryAccess(t.repo, "delete"))
 		if err != nil {
 			return deleted, err
 		}

@@ -13,8 +13,15 @@ import (
 
 // main starts the API: it connects to its stores, builds the server, recovers work a
 // previous run left unfinished, starts the background loops and serves HTTP until it
-// fails. Any start-up failure is fatal.
+// fails. Any start-up failure is fatal. `tarmac-api registry-key` only makes the
+// registry's token signing key and certificate, if they're missing, and exits.
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "registry-key" {
+		if err := runRegistryKeyCommand(); err != nil {
+			fatal("registry token key", err)
+		}
+		return
+	}
 	ctx := context.Background()
 
 	if err := checkServiceCredentials(); err != nil { // before connecting to any of them
