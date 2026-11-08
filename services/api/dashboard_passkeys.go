@@ -87,7 +87,8 @@ func (s *server) actionPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	s.auditAs(r, pu.user, "", "account.login", pu.user.Email, http.StatusOK, map[string]any{"via": "passkey"})
+	rememberSignIn(w, r, viaPasskey)
+	s.auditAs(r, pu.user, "", "account.login", pu.user.Email, http.StatusOK, map[string]any{"via": viaPasskey})
 	writeJSON(w, http.StatusOK, map[string]string{"redirect": safeNext(req.Next)})
 }
 

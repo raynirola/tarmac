@@ -122,6 +122,7 @@ func (s *server) completePending(w http.ResponseWriter, r *http.Request, p pendi
 		pageErr(w, err)
 		return
 	}
+	rememberSignIn(w, r, p.FirstFactor)
 	s.auditAs(r, p.User, "", "account.login", p.User.Email, http.StatusOK,
 		map[string]any{"via": p.FirstFactor, "second_factor": method, "failed_codes": p.Failures})
 	http.Redirect(w, r, safeNext(p.Next), http.StatusSeeOther)

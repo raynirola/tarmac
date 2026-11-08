@@ -135,6 +135,10 @@
     border: 1px solid var(--line); border-radius: var(--r); background: var(--card); color: var(--fg); }
   .auth label { font-size: 13px; font-weight: 500; color: var(--fg); } .auth button { width: 100%; }
   .auth form + form { margin-top: .5rem; }
+  .auth button { position: relative; }
+  .last-used { position: absolute; right: .6rem; top: 50%; transform: translateY(-50%); padding: .1rem .5rem; border-radius: 999px;
+    font-size: 11px; font-weight: 500; line-height: 1.5; color: var(--primary); background: color-mix(in srgb, var(--primary) 12%, var(--card)); }
+  button.primary .last-used { color: var(--bg); background: color-mix(in srgb, var(--bg) 22%, transparent); }
   .passkey-box { margin-top: .5rem; } .passkey-box + form { margin-top: .5rem; }
   .totp-setup { margin: .75rem 0; } .totp-setup .qr { display: block; width: 176px; height: 176px; border-radius: var(--r); }
   .secret-key { word-break: break-all; user-select: all; }

@@ -114,7 +114,7 @@ func (s *server) pageLogin(w http.ResponseWriter, r *http.Request) {
 func (s *server) loginData(r *http.Request, next, email, errMsg string) map[string]any {
 	_, _, passkeys := webauthnRP(s.dashboardURL, r)
 	return map[string]any{"Title": "Sign in", "Next": safeNext(next), "Email": email, "Err": errMsg, "GitHub": s.github != nil,
-		"Passkeys": passkeys, "ConfirmGitHub": s.pendingIdentityLogin(r)}
+		"Passkeys": passkeys, "ConfirmGitHub": s.pendingIdentityLogin(r), "LastUsed": lastSignIn(r)}
 }
 
 // actionLogin checks an email and password, the first factor, and sends the browser on

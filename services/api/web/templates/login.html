@@ -6,10 +6,11 @@
   <input type="hidden" name="next" value="{{.Next}}">
   <label>Email<input name="email" type="email" autocomplete="username webauthn" value="{{.Email}}" required autofocus></label>
   <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
-  <button class="primary">Sign in</button>
+  <button class="primary">Sign in{{if eq .LastUsed "password"}}{{template "last-used"}}{{end}}</button>
 </form>
-{{if .Passkeys}}<div class="passkey-box" data-passkey-box hidden><button type="button" data-passkey="login" data-options="/login/passkey/options" data-finish="/login/passkey" data-next="{{.Next}}">Sign in with a passkey</button>
+{{if .Passkeys}}<div class="passkey-box" data-passkey-box hidden><button type="button" data-passkey="login" data-options="/login/passkey/options" data-finish="/login/passkey" data-next="{{.Next}}">Sign in with a passkey{{if eq .LastUsed "passkey"}}{{template "last-used"}}{{end}}</button>
   <p class="err" data-passkey-error hidden></p></div>{{end}}
-{{if .GitHub}}<form method="get" action="/login/github"><input type="hidden" name="next" value="{{.Next}}"><button style="width:100%">Sign in with GitHub</button></form>{{end}}
+{{if .GitHub}}<form method="get" action="/login/github"><input type="hidden" name="next" value="{{.Next}}"><button style="width:100%">Sign in with GitHub{{if eq .LastUsed "github"}}{{template "last-used"}}{{end}}</button></form>{{end}}
 <p class="muted"><a href="/forgot{{with .Email}}?email={{.}}{{end}}">Forgot your password?</a> New here? <a href="/signup">Create an account</a>.</p>
 </div>{{if .Passkeys}}<script src="/assets/passkey.js" defer></script>{{end}}{{end}}
+{{define "last-used"}}<span class="last-used">Last used</span>{{end}}
