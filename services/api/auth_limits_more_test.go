@@ -19,7 +19,7 @@ import (
 // testAuthLimits is limits of rate attempts a minute for everything, with a ceiling per
 // account of twice that.
 func testAuthLimits(rate int) *authLimits {
-	return &authLimits{perIP: newTokenBuckets(rate, time.Minute), perAccount: newTokenBuckets(rate, time.Minute),
+	return &authLimits{perIP: newTokenBuckets(rate, time.Minute), perNet: newTokenBuckets(networkClients*rate, time.Minute), perAccount: newTokenBuckets(rate, time.Minute),
 		accountAll: newTokenBuckets(2*rate, time.Minute), signups: newTokenBuckets(rate, time.Minute),
 		loopback: newTokenBuckets(2*rate, time.Minute), failures: newTokenBuckets(rate, time.Minute),
 		secondFactors: newTokenBuckets(rate, time.Minute)}

@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -104,8 +105,31 @@ func TestWindowLimiter(t *testing.T) {
 	}
 	now = now.Add(2 * time.Hour)
 	l.take("9.9.9.9")
-	if _, ok := l.hits["5.6.7.8"]; ok || len(l.hits) != 1 {
+	if _, ok := l.hits["client 5.6.7.8"]; ok || len(l.hits) != 2 {
 		t.Errorf("keys with only old hits should be forgotten; have %v", l.hits)
+	}
+}
+
+// TestWindowLimiterNetworks checks that the mail limits count a client's network too:
+// four clients' worth from one IPv6 /48 (or IPv4 /24), however many /56s it spreads
+// over, and a hit the network refuses isn't counted against its client.
+func TestWindowLimiterNetworks(t *testing.T) {
+	l := newWindowLimiter(2, time.Hour)
+	for i := range 4 {
+		for range 2 {
+			if !l.take(fmt.Sprintf("2001:db8:7:%x00::1", i)) {
+				t.Fatalf("client %d refused within its share", i)
+			}
+		}
+	}
+	if l.take("2001:db8:7:ff00::1") {
+		t.Error("a fifth client of the same /48 should be refused")
+	}
+	if !l.take("2001:db8:8::1") || !l.take("198.51.100.1") {
+		t.Error("other networks are counted apart")
+	}
+	if got := len(l.recent("client "+clientKey("2001:db8:7:ff00::1"), time.Now())); got != 0 {
+		t.Errorf("the refused client has %d hits counted, want 0", got)
 	}
 }
 

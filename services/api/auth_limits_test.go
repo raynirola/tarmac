@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -60,7 +61,7 @@ func TestClientKey(t *testing.T) {
 // all count two addresses of one IPv6 /56 as one client.
 func TestLimitersShareClients(t *testing.T) {
 	a, b := "2001:db8:5:10::1", "2001:db8:5:20::2"
-	l := &authLimits{perIP: newTokenBuckets(1, time.Hour), perAccount: newTokenBuckets(1, time.Hour), accountAll: newTokenBuckets(100, time.Hour)}
+	l := &authLimits{perIP: newTokenBuckets(1, time.Hour), perNet: newTokenBuckets(4, time.Hour), perAccount: newTokenBuckets(1, time.Hour), accountAll: newTokenBuckets(100, time.Hour)}
 	if !l.allowIP(a) || !l.allowIP(a) || !l.allowIP(a) || l.allowIP(b) {
 		t.Error("the sign-in limit should count both addresses as one client")
 	}
@@ -79,8 +80,27 @@ func TestLimitersShareClients(t *testing.T) {
 		t.Error("failed sign-ins should count both addresses as one client")
 	}
 	w := newWindowLimiter(1, time.Hour)
-	if !w.take(clientKey(a)) || w.take(clientKey(b)) {
+	if !w.take(a) || w.take(b) {
 		t.Error("the mail limits should count both addresses as one client")
+	}
+}
+
+// TestAllowIPNetworks checks that the per-address limit on sign-ups and sign-ins counts
+// a client's network too: four clients' worth from one IPv6 /48, however many /56s.
+func TestAllowIPNetworks(t *testing.T) {
+	l := testAuthLimits(1) // bursts of 3 per client, 12 per network
+	for i := range 4 {
+		for range 3 {
+			if !l.allowIP(fmt.Sprintf("2001:db8:9:%x00::1", i)) {
+				t.Fatalf("client %d refused within its share", i)
+			}
+		}
+	}
+	if l.allowIP("2001:db8:9:ff00::1") {
+		t.Error("a fifth client of the same /48 should be refused")
+	}
+	if !l.allowIP("2001:db8:a::1") {
+		t.Error("another network is counted apart")
 	}
 }
 

@@ -1,8 +1,10 @@
 // Limits on the account endpoints anyone can call, so they can't be used to burn the
 // control plane's CPU on password hashing: each client (clientKey: an IPv4 address or an
-// IPv6 /56, as the edge counts it) and each account get token buckets, checked before any hashing, and all
-// bcrypt work goes through a fixed number of slots. A request that would go over is
-// refused (429), and one that can't get a slot soon enough is told to come back (503).
+// IPv6 /56, as the edge counts it), each client network (networkKey: an IPv4 /24 or an
+// IPv6 /48, with four clients' worth) and each account get token buckets, checked
+// before any hashing, and all bcrypt work goes through a fixed number of slots. A
+// request that would go over is refused (429), and one that can't get a slot soon
+// enough is told to come back (503).
 //
 // Sign-ins are limited per account and client address, so nobody can lock someone else
 // out by guessing at their account; a ceiling per account, from every address together,
@@ -71,6 +73,7 @@ var errHashBusy = &apiError{http.StatusServiceUnavailable, "we're busy right now
 // authLimits are the per-address and per-account buckets.
 type authLimits struct {
 	perIP      *tokenBuckets // per client address
+	perNet     *tokenBuckets // per client network (networkKey): networkClients clients' worth
 	perAccount *tokenBuckets // per account and client address (sign-ins), or per account (the rest)
 	accountAll *tokenBuckets // per account, sign-ins from every address together
 	signups    *tokenBuckets // per mailbox signed up with (mailboxKey)
@@ -96,6 +99,7 @@ func newAuthLimits() *authLimits {
 	}
 	return &authLimits{
 		perIP:      newTokenBuckets(perIP, time.Minute),
+		perNet:     newTokenBuckets(networkClients*perIP, time.Minute),
 		perAccount: newTokenBuckets(perAccount, time.Minute),
 		accountAll: newTokenBuckets(envPositive("AUTH_RATE_PER_ACCOUNT_ALL", 10*perAccount), time.Minute),
 		signups:    newTokenBuckets(perAccount, time.Minute),
@@ -113,7 +117,8 @@ func sharedAddress(ip string) bool {
 	return parsed == nil || parsed.IsLoopback()
 }
 
-// allowIP takes an attempt from ip's bucket, reporting whether it had one. Loopback
+// allowIP takes an attempt from ip's client bucket and its network's, reporting whether
+// both had one (one the network refuses still counts against the client). Loopback
 // shares one larger bucket (see the top of the file). Without limits (a server built
 // for a test), everything is allowed.
 func (l *authLimits) allowIP(ip string) bool {
@@ -123,7 +128,7 @@ func (l *authLimits) allowIP(ip string) bool {
 	if sharedAddress(ip) {
 		return l.loopback.take("loopback")
 	}
-	return l.perIP.take(clientKey(ip))
+	return l.perIP.take(clientKey(ip)) && l.perNet.take(networkKey(ip))
 }
 
 // account takes an attempt from the bucket of the account with user ID key, or refuses
@@ -233,6 +238,19 @@ func (s *server) throttle(pattern string, h http.HandlerFunc) http.HandlerFunc {
 // its IPv6 prefix (CLIENT_IPV6_PREFIX, default /56), the same as the edge counts it
 // (tarmac/shared/clientaddr). Anything that isn't an address is itself.
 func clientKey(ip string) string { return clientaddr.Default.ClientOf(ip) }
+
+// networkClients is how many clients' worth a network's limits hold, as at the edge.
+const networkClients = 4
+
+// networkKey is the network ip's neighbours share, as the edge counts it: its IPv4 /24
+// or IPv6 prefix (NETWORK_IPV6_PREFIX, default /48). Anything that isn't an address is
+// itself.
+func networkKey(ip string) string {
+	if parsed := net.ParseIP(ip); parsed != nil {
+		return clientaddr.Default.Network(parsed)
+	}
+	return ip
+}
 
 // tokenBuckets gives each key a bucket of burst attempts that refills at rate per
 // period. Full buckets are forgotten, so many keys don't add up.

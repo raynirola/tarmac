@@ -1,12 +1,13 @@
 // Limits on the email the platform sends to addresses its users type in, so it can't be
 // used to mail strangers in bulk: per recipient mailbox (mailboxKey: a+1@gmail.com and
 // a.b@googlemail.com reach the inbox of ab@gmail.com, and count as it), per client
-// (clientKey, counted in memory), and for invitations per inviter and per workspace
-// too. Counts come from the rows each email leaves (confirmation links, reset links,
-// invitations), each stored with its mailbox, read and written in one transaction that
-// holds an advisory lock on every key it counts by, so parallel requests can't all slip
-// under a limit. Limits on confirmation emails are in verify_limits.go. No other email
-// goes to an address: notifications go to webhooks and Slack.
+// (clientKey) and per client network (networkKey, four clients' worth), counted in
+// memory, and for invitations per inviter and per workspace too. Counts come from the
+// rows each email leaves (confirmation links, reset links, invitations), each stored
+// with its mailbox, read and written in one transaction that holds an advisory lock on
+// every key it counts by, so parallel requests can't all slip under a limit. Limits on
+// confirmation emails are in verify_limits.go. No other email goes to an address:
+// notifications go to webhooks and Slack.
 
 package main
 
@@ -118,7 +119,7 @@ func (s *server) recordInvite(ctx context.Context, ip, userID, wsID, hash string
 		if email, err = s.invites.allow(c); err != nil {
 			return err
 		}
-		if email && s.mail.enabled() && !s.otherMails.take(clientKey(ip)) {
+		if email && s.mail.enabled() && !s.otherMails.take(ip) {
 			return errMailIPThrottled
 		}
 		_, err = tx.Exec(ctx,

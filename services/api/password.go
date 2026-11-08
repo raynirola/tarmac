@@ -31,7 +31,7 @@ const (
 // its own gets nothing, quietly.
 func (s *server) requestReset(ctx context.Context, ip, email string) error {
 	email = strings.ToLower(strings.TrimSpace(email))
-	if !s.otherMails.take(clientKey(ip)) {
+	if !s.otherMails.take(ip) {
 		return errMailIPThrottled
 	}
 	var userID string

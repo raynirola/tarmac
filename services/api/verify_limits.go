@@ -2,8 +2,8 @@
 // addresses: each mailbox (mailboxKey, every variant of an address together, from any
 // account) gets at most verifiesPerHour links an hour and verifiesPerDay a day (counted
 // from the stored links), and each client (clientKey) may ask for at most
-// verifyMailsPerIP an hour (counted in memory). A signup that would go over is refused
-// before the account exists.
+// verifyMailsPerIP an hour, and its network (networkKey) four times that (counted in
+// memory). A signup that would go over is refused before the account exists.
 
 package main
 
@@ -44,7 +44,7 @@ func (s *server) mayEmail(ctx context.Context, ip, email string) error {
 	if err := checkVerifyCount(ctx, s.db, email); err != nil {
 		return err
 	}
-	if !s.verifyMails.take(clientKey(ip)) {
+	if !s.verifyMails.take(ip) {
 		return errVerifyIPThrottled
 	}
 	return nil
@@ -99,21 +99,31 @@ func newWindowLimiter(limit int, window time.Duration) *windowLimiter {
 	return &windowLimiter{limit: limit, window: window, now: time.Now, hits: map[string][]time.Time{}}
 }
 
-// take counts a hit for key and reports whether it's within the limit. A refused hit
-// isn't counted.
-func (l *windowLimiter) take(key string) bool {
+// take counts a hit from the client at ip and reports whether it's within the limits:
+// limit for its client (clientKey) and networkClients times that for its network
+// (networkKey). A refused hit isn't counted against either.
+func (l *windowLimiter) take(ip string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
 	if now.Sub(l.lastSweep) >= l.window {
 		l.sweep(now)
 	}
-	recent := l.recent(key, now)
-	if len(recent) >= l.limit {
-		l.hits[key] = recent
+	keys := []struct {
+		key   string
+		limit int
+	}{{"client " + clientKey(ip), l.limit}, {"net " + networkKey(ip), networkClients * l.limit}}
+	ok := true
+	for _, k := range keys {
+		l.hits[k.key] = l.recent(k.key, now)
+		ok = ok && len(l.hits[k.key]) < k.limit
+	}
+	if !ok {
 		return false
 	}
-	l.hits[key] = append(recent, now)
+	for _, k := range keys {
+		l.hits[k.key] = append(l.hits[k.key], now)
+	}
 	return true
 }
 
