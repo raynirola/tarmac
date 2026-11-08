@@ -138,7 +138,7 @@ Needs Stripe (test-mode keys to start).
 - **Scheduling**: replicas spread across a cluster's reachable nodes (fewest of the deployment's replicas first, then the most free memory); databases, read replicas and apps with volumes stay on the node holding their data; job runs go where there's room. Images are built here and copied to the nodes that run them.
 - **Everything works on any node**: health checks, the edge router (through a SOCKS proxy), logs and log search, metrics, the console, backups and restores, point-in-time archives (through a relay to object storage) and restores (which may land on another node), and teardown.
 - **Connection**: one supervised SSH connection from the control plane carries each node's Docker socket, the SOCKS proxy and the storage relay, and reconnects (with backoff) if it drops; nodes are marked unreachable meanwhile. Tested with three Colima VMs on a second Mac (an M2 Pro Mac mini), on Lima's `user-v2` network.
-- Docker's `--format` output loses trailing tabs when trimmed, which dropped containers without labels from the log collector, the metrics sampler and the port rebind (unseen with many containers on one host); short lines are now padded.
+- Docker's `--format` output loses trailing tabs when trimmed, which dropped containers without labels from the log collector and the metrics sampler (unseen with many containers on one host); short lines are now padded.
 
 In production, nodes would share a private network with the control plane (no tunnel), images would go through a registry with layer dedupe instead of `docker save`/`load`, and a node agent would report capacity and health.
 

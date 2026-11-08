@@ -102,7 +102,7 @@ ps:
 psql:
     psql "$DATABASE_URL"
 
-# Once, on a platform database made before generated passwords: give it POSTGRES_PASSWORD
+# Give the platform database POSTGRES_PASSWORD after changing it in .env (it keeps the one it was made with)
 db-password:
     docker compose up -d --wait postgres
     echo "ALTER USER tarmac PASSWORD :'pw'" | docker compose exec -T postgres psql -q -U tarmac -d tarmac -v pw="$POSTGRES_PASSWORD"
