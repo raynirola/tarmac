@@ -27,9 +27,31 @@ func (rabbitmq) Name() string { return "RabbitMQ" }
 // Versions are the supported major versions, default first.
 func (rabbitmq) Versions() []string { return []string{"4"} }
 
-// NewCredentials makes the default user.
-func (rabbitmq) NewCredentials(string) Credentials {
-	return Credentials{"user": "tarmac", "password": Password()}
+// NewCredentials makes the default user, an administrator (the platform's), and the app
+// account (AppAccountCommands).
+func (r rabbitmq) NewCredentials(string) Credentials {
+	return Credentials{"user": "tarmac", "password": Password(), AppUserKey: r.AppUser(), AppPasswordKey: Password()}
+}
+
+// AppUser is "app".
+func (rabbitmq) AppUser() string { return "app" }
+
+// rabbitAppAccount creates the app account if it isn't there, sets its password, takes
+// away any tags (no management, policies or other users), and gives it the default
+// virtual host, all of it. The password comes in through the environment; rabbitmqctl
+// takes it as an argument, so it's in rabbitmqctl's arguments inside the container
+// (where only the platform runs commands) for a moment.
+const rabbitAppAccount = `set -e
+if ! rabbitmqctl -q list_users | cut -f1 | grep -qx "$1"; then
+  rabbitmqctl -q add_user "$1" "$TARMAC_RABBIT_APP_PASSWORD"
+fi
+rabbitmqctl -q change_password "$1" "$TARMAC_RABBIT_APP_PASSWORD"
+rabbitmqctl -q set_user_tags "$1"
+rabbitmqctl -q set_permissions -p / "$1" '.*' '.*' '.*'`
+
+// AppAccountCommands bring the app account in line (rabbitAppAccount).
+func (rabbitmq) AppAccountCommands(c Credentials) [][]string {
+	return [][]string{{ExecEnv("TARMAC_RABBIT_APP_PASSWORD", c.AppPassword()), "sh", "-c", rabbitAppAccount, "sh", c.AppUser()}}
 }
 
 // Container runs the Alpine image of version with the default user set.
@@ -50,9 +72,9 @@ func (rabbitmq) ReadyCheck(Credentials) []string {
 	return []string{"rabbitmq-diagnostics", "-q", "check_port_connectivity"}
 }
 
-// URL is an amqp:// URL for the default user and vhost.
+// URL is an amqp:// URL for the app account and the default vhost.
 func (rabbitmq) URL(c Credentials, host string, port int) string {
-	return fmt.Sprintf("amqp://%s:%s@%s", c["user"], c["password"], hostPort(host, port))
+	return fmt.Sprintf("amqp://%s:%s@%s", c.AppUser(), c.AppPassword(), hostPort(host, port))
 }
 
 // AppEnv gives apps AMQP_URL, RABBITMQ_URL and their parts.
@@ -63,8 +85,8 @@ func (r rabbitmq) AppEnv(c Credentials, host string, port int) map[string]string
 		"RABBITMQ_URL":      url,
 		"RABBITMQ_HOST":     host,
 		"RABBITMQ_PORT":     strconv.Itoa(port),
-		"RABBITMQ_USER":     c["user"],
-		"RABBITMQ_PASSWORD": c["password"],
+		"RABBITMQ_USER":     c.AppUser(),
+		"RABBITMQ_PASSWORD": c.AppPassword(),
 	}
 }
 

@@ -41,7 +41,7 @@ func (s *server) handleConnection(w http.ResponseWriter, r *http.Request) {
 		host = "127.0.0.1"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"url": e.URL(svc.Credentials, host, port), "engine": svc.Engine,
-		"user": svc.Credentials["user"], "database": svc.Credentials["database"]})
+		"user": svc.Credentials[engines.UserKey(e)], "database": svc.Credentials["database"]})
 }
 
 // tunnelUpgradeID is the Upgrade protocol a tunnel request asks for.
