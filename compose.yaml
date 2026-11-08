@@ -11,6 +11,7 @@ name: tarmac
 
 services:
   postgres:
+    restart: unless-stopped # back with the VM after a restart
     image: postgres:18
     environment:
       POSTGRES_USER: tarmac
@@ -25,6 +26,7 @@ services:
       retries: 30
 
   nats:
+    restart: unless-stopped # back with the VM after a restart
     image: nats:2.11-alpine
     command: ["-js", "-sd", "/data", "-m", "8222", "--user", "tarmac", "--pass", "${NATS_PASSWORD:?run scripts/env-keys.sh to generate it in .env}"]
     ports: ["127.0.0.1:4222:4222"] # monitoring (8222) has no password: inside the container only
@@ -35,6 +37,7 @@ services:
       retries: 30
 
   clickhouse:
+    restart: unless-stopped # back with the VM after a restart
     image: clickhouse/clickhouse-server:25.8
     environment:
       CLICKHOUSE_USER: tarmac
@@ -50,6 +53,7 @@ services:
       retries: 30
 
   valkey:
+    restart: unless-stopped # back with the VM after a restart
     image: valkey/valkey:8-alpine
     # The password goes in as config on stdin (`-`), not in argv; through the image's
     # entrypoint, which drops to the valkey user.
@@ -71,6 +75,7 @@ services:
   # tokens), so the realm, which the registry insists on, is a placeholder nobody
   # reaches: .invalid never resolves.
   registry:
+    restart: unless-stopped # back with the VM after a restart
     image: registry:3
     environment:
       REGISTRY_STORAGE_DELETE_ENABLED: "true" # tarmac deletes images no deployment needs (registry_gc.go)
@@ -86,6 +91,7 @@ services:
 
   # S3-compatible object storage (source tarballs, backups, WAL archive).
   s3:
+    restart: unless-stopped # back with the VM after a restart
     # 4.48 or later: point-in-time archive accounts rely on its prefix checks (the API
     # checks them before making any: services/api/pitr_storage_check.go).
     image: chrislusf/seaweedfs:4.52
@@ -97,6 +103,7 @@ services:
 
   # The KMS: holds the master key that wraps each workspace's data key (crypto.go).
   kms:
+    restart: unless-stopped # back with the VM after a restart
     image: openbao/openbao:2.7.1
     command: ["server", "-config=/etc/openbao/tarmac.hcl"]
     ports: ["127.0.0.1:8200:8200"]
@@ -107,6 +114,7 @@ services:
   # Pull-through caches of public registries for the per-workspace builders: base images
   # are content-addressed, so sharing them across workspaces is safe (builders.go).
   mirror-ghcr:
+    restart: unless-stopped # back with the VM after a restart
     image: registry:3
     environment:
       REGISTRY_PROXY_REMOTEURL: https://ghcr.io
@@ -114,6 +122,7 @@ services:
     volumes: [mirror-ghcr:/var/lib/registry]
 
   mirror-hub:
+    restart: unless-stopped # back with the VM after a restart
     image: registry:3
     environment:
       REGISTRY_PROXY_REMOTEURL: https://registry-1.docker.io
@@ -122,6 +131,7 @@ services:
 
   # Catches all outgoing email (invitations, password resets); read it at http://localhost:8025.
   mailpit:
+    restart: unless-stopped # back with the VM after a restart
     image: axllent/mailpit:v1.27
     ports: ["127.0.0.1:1025:1025", "127.0.0.1:8025:8025"]
 
