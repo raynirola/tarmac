@@ -74,10 +74,13 @@ func loopbackName(host string) bool {
 	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
-// servedHost reports whether the API answers requests addressed to host: a loopback
-// name, the dashboard's host, or one in DASHBOARD_HOSTS.
-func servedHost(host string) bool {
-	return loopbackName(host) || host == dashboardHost || dashboardHosts[host]
+// servedRequest reports whether the API answers r: one addressed to a loopback name or
+// the dashboard's host, or one that came over HTTPS to a name in DASHBOARD_HOSTS. Those
+// are never plain HTTP, so their cookies are always __Host- ones apps can't set, even
+// apps under the same name (APPS_DOMAIN=tarmac.local).
+func servedRequest(r *http.Request) bool {
+	host := requestHost(r)
+	return loopbackName(host) || host == dashboardHost || dashboardHosts[host] && secureRequest(r)
 }
 
 // fromEdge reports whether the edge router forwarded r: it carries EDGE_SECRET.

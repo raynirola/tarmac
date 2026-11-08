@@ -2,8 +2,10 @@
 // only to the host that set them. On a request that came over HTTPS (directly or through
 // the edge router) they're Secure and named with a __Host- prefix, which browsers only
 // accept over HTTPS, host-only and for /: neither a cookie set over plain HTTP nor one a
-// sibling subdomain sets for the parent domain can stand in for them. Apps are kept off
-// the dashboard's registrable domain altogether (checkCookieIsolation).
+// sibling subdomain sets for the parent domain can stand in for them. The hosts in
+// DASHBOARD_HOSTS are only served over HTTPS (servedRequest), so apps may live under them
+// (APPS_DOMAIN=tarmac.local next to https://tarmac.local); DASHBOARD_URL may be plain
+// HTTP, so apps are kept off its registrable domain altogether (checkCookieIsolation).
 
 package main
 
@@ -49,19 +51,14 @@ func requestCookie(r *http.Request, name string) (string, bool) {
 }
 
 // checkCookieIsolation refuses an APPS_DOMAIN whose apps would share a registrable
-// domain (a public suffix plus one label) with one of the dashboard's hosts: an app
-// there could set a cookie for that whole domain, which the dashboard would be sent.
+// domain (a public suffix plus one label) with DASHBOARD_URL's host: when it's plain
+// HTTP, an app there could set a cookie for that whole domain the dashboard would read.
 // Names under a public suffix (localhost, for one) are each a site of their own.
-func checkCookieIsolation(appsDomain string, dashboardHosts []string) error {
+func checkCookieIsolation(appsDomain, dashboardHost string) error {
 	apps := registrableDomain(strings.ToLower(strings.TrimSuffix(appsDomain, ".")))
-	if apps == "" {
-		return nil
-	}
-	for _, h := range dashboardHosts {
-		if registrableDomain(h) == apps {
-			return fmt.Errorf("apps under %s and the dashboard at %s share the domain %s, so apps could set cookies the dashboard gets; serve apps under a domain of their own",
-				appsDomain, h, apps)
-		}
+	if apps != "" && registrableDomain(dashboardHost) == apps {
+		return fmt.Errorf("apps under %s and the dashboard at %s share the domain %s, so apps could set cookies the dashboard gets; serve apps under a domain of their own",
+			appsDomain, dashboardHost, apps)
 	}
 	return nil
 }
@@ -77,14 +74,4 @@ func registrableDomain(host string) string {
 		return ""
 	}
 	return d
-}
-
-// dashboardHostList is every host the dashboard is served at: DASHBOARD_URL's and
-// DASHBOARD_HOSTS.
-func dashboardHostList() []string {
-	hosts := []string{dashboardHost}
-	for h := range dashboardHosts {
-		hosts = append(hosts, h)
-	}
-	return hosts
 }

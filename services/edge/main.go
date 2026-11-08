@@ -281,6 +281,10 @@ func main() {
 		slog.Info("dashboard through the edge (https)", "hosts", hosts)
 	}
 
+	if a := newAnnouncer(t, dash.hosts); a != nil { // .local names, for the local network
+		go a.run(context.Background())
+	}
+
 	certs, err := newCertIssuer(env("EDGE_CA_DIR", "var/edge-ca"), func(host string) bool { return dash.owns(host) || t.get(host) != nil })
 	if err != nil {
 		fatal("local CA", err)

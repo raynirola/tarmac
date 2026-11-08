@@ -131,19 +131,19 @@ func TestCookiesHostOnly(t *testing.T) {
 func TestCookieIsolation(t *testing.T) {
 	for _, c := range []struct {
 		apps      string
-		dashboard []string
+		dashboard string
 		ok        bool
 	}{
-		{"localhost", []string{"tarmac.localhost"}, true},
-		{"apps.example.net", []string{"tarmac.example.com"}, true},
-		{"example-apps.com", []string{"tarmac.example.com", "tarmac.local"}, true},
-		{"apps.example.com", []string{"tarmac.example.com"}, false},
-		{"example.com", []string{"dash.example.com"}, false},
-		{"apps.example.co.uk", []string{"tarmac.local", "tarmac.example.co.uk"}, false},
-		{"apps.example.com", []string{"127.0.0.1"}, true},
+		{"localhost", "tarmac.localhost", true},
+		{"apps.example.net", "tarmac.example.com", true},
+		{"tarmac.local", "tarmac.localhost", true},
+		{"apps.example.com", "tarmac.example.com", false},
+		{"example.com", "dash.example.com", false},
+		{"apps.example.co.uk", "tarmac.example.co.uk", false},
+		{"apps.example.com", "127.0.0.1", true},
 	} {
 		if err := checkCookieIsolation(c.apps, c.dashboard); (err == nil) != c.ok {
-			t.Errorf("apps %s, dashboard %v: %v", c.apps, c.dashboard, err)
+			t.Errorf("apps %s, dashboard %s: %v", c.apps, c.dashboard, err)
 		}
 	}
 }

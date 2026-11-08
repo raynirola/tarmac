@@ -19,18 +19,22 @@ func withLAN(t *testing.T, secret string) {
 func TestGuardAndClientIP(t *testing.T) {
 	withLAN(t, "s3cret")
 	ok := guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(clientIP(r))) }))
-	for _, c := range []struct{ host, remote, xff, edge, code, ip string }{
-		{"localhost:8080", "127.0.0.1:1", "", "", "200", "127.0.0.1"},
-		{"tarmac.localhost:8080", "127.0.0.1:1", "", "", "200", "127.0.0.1"},
-		{"tarmac.local", "127.0.0.1:1", "203.0.113.1, 192.168.1.9", "s3cret", "200", "192.168.1.9"},
-		{"TARMAC.local.", "127.0.0.1:1", "192.168.1.9", "s3cret", "200", "192.168.1.9"},
-		{"tarmac.local", "127.0.0.1:1", "10.0.0.1", "", "200", "127.0.0.1"},      // not from the edge: its own address
-		{"tarmac.local", "127.0.0.1:1", "10.0.0.1", "wrong", "200", "127.0.0.1"}, // nor with the wrong secret
-		{"tarmac.local", "192.168.1.5:1", "10.0.0.1", "", "200", "192.168.1.5"},  // nor from elsewhere
-		{"localhost", "127.0.0.1:1", "10.0.0.1", "", "200", "127.0.0.1"},         // localhost ignores the header
-		{"tarmac.local", "127.0.0.1:1", "not-an-ip", "s3cret", "200", "127.0.0.1"},
-		{"evil.example", "127.0.0.1:1", "", "", "403", ""},
-		{"192.168.1.20:8080", "127.0.0.1:1", "", "", "403", ""},
+	// proto is the scheme the request came over: "https" through the edge (with its
+	// secret, X-Forwarded-Proto), or directly over TLS without it.
+	for _, c := range []struct{ host, remote, xff, edge, proto, code, ip string }{
+		{"localhost:8080", "127.0.0.1:1", "", "", "", "200", "127.0.0.1"},
+		{"tarmac.localhost:8080", "127.0.0.1:1", "", "", "", "200", "127.0.0.1"},
+		{"tarmac.local", "127.0.0.1:1", "203.0.113.1, 192.168.1.9", "s3cret", "https", "200", "192.168.1.9"},
+		{"TARMAC.local.", "127.0.0.1:1", "192.168.1.9", "s3cret", "https", "200", "192.168.1.9"},
+		{"tarmac.local", "127.0.0.1:1", "10.0.0.1", "", "https", "200", "127.0.0.1"},      // not from the edge: its own address
+		{"tarmac.local", "127.0.0.1:1", "10.0.0.1", "wrong", "https", "200", "127.0.0.1"}, // nor with the wrong secret
+		{"tarmac.local", "192.168.1.5:1", "10.0.0.1", "", "https", "200", "192.168.1.5"},  // nor from elsewhere
+		{"localhost", "127.0.0.1:1", "10.0.0.1", "", "", "200", "127.0.0.1"},              // localhost ignores the header
+		{"tarmac.local", "127.0.0.1:1", "not-an-ip", "s3cret", "https", "200", "127.0.0.1"},
+		{"tarmac.local", "127.0.0.1:1", "", "s3cret", "", "403", ""}, // a LAN name only over HTTPS
+		{"tarmac.local:8080", "192.168.1.5:1", "", "", "", "403", ""},
+		{"evil.example", "127.0.0.1:1", "", "", "", "403", ""},
+		{"192.168.1.20:8080", "127.0.0.1:1", "", "", "", "403", ""},
 	} {
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
 		r.Host, r.RemoteAddr = c.host, c.remote
@@ -39,6 +43,13 @@ func TestGuardAndClientIP(t *testing.T) {
 		}
 		if c.edge != "" {
 			r.Header.Set(edgeHeader, c.edge)
+		}
+		if c.proto == "https" {
+			if c.edge == "s3cret" {
+				r.Header.Set("X-Forwarded-Proto", "https")
+			} else {
+				r.TLS = &tls.ConnectionState{}
+			}
 		}
 		w := httptest.NewRecorder()
 		ok.ServeHTTP(w, r)

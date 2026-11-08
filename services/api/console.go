@@ -251,13 +251,13 @@ func (s *server) handleCA(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, s.caFile)
 }
 
-// guard only answers requests addressed to localhost, the dashboard's host or a name in
-// DASHBOARD_HOSTS (e.g. tarmac.local, which the edge router forwards here from the local
-// network), which
-// defeats DNS rebinding, and refuses cross-site requests that change things (CSRF).
+// guard only answers requests addressed to localhost, the dashboard's host or, over
+// HTTPS, a name in DASHBOARD_HOSTS (e.g. tarmac.local, which the edge router forwards
+// here from the local network), which defeats DNS rebinding, and refuses cross-origin
+// requests that change things (CSRF), apps under the dashboard's own name included.
 func guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !servedHost(requestHost(r)) {
+		if !servedRequest(r) {
 			http.Error(w, "tarmac: this address isn't served here", http.StatusForbidden)
 			return
 		}

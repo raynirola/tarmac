@@ -144,12 +144,12 @@ func (s *server) setupEncryption(ctx context.Context) {
 	}
 }
 
-// loadSettings checks APPS_DOMAIN against the dashboard's hosts (checkCookieIsolation)
+// loadSettings checks APPS_DOMAIN against the dashboard's host (checkCookieIsolation)
 // and reads the GitHub App's configuration, SOURCE_RETENTION and LOG_RETENTION. Any
 // being invalid is fatal.
 func (s *server) loadSettings() {
 	var err error
-	if err = checkCookieIsolation(s.appsDomain, dashboardHostList()); err != nil {
+	if err = checkCookieIsolation(s.appsDomain, dashboardHost); err != nil {
 		fatal("APPS_DOMAIN", err)
 	}
 	if s.github, err = loadGitHubApp(); err != nil {
