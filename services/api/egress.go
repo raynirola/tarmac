@@ -4,33 +4,37 @@
 // Lima's host gateway (the control plane's Postgres, NATS, registry, KMS...), the SSH
 // host's relays, other nodes' published ports, cloud metadata.
 //
-// The policy is iptables rules on the node, put in place by a short-lived privileged
-// helper container (the host's own iptables, through nsenter, so they match the
-// firewall backend Docker uses; egress_script.go). They are idempotent: their chains
-// are replaced in one iptables-restore transaction. The node keeps them across a
-// reboot: they're saved with a boot-time unit that restores them before Docker starts
-// its containers again. The platform re-applies them when a node comes back and every
-// few minutes, and checks every minute that they're still there (re-applying them if
-// not). A container may not reach, even over a connection it opened before the rules
-// were there:
+// The policy is iptables and ip6tables rules on the node, put in place by a
+// short-lived privileged helper container (the host's own tools, through nsenter, so
+// they match the firewall backend Docker uses; egress_script.go). They are idempotent:
+// each family's chains are replaced in one restore transaction. The node keeps them
+// across a reboot: they're saved with a boot-time unit that restores them before Docker
+// starts its containers again. The platform re-applies them when a node comes back and
+// every few minutes, and checks every minute that they're still there (re-applying them
+// if not) and that they work: a container on the node tries to reach what they deny
+// (egress_probe.go). A container may not reach, over IPv4 or IPv6, even over a
+// connection it opened before the rules were there:
 //
 //   - the node's own addresses: its services, its loopback relays, any port it
 //     publishes for another tenant (TARMAC-INPUT, and DNAT'd traffic in DOCKER-USER);
-//   - the networks the node itself sits on, and its gateways (the host gateway, the
-//     SSH host's relays, the other nodes);
-//   - link-local addresses (169.254.0.0/16, cloud metadata), every node's address and
-//     the relays' hosts, and anything in TARMAC_EGRESS_DENY (outside Docker's own
-//     networks, which Docker's rules govern).
+//   - the networks the node itself sits on (an IPv6 ULA one included), and its
+//     gateways (the host gateway, the SSH host's relays, the other nodes);
+//   - link-local addresses (169.254.0.0/16 and fe80::/10, apart from the neighbor
+//     discovery containers need with the node), cloud metadata (169.254.169.254 and
+//     fd00:ec2::254), every node's address and the relays' hosts, and anything in
+//     TARMAC_EGRESS_DENY (outside Docker's own networks, which Docker's rules govern).
 //
 // What stays allowed: replies to connections made to containers (the edge, the node's
-// own checks; for UDP, which has no handshake, replies to whatever the node or the
-// outside sent a container first), DNS to the node's resolvers, the image mirrors from
-// the builders' network (builders.go), and, from the storage network only, the storage
-// relay (storage_relay.go), which is how databases reach object storage for point-in-time
-// archives. Everything else (the internet, other hosts on the LAN) is unchanged. If the
-// policy can't be applied or goes missing, it's logged and shown to operators in the
-// health check and the nodes list. TARMAC_NETWORK_POLICY=off stops the platform
-// applying it; a node's boot-time unit then stays until it's removed by hand.
+// own checks; for UDP, which has no handshake, only to a port the node publishes), DNS
+// to the node's resolvers, the image mirrors from the builders' network (builders.go),
+// and, from the storage network only, the storage relay (storage_relay.go), which is how
+// databases reach object storage for point-in-time archives. Everything else (the
+// internet, other hosts on the LAN) is unchanged. The IPv6 rules are there whether or
+// not Docker gives containers IPv6; a node with IPv6 but no ip6tables gets the IPv4
+// rules and isn't ok. If the policy can't be applied, goes missing or doesn't hold,
+// it's logged and shown to operators in the health check and the nodes list.
+// TARMAC_NETWORK_POLICY=off stops the platform applying it; a node's boot-time unit
+// then stays until it's removed by hand.
 
 package main
 
@@ -68,11 +72,12 @@ type egressPolicy struct {
 	StoragePort int      // the storage relay's port, open to the storage network only
 }
 
-// egressPolicyFor is node n's policy: link-local addresses, every node's address, the
-// relays' and storage endpoints' hosts and TARMAC_EGRESS_DENY are denied; the local
-// node, where builds run, lets builders reach the image mirrors.
+// egressPolicyFor is node n's policy: link-local addresses (IPv4's and IPv6's), cloud
+// metadata's IPv6 address, every node's address, the relays' and storage endpoints'
+// hosts and TARMAC_EGRESS_DENY (IPv4 and IPv6 entries) are denied; the local node,
+// where builds run, lets builders reach the image mirrors.
 func (f *nodeFleet) egressPolicyFor(n *node) egressPolicy {
-	deny := []string{"169.254.0.0/16"}
+	deny := []string{"169.254.0.0/16", "fe80::/10", metadataIPv6}
 	for _, other := range f.nodes {
 		deny = append(deny, other.Address)
 	}
@@ -93,19 +98,28 @@ func (f *nodeFleet) egressPolicyFor(n *node) egressPolicy {
 	return p
 }
 
-// denyList is entries that are IPv4 addresses or CIDRs, sorted and without repeats;
-// loopback ones (which containers can't reach anyway) and anything else are dropped,
-// so nothing but an address reaches the policy's script.
+// metadataIPv6 is the cloud metadata service's IPv6 address (EC2's; others use
+// 169.254.169.254 only).
+const metadataIPv6 = "fd00:ec2::254"
+
+// denyList is entries that are IPv4 or IPv6 addresses or CIDRs, in their canonical
+// form, sorted and without repeats (an IPv4-mapped IPv6 address is its IPv4 one);
+// loopback ones (which containers can't reach anyway), unspecified addresses and
+// anything else are dropped, so nothing but an address reaches the policy's script.
 func denyList(entries []string) []string {
 	var out []string
 	for _, e := range entries {
 		e = strings.TrimSpace(e)
-		if ip := net.ParseIP(e); ip != nil && ip.To4() != nil && !ip.IsLoopback() && !ip.IsUnspecified() {
-			out = append(out, ip.To4().String())
-		} else if ip, ipnet, err := net.ParseCIDR(e); err == nil && ip.To4() != nil && !ip.IsLoopback() {
-			out = append(out, ipnet.String())
-		} else if e != "" && net.ParseIP(e) == nil {
-			slog.Warn("network policy: skipping an entry that isn't an IPv4 address or CIDR", "entry", e)
+		if ip := net.ParseIP(e); ip != nil {
+			if !ip.IsLoopback() && !ip.IsUnspecified() {
+				out = append(out, ip.String())
+			}
+		} else if ip, ipnet, err := net.ParseCIDR(e); err == nil {
+			if !ip.IsLoopback() {
+				out = append(out, ipnet.String())
+			}
+		} else if e != "" {
+			slog.Warn("network policy: skipping an entry that isn't an IP address or CIDR", "entry", e)
 		}
 	}
 	slices.Sort(out)
