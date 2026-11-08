@@ -38,7 +38,7 @@ var (
 // dashboardFuncs are the functions page templates call.
 func dashboardFuncs() template.FuncMap {
 	return template.FuncMap{
-		"faultText": faultSummary, "faultRef": errorRef,
+		"faultText": faultSummary, "faultRef": errorRef, "groups4": groups4,
 		"pureRef": func(v string) bool {
 			m := refPattern.FindStringIndex(v)
 			return m != nil && m[0] == 0 && m[1] == len(v)

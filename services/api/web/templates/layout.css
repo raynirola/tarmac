@@ -142,6 +142,10 @@
   .passkey-box { margin-top: .5rem; } .passkey-box + form { margin-top: .5rem; }
   .totp-setup { margin: .75rem 0; } .totp-setup .qr { display: block; width: 176px; height: 176px; border-radius: var(--r); }
   .secret-key { word-break: break-all; user-select: all; }
+  .modal-qr { display: flex; justify-content: center; margin: .4rem 0; flex-basis: 100%; } .modal-qr .qr { padding: .5rem; background: #fff; border: 1px solid var(--line); }
+  .key-line { flex-basis: 100%; margin: 0; } .key-line .hint { margin: 0 0 .35rem; }
+  .key-box { display: flex; align-items: center; gap: .6rem; padding: .5rem .55rem .5rem .75rem; border: 1px solid var(--line); border-radius: var(--r); background: var(--subtle); }
+  .key-box .secret-key { flex: 1; min-width: 0; font: 13px/1.5 var(--mono); letter-spacing: .04em; color: var(--fg); overflow-wrap: anywhere; user-select: all; }
   .codes { list-style: none; padding: 0; margin: .75rem 0; display: grid; grid-template-columns: repeat(2, max-content); gap: .35rem 1.25rem; }
   .codes code { font-size: 13px; user-select: all; }
   .flash { background: var(--accent-bg); color: var(--fg); padding: .6rem 1rem; border-radius: var(--r); margin-bottom: 1.25rem; font-size: 13.5px;

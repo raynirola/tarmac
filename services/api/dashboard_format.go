@@ -162,3 +162,16 @@ func visibleVars(vars map[string]string, secret map[string]bool, show bool) []kv
 // canReadValues reports whether the request's user may read variable values: developers
 // and above, as the API allows.
 func canReadValues(r *http.Request) bool { return need(r.Context(), roleDeveloper) == nil }
+
+// groups4 is s in groups of four characters with spaces between, for reading a key out
+// (a TOTP secret) and typing it in.
+func groups4(s string) string {
+	var b strings.Builder
+	for i, r := range s {
+		if i > 0 && i%4 == 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}

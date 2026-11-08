@@ -29,10 +29,16 @@
 <div class="section-head"><h2 id="2fa">Authenticator apps</h2><button type="button" data-modal="add-totp">Add app</button></div>
 <p class="lead">Every sign-in asks for a second step. A code from an app on your phone is one way.</p>
 {{with .NewCodes}}<div class="flash"><p>Your new recovery codes. Save them now: they aren't shown again, and any older ones stop working.</p>{{template "recovery-codes" .}}</div>{{end}}
-{{with .TOTPSetup}}<div class="card"><div class="pad"><p>Scan this with your authenticator app, then enter the code it shows.</p>{{template "totp-setup" .}}
+{{with .TOTPSetup}}<dialog class="modal" id="totp-setup" aria-labelledby="totp-setup-title" data-autoshow>
+<form class="form" method="post" action="/account/2fa/totp/confirm"><input type="hidden" name="device" value="{{.ID}}">
+  <h2 id="totp-setup-title">Set up your authenticator app</h2>
+  <p class="hint">Scan this with your authenticator app (1Password, Google Authenticator, Authy…), then enter the code it shows.</p>
+  <div class="totp-setup modal-qr">{{.QR}}</div>
+  <div class="key-line"><p class="hint">Can't scan it? Enter this key instead:</p>
+    <div class="key-box"><code class="secret-key">{{groups4 .Secret}}</code>{{template "copy-btn" .Secret}}</div></div>
   {{with $.TOTPErr}}<p class="err">{{.}}</p>{{end}}
-  <form class="how" method="post" action="/account/2fa/totp/confirm"><input type="hidden" name="device" value="{{.ID}}">
-  <input name="code" aria-label="Code" placeholder="123456" autocomplete="one-time-code" inputmode="numeric" required autofocus><button class="primary">Turn on</button></form></div></div>{{end}}
+  <label>Code<input name="code" placeholder="123456" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9 ]*" required autofocus></label>
+  {{template "modal-actions" "Turn on"}}</form></dialog>{{end}}
 <div class="card rows">
 {{range .Factors.TOTP}}<div class="row has-ico">{{template "ico-authenticator"}}<div class="what"><strong>{{.Name}}</strong><span>Added {{ago .CreatedAt}}{{with .LastUsedAt}} · last used {{ago .}}{{end}}</span></div>
   <form class="how" method="post" action="/account/2fa/totp/{{.ID}}/remove" onsubmit="return confirm('Remove ' + {{.Name}} + '? You\'re signed out everywhere else.')"><button class="link bad">Remove</button></form></div>
