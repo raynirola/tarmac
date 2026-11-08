@@ -34,9 +34,13 @@ func (seaweedfs) NewCredentials(name string) Credentials {
 	return Credentials{"access_key": "tarmac" + Password()[:12], "secret_key": Password(), "bucket": bucket}
 }
 
-// seaweedS3Config starts the server. Its S3 gateway reads its credentials from a JSON file, written from the environment at start.
-const seaweedS3Config = `printf '{"identities":[{"name":"tarmac","credentials":[{"accessKey":"%s","secretKey":"%s"}],` +
-	`"actions":["Admin","Read","Write","List","Tagging"]}]}' "$S3_ACCESS_KEY" "$S3_SECRET_KEY" > /etc/tarmac-s3.json && ` +
+// seaweedS3Config starts the server. Its S3 gateway reads its one identity, the app's,
+// from a JSON file written from the environment at start: reading, writing, listing and
+// tagging in the service's bucket, and nothing else (no Admin: no other buckets, no
+// creating or deleting them). The platform manages the bucket with weed shell inside the
+// container, which needs no identity.
+const seaweedS3Config = `printf '{"identities":[{"name":"app","credentials":[{"accessKey":"%s","secretKey":"%s"}],` +
+	`"actions":["Read:%s","Write:%s","List:%s","Tagging:%s"]}]}' "$S3_ACCESS_KEY" "$S3_SECRET_KEY" "$S3_BUCKET" "$S3_BUCKET" "$S3_BUCKET" "$S3_BUCKET" > /etc/tarmac-s3.json && ` +
 	`exec weed server -dir=/data -ip.bind=0.0.0.0 -s3 -s3.port=8333 -s3.config=/etc/tarmac-s3.json`
 
 // Container runs a single SeaweedFS server with its S3 gateway on port 8333.
@@ -47,7 +51,7 @@ func (seaweedfs) Container(version string, c Credentials) Container {
 		DataDir:    "/data",
 		Entrypoint: "/bin/sh",
 		Args:       []string{"-c", seaweedS3Config},
-		Env:        map[string]string{"S3_ACCESS_KEY": c["access_key"], "S3_SECRET_KEY": c["secret_key"]},
+		Env:        map[string]string{"S3_ACCESS_KEY": c["access_key"], "S3_SECRET_KEY": c["secret_key"], "S3_BUCKET": c["bucket"]},
 	}
 }
 

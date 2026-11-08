@@ -1,8 +1,9 @@
 // Point-in-time archives' storage accounts. Each archiving database has an account of
 // its own in the object store that reaches only its own archive, pitr/<service ID>/ in
-// its workspace's bucket: what a database's apps or console can read out of its
-// container (its environment holds the keys, and the app user is a superuser) can't
-// list, change or delete any other database's archive. A database being restored reads
+// its workspace's bucket. The keys are in a file only the archiver's user reads, never
+// in the container's environment, and apps connect without a superuser's rights, so
+// they can't read them; and even someone with a console in the container, who can,
+// can't list, change or delete any other database's archive. A database being restored reads
 // its source's archive with a second, read-only account, deleted once it has recovered
 // (or its restore failed); it's then restarted without the source's settings before it's
 // reported ready. Both are deleted with the database, and the archive's when its

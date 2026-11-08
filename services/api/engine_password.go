@@ -1,7 +1,7 @@
-// Rotating a database's password: setting the new one on the server (live, for engines
-// that can; by a restart for those that read it only when they start), saving it, then
-// updating everything that uses it: read replicas and the services that use it. How each engine
-// takes a new password is a passwordChanger.
+// Rotating a database's password, the one apps use: setting the new one on the server
+// (live, for engines that can; by a restart for those that read it only when they
+// start), saving it, then updating everything that uses it: the connection pooler and
+// the services that use it. How each engine takes a new password is a passwordChanger.
 
 package main
 
@@ -9,8 +9,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"regexp"
-	"strings"
 
 	"tarmac/api/engines"
 )
@@ -43,15 +41,15 @@ func passwordChangerFor(svc Service) passwordChanger {
 	return keyValuePassword{}
 }
 
-// postgresPassword changes the app user's password with ALTER USER.
+// postgresPassword changes the app account's password with ALTER ROLE.
 type postgresPassword struct{}
 
-// setPassword runs ALTER USER in the running database.
+// setPassword runs ALTER ROLE in the running database.
 func (postgresPassword) setPassword(ctx context.Context, svc Service, password string) error {
 	if err := needPostgres(svc); err != nil {
 		return err
 	}
-	_, err := psql(ctx, svc, svc.Container, fmt.Sprintf(`ALTER USER "%s" PASSWORD '%s'`, svc.Credentials["user"], password))
+	_, err := psql(ctx, svc, svc.Container, fmt.Sprintf(`ALTER ROLE "%s" PASSWORD '%s'`, svc.Credentials.AppUser(), password))
 	return err
 }
 
@@ -72,7 +70,7 @@ func (mysqlPassword) setPassword(ctx context.Context, svc Service, password stri
 // live is true: MySQL changes it live.
 func (mysqlPassword) live() bool { return true }
 
-// mongoPassword changes the root user's password with mongosh.
+// mongoPassword changes the app account's password with mongosh.
 type mongoPassword struct{}
 
 // setPassword runs engines.MongoSetPassword in the running database.
@@ -102,9 +100,10 @@ func (keyValuePassword) setPassword(_ context.Context, svc Service, _ string) er
 // live is false: the server reads its password when it starts.
 func (keyValuePassword) live() bool { return false }
 
-// rotatePassword gives a database a new password, then everything that uses it: read
-// replicas (their streaming connection) and the services that use it (redeployed with the new
-// variables). Postgres, MySQL and MongoDB change it live, so connections opened with the
+// rotatePassword gives the account apps use a new password, then everything that uses
+// it: the connection pooler and the services that use it (redeployed with the new
+// variables). Read replicas stream with the admin account, which doesn't change.
+// Postgres, MySQL and MongoDB change it live, so connections opened with the
 // old one keep working until they close; Redis and Valkey, whose password is in the
 // server's arguments, restart with the new one (a few seconds).
 func (s *server) rotatePassword(ctx context.Context, svc Service) error {
@@ -123,20 +122,23 @@ func (s *server) rotatePassword(ctx context.Context, svc Service) error {
 			return err
 		}
 	}
-	if err := setReplicaPasswords(ctx, svc, password); err != nil {
-		return err
+	if poolingOn(svc) { // the pooler signs in as the app account
+		if _, err := s.syncPooler(ctx, svc); err != nil {
+			return err
+		}
 	}
 	return s.releaseUsersOfEngine(ctx, svc, "the password of "+svc.Name+" changed")
 }
 
-// saveRotatedPassword stores svc's credentials with password in place of the old one,
-// sealed, and returns them.
+// saveRotatedPassword stores svc's credentials with password in place of the old one
+// apps use (engines.PasswordKey), sealed, and returns them.
 func (s *server) saveRotatedPassword(ctx context.Context, svc Service, password string) (engines.Credentials, error) {
+	e, _ := engines.Get(svc.Engine)
 	creds := engines.Credentials{}
 	for k, v := range svc.Credentials {
 		creds[k] = v
 	}
-	creds["password"] = password
+	creds[engines.PasswordKey(e)] = password
 	sealed, err := s.keys.sealJSON(ctx, svc.env.project.WorkspaceID, kindCredentials, creds)
 	if err != nil {
 		return nil, err
@@ -145,29 +147,6 @@ func (s *server) saveRotatedPassword(ctx context.Context, svc Service, password 
 		return nil, err
 	}
 	return creds, nil
-}
-
-// conninfoPassword finds the password in a libpq connection string.
-var conninfoPassword = regexp.MustCompile(`password=('[^']*'|\S+)`)
-
-// setReplicaPasswords gives svc's running read replicas the new password for their
-// streaming connection to the primary, and reloads their configuration.
-func setReplicaPasswords(ctx context.Context, svc Service, password string) error {
-	for i := range runningReplicas(ctx, svc) {
-		replica := replicaContainer(svc, i)
-		info, err := psql(ctx, svc, replica, "SHOW primary_conninfo")
-		if err != nil {
-			return fmt.Errorf("replica %d: %w", i+1, err)
-		}
-		info = conninfoPassword.ReplaceAllString(info, "password="+password)
-		if _, err := psql(ctx, svc, replica, "ALTER SYSTEM SET primary_conninfo = '"+strings.ReplaceAll(info, "'", "''")+"'"); err != nil {
-			return fmt.Errorf("replica %d: %w", i+1, err)
-		}
-		if _, err := psql(ctx, svc, replica, "SELECT pg_reload_conf()"); err != nil {
-			return fmt.Errorf("replica %d: %w", i+1, err)
-		}
-	}
-	return nil
 }
 
 // handleRotatePassword rotates the database's password (admins only), then returns 204.

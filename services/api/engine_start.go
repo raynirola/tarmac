@@ -24,6 +24,7 @@ type engineLaunch struct {
 	e          engines.Engine
 	spec       engines.Container
 	settings   map[string]string // the effective settings; nil for an engine without any
+	archive    map[string]string // the point-in-time archive's settings, given once it's started; nil without
 	recovering *recovery         // set on a point-in-time restore's first start
 	ready      time.Duration     // how long the server may take to accept connections
 	storage    bool              // it reaches object storage (point-in-time archiving)
@@ -95,7 +96,7 @@ func (s *server) engineLaunchFor(ctx context.Context, svc Service) (engineLaunch
 		conf.Configure(&l.spec, svc.Credentials, l.settings)
 	}
 	var err error
-	if l.recovering, err = s.archiveSpec(ctx, svc, &l.spec); err != nil { // point-in-time restore (pitr.go)
+	if l.archive, l.recovering, err = s.archiveSpec(ctx, svc, &l.spec); err != nil { // point-in-time restore (pitr.go)
 		return l, err
 	}
 	if l.recovering != nil { // fetching a base backup and replaying the log can take a while
@@ -150,9 +151,13 @@ func (s *server) runEngineContainer(ctx context.Context, svc Service, l engineLa
 	return infra(fmt.Errorf("starting container: %w", runErr))
 }
 
-// setUpStartedEngine waits for a just-started container to accept connections, finishes
-// a point-in-time recovery, runs the engine's init commands, and applies its settings.
+// setUpStartedEngine gives a just-started container its archive settings, waits for it
+// to accept connections, finishes a point-in-time recovery, runs the engine's init
+// commands, brings its app account in line, and applies its settings.
 func (s *server) setUpStartedEngine(ctx context.Context, svc Service, l engineLaunch, container string) error {
+	if err := giveArchiveSettings(ctx, l, container); err != nil { // it waits for them to start (pitr.go)
+		return err
+	}
 	opStep(ctx, "waiting for it to accept connections")
 	if err := waitFor(ctx, container, l.e.ReadyCheck(svc.Credentials), l.ready); err != nil {
 		return err
@@ -170,6 +175,9 @@ func (s *server) setUpStartedEngine(ctx context.Context, svc Service, l engineLa
 				return fmt.Errorf("initializing: %w", err)
 			}
 		}
+	}
+	if err := setUpAppAccount(ctx, svc, l.e, container); err != nil {
+		return err
 	}
 	return applyStartSettings(ctx, svc, l, container)
 }
@@ -197,6 +205,21 @@ func applyStartSettings(ctx context.Context, svc Service, l engineLaunch, contai
 		}
 		if err := waitFor(ctx, container, l.e.ReadyCheck(svc.Credentials), l.ready); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// setUpAppAccount creates or updates the app account in a just-started container
+// (engines.AppAccounts), for engines that have one, retrying like init commands.
+func setUpAppAccount(ctx context.Context, svc Service, e engines.Engine, container string) error {
+	acc, ok := e.(engines.AppAccounts)
+	if !ok {
+		return nil
+	}
+	for _, cmd := range acc.AppAccountCommands(svc.Credentials) {
+		if err := waitEngineReady(ctx, container, cmd); err != nil {
+			return fmt.Errorf("setting up the app account: %w", err)
 		}
 	}
 	return nil

@@ -101,7 +101,9 @@ func (s *server) servicePageEngine(r *http.Request, svc Service, data map[string
 	if err := s.servicePageBackups(r, svc, data); err != nil {
 		return err
 	}
-	data["MaskedURL"] = maskPassword(svc.ConnURL, svc.Credentials["password"])
+	if e, ok := engines.Get(svc.Engine); ok {
+		data["MaskedURL"] = maskPassword(svc.ConnURL, svc.Credentials[engines.PasswordKey(e)])
+	}
 	s.servicePagePITR(r, svc, data, look)
 	if uses, err := s.usesOf(r.Context(), svc); err == nil {
 		data["Uses"] = uses

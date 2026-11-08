@@ -125,26 +125,46 @@ func ensureArchiverImage(ctx context.Context, pit engines.PointInTime, version s
 }
 
 // archiveSpec changes a database's container to archive continuously, and to recover
-// on its first start if it's being restored.
-func (s *server) archiveSpec(ctx context.Context, svc Service, spec *engines.Container) (*recovery, error) {
+// on its first start if it's being restored. It returns the archive's settings, which
+// setUpStartedEngine hands to the started container (never in its environment), and
+// the recovery, if any; both nil without point-in-time restore.
+func (s *server) archiveSpec(ctx context.Context, svc Service, spec *engines.Container) (map[string]string, *recovery, error) {
 	pit, ok := pointInTime(svc)
 	if !ok || !svc.PITR {
-		return nil, nil
+		return nil, nil, nil
 	}
 	archive, err := s.archiveEnv(ctx, svc)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if spec.Image, err = ensureArchiverImage(ctx, pit, svc.Version); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	pit.Archive(spec, svc.Credentials, archive) // it's given storage access where it's placed (runEngineContainer)
+	pit.Archive(spec, svc.Credentials) // it's given storage access where it's placed (runEngineContainer)
 	if v, ok := s.recoveries.Load(svc.ID); ok {
 		r := v.(recovery)
-		pit.Recover(spec, r.from, r.backup, r.target)
-		return &r, nil
+		pit.Recover(spec, r.backup, r.target)
+		return archive, &r, nil
 	}
-	return nil, nil
+	return archive, nil, nil
+}
+
+// giveArchiveSettings hands a just-started archiving container its archive's settings
+// and, while it recovers, the source archive's (engines.PointInTime.ArchiveSettings),
+// retrying while the container comes up.
+func giveArchiveSettings(ctx context.Context, l engineLaunch, container string) error {
+	pit, ok := l.e.(engines.PointInTime)
+	if !ok || l.archive == nil {
+		return nil
+	}
+	var from map[string]string
+	if l.recovering != nil {
+		from = l.recovering.from
+	}
+	if err := waitEngineReady(ctx, container, pit.ArchiveSettings(l.archive, from)); err != nil {
+		return infra(fmt.Errorf("point-in-time archiving: %w", err))
+	}
+	return nil
 }
 
 // withArchiver runs an archiver command in a throwaway container, for archives whose

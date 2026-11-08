@@ -115,8 +115,7 @@ func kvCommand(ctx context.Context, svc Service, args ...string) (string, error)
 	if err != nil {
 		return "", err
 	}
-	auth := []string{engines.ExecEnv("REDISCLI_AUTH", svc.Credentials["password"]), engines.ExecEnv("VALKEYCLI_AUTH", svc.Credentials["password"])}
-	out, err := runner.ExecOutput(ctx, svc.Container, append(append(auth, cli, "--raw"), args...))
+	out, err := runner.ExecOutput(ctx, svc.Container, append(append(engines.KeyValueClient(cli, svc.Credentials), "--raw"), args...))
 	if err != nil {
 		slog.Warn("running a key-value command", "service", svc.ID, "err", err)
 		return "", &apiError{http.StatusServiceUnavailable, svc.Name + " didn't answer; try again in a moment"}

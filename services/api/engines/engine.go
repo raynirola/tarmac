@@ -179,13 +179,20 @@ type Poolable interface {
 // PointInTime is optionally implemented by engines that can be restored to any moment:
 // they ship their write-ahead log continuously to an archive in object storage, plus
 // periodic base backups. Restores always go to a new database, recovered from a base
-// backup and the log up to the moment asked for. archive is the archiver's environment
-// (where the archive is, its encryption key), set by the platform.
+// backup and the log up to the moment asked for. An archive's settings (where it is, its
+// encryption key, the account that reaches it) are set by the platform, and never put
+// in the database's environment: ArchiveSettings hands them to the archiver.
 type PointInTime interface {
 	// ArchiverImage is the image (and the Dockerfile that builds it) with the archiver.
 	ArchiverImage(version string) (image, dockerfile string)
-	// Archive configures spec to archive continuously.
-	Archive(spec *Container, c Credentials, archive map[string]string)
+	// Archive configures spec to archive continuously. The server waits for its archive
+	// settings (ArchiveSettings) before it starts.
+	Archive(spec *Container, c Credentials)
+	// ArchiveSettings, run inside the container (as its default user) once it's
+	// started, gives the archiver the settings of its archive and, while recovering
+	// (Recover), of the source archive (from; nil otherwise), readable by ArchiverUser
+	// alone. The settings reach it through its environment.
+	ArchiveSettings(archive, from map[string]string) []string
 	// BaseBackup, run inside the container as ArchiverUser, takes a base backup.
 	BaseBackup() []string
 	// ArchiverUser is the container user that BaseBackup and Retain run as.
@@ -203,9 +210,9 @@ type PointInTime interface {
 	// ArchiverStatus, run inside the container, prints "archived failed last-archived-time".
 	ArchiverStatus(c Credentials) []string
 	// Recover configures spec's first start to restore base backup backup from the
-	// archive described by from, replay the log to target, then promote and archive to
-	// its own archive. Later starts are normal starts.
-	Recover(spec *Container, from map[string]string, backup string, target time.Time)
+	// source archive (whose settings ArchiveSettings gives it), replay the log to
+	// target, then promote and archive to its own archive. Later starts are normal starts.
+	Recover(spec *Container, backup string, target time.Time)
 	// Recovered, run inside the container, exits 0 once recovery finished and the
 	// database accepts writes.
 	Recovered(c Credentials) []string
