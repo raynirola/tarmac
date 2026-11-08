@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ inv.number }} · Acme</title>
+<style>
+body{margin:0;background:#f1f5f9;font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#0f172a}
+.page{max-width:800px;margin:24px auto;background:#fff;padding:48px;border-radius:6px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.top{display:flex;justify-content:space-between;gap:24px;flex-wrap:wrap;border-bottom:3px solid #2563eb;padding-bottom:20px}
+.brand{font-size:26px;font-weight:800;color:#2563eb;letter-spacing:-.02em}
+h1{margin:0;font-size:28px;font-weight:300;text-transform:uppercase;letter-spacing:.12em;text-align:right}
+.meta{text-align:right;color:#475569}
+.cols{display:flex;justify-content:space-between;gap:24px;flex-wrap:wrap;margin:28px 0}
+.k{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#64748b;margin-bottom:4px}
+table{width:100%;border-collapse:collapse}
+th{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#64748b;text-align:left;border-bottom:1px solid #cbd5e1;padding:8px 6px}
+td{padding:9px 6px;border-bottom:1px solid #f1f5f9}
+.num{text-align:right;white-space:nowrap}
+.totals td{border:0;padding:4px 6px}
+.grand td{font-size:17px;font-weight:700;border-top:2px solid #0f172a;padding-top:8px}
+.stamp{display:inline-block;border:2px solid;border-radius:6px;padding:2px 12px;font-weight:700;text-transform:uppercase;letter-spacing:.1em}
+.paid{color:#15803d}.void{color:#b91c1c}
+.bar{max-width:800px;margin:16px auto 0;display:flex;gap:12px;padding:0 16px}
+.bar a,.bar button{font:inherit;color:#2563eb;background:none;border:0;cursor:pointer;padding:0;text-decoration:underline}
+@media (max-width:600px){.page{padding:20px;margin:12px}h1,.meta{text-align:left}}
+@media print{body{background:#fff}.page{box-shadow:none;margin:0;max-width:none;padding:0}.bar{display:none}}
+</style>
+</head>
+<body>
+<div class="bar"><a href="/invoices/{{ inv.number }}">← Back</a><button onclick="window.print()">Print</button></div>
+<div class="page">
+  <div class="top">
+    <div><div class="brand">Acme</div><div style="color:#475569">Acme Corporation<br>100 Main Street, Springfield</div></div>
+    <div><h1>Invoice</h1><div class="meta">{{ inv.number }}<br>Issued {{ inv.issue_date.strftime('%d %B %Y') }}<br>Due {{ inv.due_date.strftime('%d %B %Y') }}</div></div>
+  </div>
+  <div class="cols">
+    <div><div class="k">Bill to</div><strong>{{ inv.customer_name }}</strong><br>{{ inv.customer_email }}
+      {% if inv.customer_address %}<div style="white-space:pre-line">{{ inv.customer_address }}</div>{% endif %}</div>
+    <div style="text-align:right"><div class="k">Amount due</div><div style="font-size:24px;font-weight:700">{{ (inv.amount_due if inv.status == 'sent' else 0)|money }}</div>
+      {% if inv.status in ('paid', 'void') %}<span class="stamp {{ inv.status }}">{{ inv.status }}</span>{% endif %}</div>
+  </div>
+  <table>
+    <thead><tr><th>Description</th><th class="num">Qty</th><th class="num">Unit price</th><th class="num">Amount</th></tr></thead>
+    <tbody>{% for it in inv["items"] %}<tr><td>{{ it.description }}</td><td class="num">{{ '%g'|format(it.quantity) }}</td><td class="num">{{ it.unit_price|money }}</td><td class="num">{{ it.amount|money }}</td></tr>{% endfor %}</tbody>
+  </table>
+  <table class="totals" style="width:auto;margin:16px 0 0 auto">
+    <tr><td>Subtotal</td><td class="num">{{ inv.subtotal|money }}</td></tr>
+    <tr><td>Tax ({{ '%g'|format(inv.tax_rate) }}%)</td><td class="num">{{ inv.tax|money }}</td></tr>
+    {% if inv.paid %}<tr><td>Paid</td><td class="num">−{{ inv.paid|money }}</td></tr>{% endif %}
+    <tr class="grand"><td>Total</td><td class="num">{{ inv.total|money }}</td></tr>
+  </table>
+  {% if inv.notes %}<p style="white-space:pre-line;margin-top:32px;color:#475569">{{ inv.notes }}</p>{% endif %}
+  {% set link = pay_url(inv) %}
+  {% if link %}<p style="margin-top:32px">Pay online: <a href="{{ link }}">{{ link }}</a></p>{% endif %}
+</div>
+</body>
+</html>

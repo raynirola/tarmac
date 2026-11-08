@@ -116,7 +116,7 @@ func (sd *seeder) deploy(j deployJob) {
 		sd.failf("%s: %s: %v", j.envRef, j.plan.Name, err)
 		return
 	}
-	ok, why := deployDecision(svc)
+	ok, why := deployDecision(svc, sd.opts.Redeploy)
 	if !ok {
 		if svc.Latest != nil && inProgress(svc.Latest.Status) {
 			sd.follow(j, *svc.Latest)

@@ -114,32 +114,32 @@ func testImageDeploy(t *testing.T, e *env) {
 	}
 }
 
-// testSourceDeploy builds examples/node-db from source, with the pg and cache
+// testSourceDeploy builds examples/shop from source, with the pg and cache
 // variables the environment got as references and one set from stdin, and checks it reaches both
 // databases, its log has a build then a deploy, and the variable arrives.
 func testSourceDeploy(t *testing.T, e *env) {
 	e = e.on(t)
-	e.cli("service", "create", "node-db")
+	e.cli("service", "create", "shop")
 	e.waitReady("pg", 5*time.Minute)
 	e.waitReady("cache", 5*time.Minute)
 	secret := "build-e2e-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	e.secrets.add(secret)
 	// On stdin: "tarmac vars set KEY=value" would put the value in the CLI's arguments,
 	// which the process-list check would catch.
-	e.cliInput(secret+"\n", "vars", "set", "BUILD_SECRET", "-s", "node-db")
+	e.cliInput(secret+"\n", "vars", "set", "BUILD_SECRET", "-s", "shop")
 
-	out := e.cliIn(filepath.Join(repo, "examples", "node-db"), "deploy", "-s", "node-db")
+	out := e.cliIn(filepath.Join(repo, "examples", "shop"), "deploy", "-s", "shop")
 	if !strings.Contains(out, "is live") {
 		t.Fatalf("deploy didn't go live:\n%s", out)
 	}
-	s := e.service("node-db")
+	s := e.service("shop")
 	var body string
-	if !eventually(30*time.Second, 2*time.Second, func() bool {
+	if !eventually(60*time.Second, 2*time.Second, func() bool {
 		var code int
-		code, body, _ = get(s.URL)
-		return code == 200 && strings.Contains(body, "visits stored") && strings.Contains(body, "Redis: counter is")
+		code, body, _ = get(s.URL + "/healthz")
+		return code == 200 && strings.Contains(body, `"postgres"`) && strings.Contains(body, `"cache"`)
 	}) {
-		t.Fatalf("node-db doesn't reach its databases: %.300s", body)
+		t.Fatalf("the shop doesn't reach its databases: %.300s", body)
 	}
 
 	// The log splits into build and deploy at "==> deploying", after the build.
@@ -148,7 +148,7 @@ func testSourceDeploy(t *testing.T, e *env) {
 	if build < 0 || deploy < build {
 		t.Errorf("the log has no build followed by \"==> deploying\" (build at %d, deploy at %d)", build, deploy)
 	}
-	if got := strings.TrimSpace(e.shell("node-db", "printenv BUILD_SECRET")); got != secret {
+	if got := strings.TrimSpace(e.shell("shop", "printenv BUILD_SECRET")); got != secret {
 		t.Errorf("BUILD_SECRET arrived as %q", got)
 	}
 }
@@ -313,7 +313,7 @@ func testScaling(t *testing.T, e *env) {
 		t.Errorf("scaling a service with a volume should be refused:\n%s", out)
 	}
 	e.cli("service", "create", "hello")
-	if out := e.cliIn(filepath.Join(repo, "examples", "node-hello"), "deploy", "-s", "hello"); !strings.Contains(out, "is live") {
+	if out := e.cliIn(filepath.Join(repo, "examples", "marketing-site"), "deploy", "-s", "hello"); !strings.Contains(out, "is live") {
 		t.Fatalf("deploy didn't go live:\n%s", out)
 	}
 	e.cli("scale", "2", "-s", "hello")

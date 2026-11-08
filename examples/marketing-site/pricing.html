@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pricing · Globex Lens</title>
+<meta name="description" content="Simple pricing for Globex Lens: Hobby, Team and Enterprise.">
+<meta name="theme-color" content="#7c3aed">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="/"><svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a78bfa"/><stop offset="1" stop-color="#6d28d9"/></linearGradient></defs><rect width="32" height="32" rx="9" fill="url(#lg)"/><circle cx="16" cy="16" r="7.5" fill="none" stroke="#fff" stroke-width="2.4"/><path d="M16 8.5v15M8.5 16h15" stroke="#fff" stroke-width="1.6" opacity=".55"/><circle cx="21.5" cy="10.5" r="2.4" fill="#fff"/></svg> Globex <span class="muted" style="font-weight:500">Lens</span></a>
+    <input type="checkbox" id="menu" class="menu-toggle" hidden>
+    <label for="menu" class="menu-btn" aria-label="Open menu"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></label>
+    <nav class="nav" aria-label="Main"><a href="/">Product</a><a href="/pricing" aria-current="page">Pricing</a><a href="/changelog">Changelog</a><a href="/about">About</a><a class="btn btn-primary" href="/waitlist">Join the waitlist</a></nav>
+  </div>
+</header>
+<main id="main">
+
+<section class="hero" style="padding-bottom:40px">
+  <div class="wrap" style="display:block;text-align:center">
+    <span class="eyebrow">Pricing</span>
+    <h1>Simple pricing that scales with traffic</h1>
+    <p class="lead" style="margin:0 auto">Pay for the requests you trace, not for seats. Every plan includes unlimited teammates.</p>
+  </div>
+</section>
+<section style="padding-top:24px">
+  <div class="wrap">
+    <div class="tiers">
+      <div class="card tier"><h3>Hobby</h3><p class="muted">For side projects and trying things out.</p><div class="price">$0<small> / month</small></div>
+        <ul class="checks"><li>1 million spans / month</li><li>7-day retention</li><li>3 services</li><li>Email alerts</li><li>Community support</li></ul>
+        <a class="btn btn-ghost" href="/waitlist">Join the waitlist</a></div>
+      <div class="card tier featured"><span class="badge">Most popular</span><h3>Team</h3><p class="muted">For product teams running in production.</p><div class="price">$49<small> / month</small></div>
+        <ul class="checks"><li>25 million spans / month</li><li>30-day retention</li><li>Unlimited services</li><li>Slack &amp; PagerDuty alerts</li><li>Deploy markers</li><li>Chat support, 1-day response</li></ul>
+        <a class="btn btn-primary" href="/waitlist">Join the waitlist</a></div>
+      <div class="card tier"><h3>Enterprise</h3><p class="muted">For regulated and very large workloads.</p><div class="price">Custom</div>
+        <ul class="checks"><li>Volume pricing</li><li>13-month retention</li><li>Self-hosted collector &amp; BYO storage</li><li>SSO, SCIM &amp; audit log</li><li>99.95% SLA</li><li>Named support engineer</li></ul>
+        <a class="btn btn-ghost" href="/about#contact">Talk to us</a></div>
+    </div>
+    <p class="center muted" style="margin-top:20px">Extra spans on Team: $1.50 per million. Prices in USD, excluding tax.</p>
+  </div>
+</section>
+<section class="soft">
+  <div class="wrap">
+    <h2 class="center">Compare plans</h2>
+    <div class="table-scroll" style="margin-top:28px"><table class="compare">
+      <thead><tr><th>Feature</th><th>Hobby</th><th>Team</th><th>Enterprise</th></tr></thead>
+      <tbody>
+        <tr><td>Spans included</td><td>1M</td><td>25M</td><td>Custom</td></tr>
+        <tr><td>Retention</td><td>7 days</td><td>30 days</td><td>13 months</td></tr>
+        <tr><td>Teammates</td><td>Unlimited</td><td>Unlimited</td><td>Unlimited</td></tr>
+        <tr><td>Logs in context</td><td>&check;</td><td>&check;</td><td>&check;</td></tr>
+        <tr><td>Latency budgets &amp; alerts</td><td>Email</td><td>All channels</td><td>All channels</td></tr>
+        <tr><td>SSO / SCIM</td><td>&mdash;</td><td>&mdash;</td><td>&check;</td></tr>
+        <tr><td>Self-hosted collector</td><td>&mdash;</td><td>&check;</td><td>&check;</td></tr>
+        <tr><td>SLA</td><td>&mdash;</td><td>99.9%</td><td>99.95%</td></tr>
+      </tbody></table></div>
+  </div>
+</section>
+<section id="faq">
+  <div class="wrap faq">
+    <h2 class="center">Frequently asked questions</h2>
+    <details open><summary>What counts as a span?</summary><p>One unit of work inside a request: an HTTP call, a database query, a cache lookup, a queue publish. A typical web request is 8–20 spans.</p></details>
+    <details><summary>What happens if I go over my plan?</summary><p>Nothing breaks. On Hobby we sample down for the rest of the month; on Team extra spans are billed at $1.50 per million, and you can set a hard cap.</p></details>
+    <details><summary>Do you keep errors when you sample?</summary><p>Yes. Tail-based sampling keeps every request that errored or ran slower than its budget, and samples the healthy ones.</p></details>
+    <details><summary>Can we keep data in our own cloud?</summary><p>On Team and Enterprise you can run the collector yourself and scrub PII before anything leaves your network. Enterprise can store traces in your own bucket.</p></details>
+    <details><summary>Is there a discount for startups and open source?</summary><p>Yes: Team is free for one year for companies under two years old, and always free for OSI-licensed open-source projects.</p></details>
+    <details><summary>When can I start?</summary><p>We onboard new teams from the waitlist every week. Share your referral link to move up the list.</p></details>
+  </div>
+</section>
+
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="cols">
+      <div>
+        <a class="brand" href="/"><svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a78bfa"/><stop offset="1" stop-color="#6d28d9"/></linearGradient></defs><rect width="32" height="32" rx="9" fill="url(#lg)"/><circle cx="16" cy="16" r="7.5" fill="none" stroke="#fff" stroke-width="2.4"/><path d="M16 8.5v15M8.5 16h15" stroke="#fff" stroke-width="1.6" opacity=".55"/><circle cx="21.5" cy="10.5" r="2.4" fill="#fff"/></svg> Globex</a>
+        <p style="margin-top:12px;max-width:22rem">Lens shows you every request your app makes, end to end, so you fix the slow and broken ones before your users notice.</p>
+      </div>
+      <div><h4>Product</h4><ul><li><a href="/">Overview</a></li><li><a href="/pricing">Pricing</a></li><li><a href="/changelog">Changelog</a></li><li><a href="/waitlist">Waitlist</a></li></ul></div>
+      <div><h4>Company</h4><ul><li><a href="/about">About</a></li><li><a href="/about#careers">Careers</a></li><li><a href="/about#contact">Contact</a></li></ul></div>
+      <div><h4>Resources</h4><ul><li><a href="/changelog">Release notes</a></li><li><a href="/pricing#faq">FAQ</a></li><li><a href="/about#security">Security</a></li></ul></div>
+    </div>
+    <div class="legal"><span>&copy; 2026 Globex Corporation. A fictional company.</span><span>Made with care in Cypress Creek.</span></div>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,16 @@
+{
+  "name": "acme-order-worker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Acme Storefront order worker: charges, fulfils and ships orders (Postgres)",
+  "main": "worker.js",
+  "scripts": {
+    "start": "node worker.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
+  }
+}

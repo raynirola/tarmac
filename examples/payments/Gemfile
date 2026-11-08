@@ -1,0 +1,10 @@
+source "https://rubygems.org"
+
+# Pure-Ruby gems only, so nothing compiles during the build.
+gem "rack", "~> 3.2"
+gem "rackup", "~> 2.2"
+gem "webrick", "~> 1.9"
+# amqp-client (CloudAMQP) is pure Ruby with no dependencies; bunny pulls in rbtree, a C extension.
+gem "amqp-client", "~> 2.2"
+# Leaves the default gems in Ruby 4.0; listed so it keeps loading.
+gem "logger", "~> 1.7"

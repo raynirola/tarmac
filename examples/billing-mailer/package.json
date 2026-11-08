@@ -1,0 +1,17 @@
+{
+  "name": "billing-mailer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Acme billing worker: consumes payments from RabbitMQ, marks invoices paid in MySQL and writes receipt emails to the outbox.",
+  "main": "worker.js",
+  "scripts": {
+    "start": "node worker.js"
+  },
+  "engines": {
+    "node": "22"
+  },
+  "dependencies": {
+    "amqplib": "^2.2.1",
+    "mysql2": "^3.24.6"
+  }
+}

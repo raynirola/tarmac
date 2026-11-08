@@ -27,6 +27,7 @@ func runSeedCommand(args []string) error {
 	flags.IntVar(&opts.Builds, "builds", 2, "deploys to build at a time")
 	flags.DurationVar(&opts.DeployWait, "deploy-wait", 8*time.Minute, "how long to follow each deploy before moving on")
 	flags.DurationVar(&opts.EngineWait, "engine-wait", 4*time.Minute, "how long to wait for the databases, caches, queues and buckets")
+	flags.BoolVar(&opts.Redeploy, "redeploy", false, "deploy every app, worker and job again from its example, live or not")
 	examples := flags.String("examples", "examples", "the folder holding the example apps")
 	if err := flags.Parse(args); err != nil {
 		return err

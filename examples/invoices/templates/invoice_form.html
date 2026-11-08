@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}{{ 'Edit ' ~ inv.number if inv else 'New invoice' }}{% endblock %}
+{% block body %}
+<h1>{{ 'Edit ' ~ inv.number if inv else 'New invoice' }}</h1>
+<p class="sub">Invoices start as drafts. Send one when it's ready and the customer can pay it online.</p>
+{% if errors %}<div class="errors" role="alert"><strong>Please fix:</strong><ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>{% endif %}
+<form method="post" class="card">
+  <div class="grid">
+    <div><label for="customer_id">Customer</label>
+      <select id="customer_id" name="customer_id" required>
+        <option value="">Choose…</option>
+        {% for c in customers %}<option value="{{ c.id }}" {{ 'selected' if form.get('customer_id') == c.id|string }}>{{ c.name }}</option>{% endfor %}
+      </select>
+      <div class="muted" style="font-size:13px;margin-top:4px"><a href="{{ url_for('customers') }}">Add a customer</a></div></div>
+    <div><label for="issue_date">Issue date</label><input id="issue_date" type="date" name="issue_date" value="{{ form.get('issue_date','') }}" required></div>
+    <div><label for="due_date">Due date</label><input id="due_date" type="date" name="due_date" value="{{ form.get('due_date','') }}" required></div>
+    <div><label for="tax_rate">Tax rate (%)</label><input id="tax_rate" type="number" name="tax_rate" step="0.01" min="0" max="100" value="{{ form.get('tax_rate','0') }}"></div>
+  </div>
+  <h2>Line items</h2>
+  <div class="tablewrap"><table id="items">
+    <thead><tr><th>Description</th><th style="width:110px">Qty</th><th style="width:150px">Unit price ({{ currency }})</th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+      <tr><td><input name="description" value="{{ r.description }}" aria-label="Description" maxlength="300"></td>
+          <td><input name="quantity" type="number" step="0.01" min="0" value="{{ r.quantity }}" aria-label="Quantity" placeholder="1"></td>
+          <td><input name="unit_price" type="number" step="0.01" min="0" value="{{ r.unit_price }}" aria-label="Unit price"></td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <p class="muted" style="font-size:13px">Blank rows are ignored. <button type="button" id="addrow" class="btn ghost" style="padding:4px 10px;display:none">Add row</button></p>
+  <label for="notes">Notes (shown on the invoice)</label>
+  <textarea id="notes" name="notes" rows="3">{{ form.get('notes') or '' }}</textarea>
+  <div class="row" style="margin-top:16px">
+    <button class="btn">{{ 'Save changes' if inv else 'Create draft' }}</button>
+    <a href="{{ url_for('show_invoice', number=inv.number) if inv else url_for('index') }}">Cancel</a>
+  </div>
+</form>
+<script>
+(function(){var b=document.getElementById('addrow'),t=document.querySelector('#items tbody');b.style.display='inline-block';
+b.onclick=function(){var r=t.rows[t.rows.length-1].cloneNode(true);r.querySelectorAll('input').forEach(function(i){i.value=''});t.appendChild(r)}})();
+</script>
+{% endblock %}

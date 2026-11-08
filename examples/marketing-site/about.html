@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>About & contact · Globex</title>
+<meta name="description" content="About Globex, careers, security and how to reach us.">
+<meta name="theme-color" content="#7c3aed">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="/"><svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a78bfa"/><stop offset="1" stop-color="#6d28d9"/></linearGradient></defs><rect width="32" height="32" rx="9" fill="url(#lg)"/><circle cx="16" cy="16" r="7.5" fill="none" stroke="#fff" stroke-width="2.4"/><path d="M16 8.5v15M8.5 16h15" stroke="#fff" stroke-width="1.6" opacity=".55"/><circle cx="21.5" cy="10.5" r="2.4" fill="#fff"/></svg> Globex <span class="muted" style="font-weight:500">Lens</span></a>
+    <input type="checkbox" id="menu" class="menu-toggle" hidden>
+    <label for="menu" class="menu-btn" aria-label="Open menu"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></label>
+    <nav class="nav" aria-label="Main"><a href="/">Product</a><a href="/pricing">Pricing</a><a href="/changelog">Changelog</a><a href="/about" aria-current="page">About</a><a class="btn btn-primary" href="/waitlist">Join the waitlist</a></nav>
+  </div>
+</header>
+<main id="main">
+
+<section class="hero">
+  <div class="wrap">
+    <div>
+      <span class="eyebrow">About Globex</span>
+      <h1>We build tools for the 2&nbsp;a.m. page</h1>
+      <p class="lead">Globex started when three on-call engineers got tired of guessing. Today we're 24 people across six time zones, building the observability tool we always wanted: fast, honest, and quiet until it matters.</p>
+    </div>
+    <div class="art"><svg viewBox="0 0 480 300" role="img" aria-label="Illustration of a small distributed team connected on a map">
+<rect x="1" y="1" width="478" height="298" rx="16" fill="#faf9fd" stroke="#e7e4f0"/>
+<g fill="#ede9fe"><circle cx="90" cy="110" r="60"/><circle cx="250" cy="170" r="80"/><circle cx="400" cy="100" r="50"/></g>
+<g stroke="#a78bfa" stroke-width="2" stroke-dasharray="5 5" fill="none"><path d="M100 120 Q180 60 250 160"/><path d="M250 160 Q330 80 395 105"/><path d="M100 120 Q240 260 395 105"/></g>
+<g><circle cx="100" cy="120" r="18" fill="#7c3aed"/><circle cx="250" cy="160" r="22" fill="#6d28d9"/><circle cx="395" cy="105" r="18" fill="#8b5cf6"/><circle cx="170" cy="230" r="14" fill="#a78bfa"/><circle cx="330" cy="235" r="14" fill="#a78bfa"/></g>
+<g font-family="system-ui" font-size="12" fill="#fff" font-weight="700" text-anchor="middle"><text x="100" y="124">HS</text><text x="250" y="165">FD</text><text x="395" y="109">LM</text></g>
+</svg></div>
+  </div>
+</section>
+<section class="soft">
+  <div class="wrap">
+    <div class="grid grid-3">
+      <div class="card"><h3>Answers over dashboards</h3><p class="muted">A chart is a question. We want Lens to hand you the answer, with the evidence attached.</p></div>
+      <div class="card"><h3>Your data, your rules</h3><p class="muted">We scrub before we store, encrypt everything, and never train on your telemetry.</p></div>
+      <div class="card"><h3>Boring is a feature</h3><p class="muted">Fewer alerts, fewer knobs, fewer surprises on the invoice.</p></div>
+    </div>
+  </div>
+</section>
+<section id="security">
+  <div class="wrap split">
+    <div><span class="eyebrow">Security</span><h2>Built for teams with auditors</h2><ul class="checks"><li>SOC 2 Type II (report on request)</li><li>Data encrypted in transit and at rest</li><li>EU and US data regions</li><li>Single-tenant option on Enterprise</li></ul></div>
+    <div id="careers"><span class="eyebrow">Careers</span><h2>Come build with us</h2><p class="muted">We're hiring a Senior Go engineer (ingest pipeline), a Product designer and a Developer advocate. Remote within ±3 hours of UTC or UTC−5.</p><p><a href="mailto:jobs@globex.example">jobs@globex.example</a></p></div>
+  </div>
+</section>
+<section class="soft" id="contact">
+  <div class="wrap split">
+    <div>
+      <span class="eyebrow">Contact</span>
+      <h2>Talk to a human</h2>
+      <p class="muted">Questions about Enterprise, security reviews or partnerships? We reply within one business day.</p>
+      <p><b>Sales</b><br><a href="mailto:sales@globex.example">sales@globex.example</a></p>
+      <p><b>Support</b><br><a href="mailto:support@globex.example">support@globex.example</a></p>
+      <p><b>Office</b><br>1 Globex Way, Cypress Creek</p>
+    </div>
+    <form class="card contact" action="mailto:sales@globex.example" method="post" enctype="text/plain">
+      <label>Name <input name="name" required autocomplete="name"></label>
+      <label>Work email <input name="email" type="email" required autocomplete="email"></label>
+      <label>Company <input name="company" autocomplete="organization"></label>
+      <label>How can we help? <textarea name="message" rows="4" required></textarea></label>
+      <button class="btn btn-primary" type="submit">Send message</button>
+      <small class="muted">Opens your email app. No tracking, no newsletter.</small>
+    </form>
+  </div>
+</section>
+
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="cols">
+      <div>
+        <a class="brand" href="/"><svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a78bfa"/><stop offset="1" stop-color="#6d28d9"/></linearGradient></defs><rect width="32" height="32" rx="9" fill="url(#lg)"/><circle cx="16" cy="16" r="7.5" fill="none" stroke="#fff" stroke-width="2.4"/><path d="M16 8.5v15M8.5 16h15" stroke="#fff" stroke-width="1.6" opacity=".55"/><circle cx="21.5" cy="10.5" r="2.4" fill="#fff"/></svg> Globex</a>
+        <p style="margin-top:12px;max-width:22rem">Lens shows you every request your app makes, end to end, so you fix the slow and broken ones before your users notice.</p>
+      </div>
+      <div><h4>Product</h4><ul><li><a href="/">Overview</a></li><li><a href="/pricing">Pricing</a></li><li><a href="/changelog">Changelog</a></li><li><a href="/waitlist">Waitlist</a></li></ul></div>
+      <div><h4>Company</h4><ul><li><a href="/about">About</a></li><li><a href="/about#careers">Careers</a></li><li><a href="/about#contact">Contact</a></li></ul></div>
+      <div><h4>Resources</h4><ul><li><a href="/changelog">Release notes</a></li><li><a href="/pricing#faq">FAQ</a></li><li><a href="/about#security">Security</a></li></ul></div>
+    </div>
+    <div class="legal"><span>&copy; 2026 Globex Corporation. A fictional company.</span><span>Made with care in Cypress Creek.</span></div>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,5 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block body %}
+<div class="card empty"><h1>{{ title }}</h1><p>{{ message }}</p><p><a class="btn ghost" href="{{ url_for('index') }}">Back to invoices</a></p></div>
+{% endblock %}

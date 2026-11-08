@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Customers{% endblock %}
+{% block body %}
+<h1>Customers</h1>
+<p class="sub">Who you bill. Receipts and invoices are emailed to these addresses.</p>
+{% if need %}<div class="flash">Add a customer first, then create the invoice.</div>{% endif %}
+{% if customers %}
+<div class="tablewrap"><table>
+  <thead><tr><th>Name</th><th>Email</th><th class="num">Invoices</th><th class="num">Outstanding</th><th></th></tr></thead>
+  <tbody>{% for c in customers %}
+    <tr><td><strong>{{ c.name }}</strong>{% if c.address %}<div class="muted hide-sm" style="font-size:13px;white-space:pre-line">{{ c.address }}</div>{% endif %}</td>
+        <td>{{ c.email }}</td><td class="num"><a href="{{ url_for('index', q=c.name) }}">{{ c.invoices }}</a></td>
+        <td class="num">{{ c.outstanding|money }}</td>
+        <td class="num"><a href="{{ url_for('new_invoice', customer=c.id) }}">New invoice</a></td></tr>
+  {% endfor %}</tbody>
+</table></div>
+{% else %}<div class="card empty">No customers yet. Add one below.</div>{% endif %}
+
+<h2>Add a customer</h2>
+{% if errors %}<div class="errors" role="alert"><ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>{% endif %}
+<form method="post" class="card">
+  <div class="grid">
+    <div><label for="name">Name</label><input id="name" name="name" value="{{ form.get('name','') }}" required maxlength="200"></div>
+    <div><label for="email">Billing email</label><input id="email" type="email" name="email" value="{{ form.get('email','') }}" required maxlength="200"></div>
+  </div>
+  <div style="margin-top:14px"><label for="address">Address</label><textarea id="address" name="address" rows="3">{{ form.get('address','') }}</textarea></div>
+  <button class="btn" style="margin-top:14px">Add customer</button>
+</form>
+{% endblock %}

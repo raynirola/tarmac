@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}{{ inv.number }}{% endblock %}
+{% block body %}
+{% if flash %}<div class="flash" role="status">{{ flash }}</div>{% endif %}
+<div class="row spread">
+  <div><h1>{{ inv.number }} <span class="badge b-{{ inv.status }}" style="vertical-align:middle">{{ inv.status }}</span></h1>
+  <p class="sub" style="margin:0">{{ inv.customer_name }} · issued {{ inv.issue_date.strftime('%d %b %Y') }} · due
+    <span class="{{ 'overdue' if inv.status == 'sent' and inv.due_date < today }}">{{ inv.due_date.strftime('%d %b %Y') }}</span></p></div>
+  <div class="row">
+    <a class="btn ghost" href="{{ url_for('print_invoice', number=inv.number) }}">Printable view</a>
+    {% if inv.status == 'draft' %}<a class="btn ghost" href="{{ url_for('edit_invoice', number=inv.number) }}">Edit</a>{% endif %}
+  </div>
+</div>
+
+{% set link = pay_url(inv) %}
+{% if inv.status == 'sent' %}
+<div class="card" style="margin-top:18px;border-color:#bfdbfe;background:var(--brand-soft)">
+  <div class="row spread">
+    <div><strong>{{ inv.amount_due|money }} due</strong>
+      <div class="muted" style="font-size:14px">
+      {% if link %}Share this link with the customer, or open it to pay: <a href="{{ link }}">{{ link }}</a>
+      {% elif not payments_configured %}Online payment isn't set up (PAYMENTS_PUBLIC_URL is not configured).{% endif %}</div></div>
+    {% if link %}<a class="btn" href="{{ link }}">Pay</a>{% endif %}
+  </div>
+</div>
+{% endif %}
+
+<div class="grid" style="margin-top:18px">
+  <div class="card"><div class="muted" style="font-size:13px">Bill to</div><strong>{{ inv.customer_name }}</strong><br>
+    <span class="muted">{{ inv.customer_email }}</span>
+    {% if inv.customer_address %}<div style="white-space:pre-line">{{ inv.customer_address }}</div>{% endif %}</div>
+  <div class="card"><div class="muted" style="font-size:13px">Total</div><div style="font-size:22px;font-weight:650">{{ inv.total|money }}</div>
+    <div class="muted" style="font-size:14px">Paid {{ inv.paid|money }}</div></div>
+</div>
+
+<h2>Line items</h2>
+<div class="tablewrap"><table>
+  <thead><tr><th>Description</th><th class="num">Qty</th><th class="num">Unit price</th><th class="num">Amount</th></tr></thead>
+  <tbody>
+  {% for it in inv["items"] %}
+    <tr><td>{{ it.description }}</td><td class="num">{{ '%g'|format(it.quantity) }}</td><td class="num">{{ it.unit_price|money }}</td><td class="num">{{ it.amount|money }}</td></tr>
+  {% else %}
+    <tr><td colspan="4" class="empty">No line items yet.</td></tr>
+  {% endfor %}
+  </tbody>
+  <tfoot>
+    <tr><td colspan="3" class="num">Subtotal</td><td class="num">{{ inv.subtotal|money }}</td></tr>
+    <tr><td colspan="3" class="num">Tax ({{ '%g'|format(inv.tax_rate) }}%)</td><td class="num">{{ inv.tax|money }}</td></tr>
+    <tr><td colspan="3" class="num"><strong>Total</strong></td><td class="num"><strong>{{ inv.total|money }}</strong></td></tr>
+  </tfoot>
+</table></div>
+{% if inv.notes %}<p style="white-space:pre-line" class="muted">{{ inv.notes }}</p>{% endif %}
+
+<h2>Payments</h2>
+{% if inv.payments %}
+<div class="tablewrap"><table>
+  <thead><tr><th>Received</th><th>Reference</th><th>Method</th><th class="num">Amount</th></tr></thead>
+  <tbody>{% for p in inv.payments %}
+    <tr><td>{{ p.received_at.strftime('%d %b %Y %H:%M') }}</td><td><code>{{ p.payment_id }}</code></td>
+        <td>{{ p.card_brand or '—' }}{% if p.card_last4 %} ending {{ p.card_last4 }}{% endif %}</td><td class="num">{{ p.amount|money }}</td></tr>
+  {% endfor %}</tbody>
+</table></div>
+{% else %}<p class="muted">No payments recorded{% if inv.status == 'sent' %} yet. Payments made online show up here a moment after checkout{% endif %}.</p>{% endif %}
+
+{% if emails %}
+<h2>Emails</h2>
+<ul>{% for e in emails %}<li><a href="{{ url_for('outbox', open=e.id) }}#m{{ e.id }}">{{ e.subject }}</a> <span class="muted">to {{ e.to_address }}, {{ e.sent_at.strftime('%d %b %H:%M') }}</span></li>{% endfor %}</ul>
+{% endif %}
+
+{% if inv.status in ('draft', 'sent') %}
+<h2>Actions</h2>
+<div class="row">
+  {% if inv.status == 'draft' %}
+  <form method="post" action="{{ url_for('change_status', number=inv.number) }}"><input type="hidden" name="action" value="send"><button class="btn">Mark as sent</button></form>
+  {% endif %}
+  {% if inv.status == 'sent' %}
+  <form method="post" action="{{ url_for('change_status', number=inv.number) }}"><input type="hidden" name="action" value="mark_paid"><button class="btn ghost">Record payment received offline</button></form>
+  {% endif %}
+  {% if not inv.payments %}
+  <form method="post" action="{{ url_for('change_status', number=inv.number) }}" onsubmit="return confirm('Void {{ inv.number }}? This cannot be undone.')"><input type="hidden" name="action" value="void"><button class="btn danger">Void invoice</button></form>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

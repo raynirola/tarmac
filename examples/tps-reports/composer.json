@@ -1,0 +1,14 @@
+{
+    "name": "initech/tps-reports",
+    "description": "Initech TPS report submission and review. Did you get the memo?",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": "^8.3",
+        "ext-pdo": "*",
+        "ext-pdo_pgsql": "*"
+    },
+    "config": {
+        "optimize-autoloader": true
+    }
+}

@@ -107,7 +107,7 @@ api:
 edge:
     go run ./services/edge
 
-# Run the tarmac CLI, e.g. `just tarmac deploy examples/node-hello`
+# Run the tarmac CLI, e.g. `just tarmac deploy examples/marketing-site`
 tarmac *args:
     go run ./cli {{args}}
 

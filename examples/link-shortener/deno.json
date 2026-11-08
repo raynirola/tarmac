@@ -1,0 +1,9 @@
+{
+  "unstable": ["kv"],
+  "imports": {
+    "qrcode": "npm:qrcode@1.5.4"
+  },
+  "tasks": {
+    "start": "deno run --allow-net --allow-env --allow-read --allow-write main.ts"
+  }
+}

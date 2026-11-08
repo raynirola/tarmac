@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Globex Lens: see every request, fix the slow ones</title>
+<meta name="description" content="Distributed tracing, logs and alerts that point at the line of code that made your app slow.">
+<meta name="theme-color" content="#7c3aed">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="/"><svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a78bfa"/><stop offset="1" stop-color="#6d28d9"/></linearGradient></defs><rect width="32" height="32" rx="9" fill="url(#lg)"/><circle cx="16" cy="16" r="7.5" fill="none" stroke="#fff" stroke-width="2.4"/><path d="M16 8.5v15M8.5 16h15" stroke="#fff" stroke-width="1.6" opacity=".55"/><circle cx="21.5" cy="10.5" r="2.4" fill="#fff"/></svg> Globex <span class="muted" style="font-weight:500">Lens</span></a>
+    <input type="checkbox" id="menu" class="menu-toggle" hidden>
+    <label for="menu" class="menu-btn" aria-label="Open menu"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></label>
+    <nav class="nav" aria-label="Main"><a href="/" aria-current="page">Product</a><a href="/pricing">Pricing</a><a href="/changelog">Changelog</a><a href="/about">About</a><a class="btn btn-primary" href="/waitlist">Join the waitlist</a></nav>
+  </div>
+</header>
+<main id="main">
+
+<section class="hero">
+  <div class="wrap">
+    <div>
+      <span class="eyebrow">Now in private beta</span>
+      <h1>See every request.<br>Fix the slow ones first.</h1>
+      <p class="lead">Globex Lens traces requests across your services, databases and queues, then tells you which line of code made checkout take 842&nbsp;ms. Two minutes to install, no agents to babysit.</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="/waitlist">Join the waitlist</a>
+        <a class="btn btn-ghost" href="/pricing">See pricing</a>
+      </div>
+      <small>Free for side projects. No credit card. 4,200+ teams on the list.</small>
+    </div>
+    <div class="art"><svg viewBox="0 0 520 400" role="img" aria-label="A trace waterfall showing one slow database span highlighted">
+<rect x="10" y="10" width="500" height="380" rx="18" fill="#fff" stroke="#e7e4f0"/>
+<rect x="10" y="10" width="500" height="46" rx="18" fill="#faf9fd"/><rect x="10" y="40" width="500" height="16" fill="#faf9fd"/>
+<circle cx="36" cy="33" r="5" fill="#e7e4f0"/><circle cx="54" cy="33" r="5" fill="#e7e4f0"/><circle cx="72" cy="33" r="5" fill="#e7e4f0"/>
+<text x="100" y="38" font-family="ui-monospace,Menlo,monospace" font-size="13" fill="#5b5670">GET /checkout  ·  842 ms</text>
+<g font-family="system-ui,sans-serif" font-size="12" fill="#5b5670">
+<text x="30" y="92">api-gateway</text><rect x="150" y="80" width="340" height="16" rx="5" fill="#ddd6fe"/>
+<text x="42" y="124">auth.verify</text><rect x="152" y="112" width="44" height="16" rx="5" fill="#c4b5fd"/>
+<text x="42" y="156">cart.load</text><rect x="198" y="144" width="70" height="16" rx="5" fill="#c4b5fd"/>
+<text x="54" y="188">redis GET</text><rect x="200" y="176" width="16" height="16" rx="5" fill="#a78bfa"/>
+<text x="54" y="220">postgres SELECT</text><rect x="220" y="208" width="210" height="16" rx="5" fill="#7c3aed"/>
+<text x="42" y="252">payments.charge</text><rect x="432" y="240" width="52" height="16" rx="5" fill="#c4b5fd"/>
+</g>
+<rect x="210" y="270" width="280" height="96" rx="12" fill="#17142a"/>
+<text x="228" y="296" font-family="ui-monospace,Menlo,monospace" font-size="12" fill="#c4b5fd">Slow query · 611 ms</text>
+<text x="228" y="318" font-family="ui-monospace,Menlo,monospace" font-size="11.5" fill="#e9e6f7">SELECT * FROM line_items</text>
+<text x="228" y="336" font-family="ui-monospace,Menlo,monospace" font-size="11.5" fill="#e9e6f7">WHERE cart_id = $1</text>
+<text x="228" y="356" font-family="ui-monospace,Menlo,monospace" font-size="11.5" fill="#86efac">→ missing index on cart_id</text>
+<path d="M325 224 C325 245 330 255 340 270" stroke="#7c3aed" stroke-width="2" fill="none" stroke-dasharray="4 4"/>
+</svg></div>
+  </div>
+</section>
+
+<div class="wrap logos" aria-label="Teams using Lens"><span>INITECH</span><span>Hooli</span><span>VANDELAY</span><span>Soylent</span><span>Umbrella&nbsp;Labs</span><span>Wonka&nbsp;Cloud</span></div>
+
+<section class="soft">
+  <div class="wrap">
+    <div class="center"><span class="eyebrow">Features</span><h2>Everything between the click and the database</h2><p class="lead">Lens stitches traces, logs and metrics into one timeline, so the answer is one click away instead of five tabs.</p></div>
+    <div class="grid grid-3" style="margin-top:40px">
+      <div class="card"><div class="icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></div><h3>Distributed tracing</h3><p class="muted">Follow a request through every service, queue and query with OpenTelemetry under the hood.</p></div>
+      <div class="card"><div class="icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg></div><h3>Root cause in one click</h3><p class="muted">Lens ranks spans by how much they cost you and points at the slow query, N+1 or cold cache.</p></div>
+      <div class="card"><div class="icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 01-3.4 0"/></svg></div><h3>Alerts that mean it</h3><p class="muted">Alert on p95 per endpoint, not on CPU. Quiet hours, deduping and a link straight to the trace.</p></div>
+      <div class="card"><div class="icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/></svg></div><h3>Logs in context</h3><p class="muted">Every log line is attached to the span that wrote it. Search by user, order or request id.</p></div>
+      <div class="card"><div class="icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6z"/></svg></div><h3>Private by default</h3><p class="muted">PII scrubbing before data leaves your network. Self-host the collector, keep your keys.</p></div>
+      <div class="card"><div class="icon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 18l6-6-6-6M8 6l-6 6 6 6"/></svg></div><h3>Two-minute install</h3><p class="muted">One package for Node, Python, Go, Ruby, Java and .NET. Works locally, in CI and in prod.</p></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="split">
+      <div>
+        <span class="eyebrow">Install</span>
+        <h2>Three lines, then go back to shipping</h2>
+        <p class="muted">Add the SDK, set one environment variable, deploy. Lens discovers your services, endpoints and databases on its own.</p>
+        <ul class="checks"><li>Auto-instruments HTTP, SQL, Redis, queues and gRPC</li><li>Sampling that keeps every error and every slow request</li><li>Under 1% overhead, measured in our own production</li></ul>
+      </div>
+      <div class="window" aria-label="Code sample"><div class="bar"><i></i><i></i><i></i></div><pre><span class="c-m"># install</span>
+<span class="c-g">$</span> npm install @globex/lens
+
+<span class="c-m">// server.js: first line</span>
+<span class="c-v">import</span> <span class="c-y">"@globex/lens/auto"</span>;
+
+<span class="c-m"># environment</span>
+LENS_KEY=<span class="c-y">lk_live_••••••••</span></pre></div>
+    </div>
+    <div class="split">
+      <div class="art"><svg viewBox="0 0 480 300" role="img" aria-label="A latency chart with an alert threshold">
+<rect x="1" y="1" width="478" height="298" rx="16" fill="#fff" stroke="#e7e4f0"/>
+<text x="24" y="38" font-family="system-ui" font-size="14" font-weight="600" fill="#1e1b2e">p95 latency · checkout</text>
+<text x="24" y="60" font-family="system-ui" font-size="12" fill="#5b5670">last 6 hours</text>
+<g stroke="#f1eff7"><path d="M24 110H456M24 160H456M24 210H456M24 260H456"/></g>
+<path d="M24 130H456" stroke="#f59e0b" stroke-dasharray="6 5" stroke-width="1.5"/>
+<text x="400" y="124" font-family="system-ui" font-size="11" fill="#b45309">alert 400ms</text>
+<path d="M24 230 L70 222 L116 228 L162 214 L208 220 L254 190 L300 120 L320 100 L346 150 L392 206 L438 212 L456 210 L456 262 L24 262Z" fill="#ede9fe"/>
+<path d="M24 230 L70 222 L116 228 L162 214 L208 220 L254 190 L300 120 L320 100 L346 150 L392 206 L438 212 L456 210" fill="none" stroke="#7c3aed" stroke-width="2.5"/>
+<circle cx="320" cy="100" r="6" fill="#7c3aed" stroke="#fff" stroke-width="2"/>
+<rect x="250" y="70" width="0" height="0"/>
+</svg></div>
+      <div>
+        <span class="eyebrow">Alerts</span>
+        <h2>Know before the support ticket does</h2>
+        <p class="muted">Set a budget per endpoint. When checkout's p95 crosses it, Lens pings Slack with the trace that broke it and the deploy that shipped it.</p>
+        <ul class="checks"><li>Per-endpoint latency and error budgets</li><li>Deploy markers from GitHub, GitLab and your CI</li><li>On-call routing to Slack, PagerDuty or email</li></ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="soft">
+  <div class="wrap">
+    <div class="stats"><div><b>1.2B</b><span class="muted">spans a day</span></div><div><b>&lt;1%</b><span class="muted">overhead</span></div><div><b>38%</b><span class="muted">faster p95 in 30 days</span></div><div><b>2 min</b><span class="muted">median install</span></div></div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="center"><span class="eyebrow">Testimonials</span><h2>Teams sleep better with Lens</h2></div>
+    <div class="grid grid-3" style="margin-top:40px">
+      <blockquote class="card quote"><p>&ldquo;We found an N+1 on our order page in the first hour. It had been there for two years.&rdquo;</p><div class="who"><span class="avatar">MW</span><div><b>Milton Waddams</b><span>Staff engineer, Initech</span></div></div></blockquote>
+      <blockquote class="card quote"><p>&ldquo;Our alerts went from forty a night to two that actually matter. On-call is boring again, in the good way.&rdquo;</p><div class="who"><span class="avatar" style="background:#0f766e">GB</span><div><b>Gavin Belson</b><span>VP Platform, Hooli</span></div></div></blockquote>
+      <blockquote class="card quote"><p>&ldquo;Install took less time than the meeting where we decided to try it.&rdquo;</p><div class="who"><span class="avatar" style="background:#b45309">AV</span><div><b>Art Vandelay</b><span>CTO, Vandelay Industries</span></div></div></blockquote>
+    </div>
+  </div>
+</section>
+
+<section style="padding-top:0">
+  <div class="wrap">
+    <div class="cta"><h2>Get early access to Lens</h2><p class="lead" style="margin:0 auto 24px">We're letting teams in every week. Join the waitlist and share your link to move up.</p><a class="btn btn-primary" href="/waitlist">Join the waitlist</a></div>
+  </div>
+</section>
+
+</main>
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="cols">
+      <div>
+        <a class="brand" href="/"><svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a78bfa"/><stop offset="1" stop-color="#6d28d9"/></linearGradient></defs><rect width="32" height="32" rx="9" fill="url(#lg)"/><circle cx="16" cy="16" r="7.5" fill="none" stroke="#fff" stroke-width="2.4"/><path d="M16 8.5v15M8.5 16h15" stroke="#fff" stroke-width="1.6" opacity=".55"/><circle cx="21.5" cy="10.5" r="2.4" fill="#fff"/></svg> Globex</a>
+        <p style="margin-top:12px;max-width:22rem">Lens shows you every request your app makes, end to end, so you fix the slow and broken ones before your users notice.</p>
+      </div>
+      <div><h4>Product</h4><ul><li><a href="/">Overview</a></li><li><a href="/pricing">Pricing</a></li><li><a href="/changelog">Changelog</a></li><li><a href="/waitlist">Waitlist</a></li></ul></div>
+      <div><h4>Company</h4><ul><li><a href="/about">About</a></li><li><a href="/about#careers">Careers</a></li><li><a href="/about#contact">Contact</a></li></ul></div>
+      <div><h4>Resources</h4><ul><li><a href="/changelog">Release notes</a></li><li><a href="/pricing#faq">FAQ</a></li><li><a href="/about#security">Security</a></li></ul></div>
+    </div>
+    <div class="legal"><span>&copy; 2026 Globex Corporation. A fictional company.</span><span>Made with care in Cypress Creek.</span></div>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,6 +1,0 @@
-source "https://rubygems.org"
-
-# Pure-Ruby gems only, so nothing compiles during the build.
-gem "rack", "~> 3.2"
-gem "rackup", "~> 2.2"
-gem "webrick", "~> 1.9"

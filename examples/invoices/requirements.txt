@@ -1,0 +1,14 @@
+# Pinned, including transitive dependencies (resolved on Python 3.13).
+Flask==3.1.3
+gunicorn==26.2.0
+PyMySQL==1.2.3
+# PyMySQL needs cryptography for MySQL 8's caching_sha2_password over plain TCP.
+cryptography==50.0.2
+blinker==1.9.0
+cffi==2.1.1
+click==8.5.1
+itsdangerous==2.2.0
+Jinja2==3.1.6
+MarkupSafe==3.0.4
+pycparser==3.12
+Werkzeug==3.1.9

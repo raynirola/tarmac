@@ -170,6 +170,13 @@ func TestSeedPlanReferencesResolve(t *testing.T) {
 			c := eng.NewCredentials("app")
 			offers[en.Name] = eng.AppEnv(c, en.Name, 1)
 		}
+		for _, sp := range e.Services { // what platformEnv sets: TARMAC_PUBLIC_URL for apps, which have a domain
+			svc := Service{Name: sp.Name, Type: sp.Type, env: Environment{Name: e.Name, project: Project{Name: p.Name}}}
+			if sp.Type == typeApp {
+				svc.Domain = sp.Name + "-demo"
+			}
+			offers[sp.Name] = (&server{}).platformEnv(svc)
+		}
 		vars := []map[string]string{e.Vars}
 		for _, s := range e.Services {
 			vars = append(vars, s.Vars)
@@ -287,20 +294,33 @@ func TestEngineSettings(t *testing.T) {
 }
 
 func TestDeployDecision(t *testing.T) {
+	live := &Deployment{Status: statusLive}
 	for _, c := range []struct {
-		svc  Service
-		want bool
+		svc      Service
+		redeploy bool
+		want     bool
 	}{
-		{Service{}, true},
-		{Service{Live: &Deployment{Status: statusLive}}, false},
-		{Service{Latest: &Deployment{Status: statusBuilding}}, false},
-		{Service{Latest: &Deployment{Status: statusAwaiting}}, false},
-		{Service{Latest: &Deployment{Status: statusFailed}}, true},
-		{Service{Latest: &Deployment{Status: statusCancelled}}, true},
+		{Service{}, false, true},
+		{Service{Live: live}, false, false},
+		{Service{Live: live}, true, true},
+		{Service{Live: live, Latest: &Deployment{Status: statusBuilding}}, true, false},
+		{Service{Latest: &Deployment{Status: statusAwaiting}}, true, false},
+		{Service{Latest: &Deployment{Status: statusFailed}}, false, true},
+		{Service{Latest: &Deployment{Status: statusCancelled}}, false, true},
 	} {
-		if got, why := deployDecision(c.svc); got != c.want {
-			t.Errorf("deployDecision(live %v, latest %v) = %v (%s), want %v", c.svc.Live, c.svc.Latest, got, why, c.want)
+		if got, why := deployDecision(c.svc, c.redeploy); got != c.want {
+			t.Errorf("deployDecision(live %v, latest %v, redeploy %v) = %v (%s), want %v", c.svc.Live, c.svc.Latest, c.redeploy, got, why, c.want)
 		}
+	}
+}
+
+// TestUnplannedServices checks that apps the plan dropped are listed for removal, and
+// engines never are.
+func TestUnplannedServices(t *testing.T) {
+	e := Environment{Services: []Service{{Name: "web"}, {Name: "old-app"}, {Name: "db", Engine: "postgres"}}}
+	got := unplannedServices(e, envPlan{Services: []servicePlan{{Name: "web"}}})
+	if len(got) != 1 || got[0] != "old-app" {
+		t.Errorf("unplannedServices = %v, want [old-app]", got)
 	}
 }
 

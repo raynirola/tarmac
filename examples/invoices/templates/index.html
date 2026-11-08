@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block body %}
+<div class="row spread">
+  <div><h1>Invoices</h1><p class="sub" style="margin:0">Bill customers and track what's been paid.</p></div>
+  <a class="btn" href="{{ url_for('new_invoice') }}">New invoice</a>
+</div>
+<div class="stats">
+  <div class="card stat"><div class="k">Outstanding</div><div class="v">{{ stats.outstanding|money }}</div></div>
+  <div class="card stat"><div class="k">Overdue</div><div class="v {{ 'overdue' if stats.overdue > 0 }}">{{ stats.overdue|money }}</div></div>
+  <div class="card stat"><div class="k">Paid, last 30 days</div><div class="v">{{ stats.paid30|money }}</div></div>
+  <div class="card stat"><div class="k">Drafts</div><div class="v">{{ stats.drafts }}</div></div>
+</div>
+<form class="row spread" method="get" style="margin-bottom:12px">
+  <div class="row filters">
+    <a href="{{ url_for('index', q=q or None) }}" class="{{ 'on' if not status }}">All</a>
+    {% for s in statuses %}<a href="{{ url_for('index', status=s, q=q or None) }}" class="{{ 'on' if status == s }}">{{ s|capitalize }}</a>{% endfor %}
+  </div>
+  <div class="row">
+    {% if status %}<input type="hidden" name="status" value="{{ status }}">{% endif %}
+    <input type="search" name="q" value="{{ q }}" placeholder="Number or customer" style="width:200px" aria-label="Search">
+    <button class="btn ghost">Search</button>
+  </div>
+</form>
+{% if invoices %}
+<div class="tablewrap"><table>
+  <thead><tr><th>Number</th><th>Customer</th><th class="hide-sm">Issued</th><th>Due</th><th>Status</th><th class="num">Total</th><th class="num">Due now</th></tr></thead>
+  <tbody>
+  {% for i in invoices %}
+    <tr>
+      <td><a href="{{ url_for('show_invoice', number=i.number) }}"><strong>{{ i.number }}</strong></a></td>
+      <td>{{ i.customer_name }}</td>
+      <td class="hide-sm">{{ i.issue_date.strftime('%d %b %Y') }}</td>
+      <td class="{{ 'overdue' if i.status == 'sent' and i.due_date < today }}">{{ i.due_date.strftime('%d %b %Y') }}</td>
+      <td><span class="badge b-{{ i.status }}">{{ i.status }}</span></td>
+      <td class="num">{{ i.total|money }}</td>
+      <td class="num">{{ (i.amount_due if i.status == 'sent' else 0)|money }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<div class="card empty">
+  {% if q or status %}No invoices match. <a href="{{ url_for('index') }}">Show all</a>
+  {% else %}No invoices yet. <a href="{{ url_for('new_invoice') }}">Create the first one</a>.{% endif %}
+</div>
+{% endif %}
+{% endblock %}

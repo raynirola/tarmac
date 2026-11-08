@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Invoices{% endblock %} · Acme Billing</title>
+<style>
+:root{--brand:#2563eb;--brand-dark:#1d4ed8;--brand-soft:#eff6ff;--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--bg:#f8fafc;--ok:#15803d;--warn:#b45309;--bad:#b91c1c}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--bg)}
+a{color:var(--brand)}
+header{background:var(--brand);color:#fff}
+header .wrap{display:flex;align-items:center;gap:20px;flex-wrap:wrap;padding-top:12px;padding-bottom:12px}
+header .logo{font-weight:700;font-size:18px;color:#fff;text-decoration:none;letter-spacing:-.01em}
+header nav{display:flex;gap:4px;flex-wrap:wrap}
+header nav a{color:#dbeafe;text-decoration:none;padding:6px 10px;border-radius:6px}
+header nav a:hover,header nav a.on{background:rgba(255,255,255,.15);color:#fff}
+.wrap{max-width:1040px;margin:0 auto;padding:0 16px}
+main{padding:24px 0 48px}
+h1{font-size:24px;margin:0 0 4px}
+h2{font-size:17px;margin:28px 0 10px}
+.sub{color:var(--muted);margin:0 0 20px}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.spread{justify-content:space-between}
+.card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:18px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:18px 0}
+.stat .k{color:var(--muted);font-size:13px}.stat .v{font-size:22px;font-weight:650}
+.tablewrap{overflow-x:auto;background:#fff;border:1px solid var(--line);border-radius:10px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);font-weight:600;background:#fbfdff}
+tr:last-child td{border-bottom:0}
+td.num,th.num{text-align:right;white-space:nowrap}
+.btn{display:inline-block;background:var(--brand);color:#fff;border:0;border-radius:8px;padding:9px 16px;font:inherit;font-weight:600;text-decoration:none;cursor:pointer}
+.btn:hover{background:var(--brand-dark)}
+.btn.ghost{background:#fff;color:var(--brand);border:1px solid #bfdbfe}
+.btn.danger{background:#fff;color:var(--bad);border:1px solid #fecaca}
+.badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;text-transform:capitalize}
+.b-draft{background:#f1f5f9;color:#475569}.b-sent{background:#dbeafe;color:#1e40af}.b-paid{background:#dcfce7;color:#166534}.b-void{background:#fee2e2;color:#991b1b}
+.overdue{color:var(--bad);font-weight:600}
+label{display:block;font-weight:600;font-size:13px;margin-bottom:4px}
+input,select,textarea{width:100%;font:inherit;padding:8px 10px;border:1px solid #cbd5e1;border-radius:7px;background:#fff;color:var(--ink)}
+input:focus,select:focus,textarea:focus{outline:2px solid #93c5fd;border-color:var(--brand)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px}
+.errors{background:#fef2f2;border:1px solid #fecaca;color:var(--bad);border-radius:8px;padding:10px 14px;margin-bottom:16px}
+.errors ul{margin:0;padding-left:18px}
+.flash{background:var(--brand-soft);border:1px solid #bfdbfe;color:#1e3a8a;border-radius:8px;padding:10px 14px;margin-bottom:16px}
+.empty{text-align:center;color:var(--muted);padding:36px 16px}
+.muted{color:var(--muted)}
+.filters a{padding:5px 12px;border-radius:999px;text-decoration:none;color:var(--muted);border:1px solid var(--line);background:#fff;font-size:14px}
+.filters a.on{background:var(--brand);color:#fff;border-color:var(--brand)}
+pre.mail{white-space:pre-wrap;font:inherit;background:#f8fafc;border:1px solid var(--line);border-radius:8px;padding:12px;margin:8px 0 0}
+details summary{cursor:pointer}
+@media (max-width:600px){h1{font-size:21px}th,td{padding:8px}.hide-sm{display:none}}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <a class="logo" href="{{ url_for('index') }}">Acme Billing</a>
+  <nav>
+    <a href="{{ url_for('index') }}" class="{{ 'on' if request.endpoint in ('index','show_invoice','edit_invoice','new_invoice') }}">Invoices</a>
+    <a href="{{ url_for('customers') }}" class="{{ 'on' if request.endpoint == 'customers' }}">Customers</a>
+    <a href="{{ url_for('outbox') }}" class="{{ 'on' if request.endpoint == 'outbox' }}">Outbox</a>
+  </nav>
+</div></header>
+<main><div class="wrap">
+{% block body %}{% endblock %}
+</div></main>
+</body>
+</html>

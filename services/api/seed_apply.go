@@ -40,6 +40,7 @@ type seedOptions struct {
 	Builds     int
 	DeployWait time.Duration
 	EngineWait time.Duration
+	Redeploy   bool // deploy live services again (their examples changed)
 }
 
 // envRef is an environment, with the client that reaches its workspace.
@@ -241,6 +242,17 @@ func (sd *seeder) operatorClient(c seedClient) bool {
 // applyEnv makes an environment's engines, sets its variables, makes its code services,
 // and queues them for waiting and deploying, and the environment for protecting.
 func (sd *seeder) applyEnv(ref envRef, e Environment, ep envPlan) {
+	if e.Protected {
+		// A protected environment holds deploys for approval and refuses deletions: lift
+		// it for this run, and protectEnvs puts it back once the deploys are done.
+		if err := ref.c.call(http.MethodPatch, envPath(ref.project, ref.env), updateEnvRequest{Protected: ptr(false)}, nil); err != nil {
+			sd.failf("%s: lifting its protection for this run: %v", ref, err)
+			return
+		}
+		e.Protected = false
+		sd.logf("%s: protection lifted for this run", ref)
+	}
+	sd.removeUnplanned(ref, e, ep)
 	for _, en := range ep.Engines {
 		if sd.ensureEngine(ref, e, en) {
 			sd.mu.Lock()
@@ -261,6 +273,18 @@ func (sd *seeder) applyEnv(ref envRef, e Environment, ep envPlan) {
 		sd.mu.Lock()
 		sd.protect = append(sd.protect, ref)
 		sd.mu.Unlock()
+	}
+}
+
+// removeUnplanned deletes the apps, workers and jobs in e that the plan no longer has
+// (renamed or dropped examples). Engines are kept: they hold data.
+func (sd *seeder) removeUnplanned(ref envRef, e Environment, ep envPlan) {
+	for _, svc := range unplannedServices(e, ep) {
+		if err := ref.c.call(http.MethodDelete, servicePath(ref.project, ref.env, svc), nil, nil); err != nil {
+			sd.failf("%s: removing %s, which the plan no longer has: %v", ref, svc, err)
+			continue
+		}
+		sd.logf("%s: removed %s, which the plan no longer has", ref, svc)
 	}
 }
 

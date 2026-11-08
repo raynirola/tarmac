@@ -1,0 +1,48 @@
+# Caddy config for the Globex marketing site. Railpack's static provider uses this file
+# instead of its generated default (this is that default plus /healthz and /waitlist).
+{
+	admin off
+	persist_config off
+	auto_https off
+	log {
+		format json
+	}
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
+:{$PORT:8080} {
+	log {
+		format json
+	}
+
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# Health check for tarmac (a static site has no dependencies).
+	handle /healthz {
+		header Content-Type application/json
+		respond `{"ok":true,"checks":{"static":"ok"}}` 200
+	}
+	respond /health 200
+
+	# "Join the waitlist" links point at /waitlist; send them to the waitlist app.
+	# Without WAITLIST_URL they land on /join, which explains how to wire it up.
+	redir /waitlist {$WAITLIST_URL:/join} 302
+
+	root * .
+	encode zstd gzip
+	try_files {path} {path}.html {path}/index.html
+	file_server {
+		hide .git .env* Caddyfile README.md
+	}
+
+	handle_errors {
+		rewrite * /{err.status_code}.html
+		file_server
+	}
+}

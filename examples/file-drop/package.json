@@ -1,0 +1,16 @@
+{
+  "name": "acme-file-drop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "File drop: upload, list, download and share files stored on a volume",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "busboy": "^1.6.0"
+  }
+}

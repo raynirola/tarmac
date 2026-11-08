@@ -126,105 +126,127 @@ func seedPlan(secret string) []workspacePlan {
 	}
 }
 
+// privateURL is the address other services in its environment reach service at.
+func privateURL(service string) string {
+	return "http://${{" + service + ".TARMAC_PRIVATE_HOST}}:${{" + service + ".PORT}}"
+}
+
+// s3Vars hands an app the bucket of the storage engine named bucket.
+func s3Vars(bucket string) map[string]string {
+	vars := map[string]string{}
+	for _, k := range []string{"S3_ENDPOINT", "S3_BUCKET", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_DEFAULT_REGION"} {
+		vars[k] = "${{" + bucket + "." + k + "}}"
+	}
+	return vars
+}
+
 // acmeStorefront is Acme's shop: Postgres with a read replica and pooling, a cache and a
-// media bucket, the web app (custom domain, alert), an API, an uploads service with a
-// volume, a worker and a nightly report; and a staging copy of the web app.
+// media bucket; the shop (custom domain, alert), its API with product images in the
+// bucket, a file-sharing app on a volume, the order worker and the nightly sales
+// report; and a staging copy of the shop.
 func acmeStorefront() projectPlan {
 	return projectPlan{
 		Name:   "storefront",
-		Shared: map[string]string{"APP_NAME": "Acme Storefront", "LOG_LEVEL": "info", "CURRENCY": "USD"},
+		Shared: map[string]string{"STORE_NAME": "Acme Storefront", "CURRENCY": "USD", "LOG_LEVEL": "info"},
 		Envs: []envPlan{
 			{
 				Name: "production",
-				Vars: map[string]string{"NODE_ENV": "production", "CACHE_URL": "${{cache.REDIS_URL}}"},
+				Vars: map[string]string{"NODE_ENV": "production", "DATABASE_URL": "${{db.DATABASE_URL}}"},
 				Engines: []enginePlan{
 					{Name: "db", Engine: "postgres", ReadReplicas: 1, Settings: map[string]string{"pooling": "on"}},
 					{Name: "cache", Engine: "valkey"},
 					{Name: "media", Engine: "seaweedfs"},
 				},
 				Services: []servicePlan{
-					{Name: "web", Type: typeApp, Example: "node-db", Sleep: true, Domain: "acme-shop.local",
-						Alert: &alertPlan{Metric: "latency_p95", Threshold: 800, WindowMinutes: 5}},
-					{Name: "api", Type: typeApp, Example: "go-hello", Sleep: true,
-						Vars: map[string]string{"MEDIA_BUCKET": "${{media.AWS_BUCKET}}", "ORDERS_DB": "${{db.DATABASE_URL}}"}},
-					{Name: "uploads", Type: typeApp, Example: "node-files", Sleep: true, Volume: "/data",
+					{Name: "web", Type: typeApp, Example: "shop", Sleep: true, Domain: "acme-shop.local",
+						Alert: &alertPlan{Metric: "latency_p95", Threshold: 800, WindowMinutes: 5},
+						Vars:  map[string]string{"REDIS_URL": "${{cache.REDIS_URL}}", "API_PUBLIC_URL": "${{api.TARMAC_PUBLIC_URL}}"}},
+					{Name: "api", Type: typeApp, Example: "storefront-api", Sleep: true, Vars: s3Vars("media")},
+					{Name: "files", Type: typeApp, Example: "file-drop", Sleep: true, Volume: "/data",
 						Vars: map[string]string{"DATA_DIR": "/data"}},
-					{Name: "order-worker", Type: typeWorker, Example: "node-worker",
-						Vars: map[string]string{"WORK_INTERVAL_SECONDS": "10"}},
-					{Name: "nightly-report", Type: typeCron, Example: "cron-job", Start: "python main.py", Schedule: "0 3 * * *"},
+					{Name: "order-worker", Type: typeWorker, Example: "order-worker",
+						Vars: map[string]string{"POLL_SECONDS": "5"}},
+					{Name: "nightly-report", Type: typeCron, Example: "sales-report", Start: "python main.py", Schedule: "0 3 * * *"},
 				},
 			},
 			{
-				Name:     "staging",
-				Vars:     map[string]string{"NODE_ENV": "staging"},
-				Engines:  []enginePlan{{Name: "db", Engine: "postgres"}},
-				Services: []servicePlan{{Name: "web", Type: typeApp, Example: "node-db", Sleep: true}},
+				Name:    "staging",
+				Vars:    map[string]string{"NODE_ENV": "staging", "DATABASE_URL": "${{db.DATABASE_URL}}"},
+				Engines: []enginePlan{{Name: "db", Engine: "postgres"}, {Name: "cache", Engine: "valkey"}},
+				Services: []servicePlan{{Name: "web", Type: typeApp, Example: "shop", Sleep: true,
+					Vars: map[string]string{"REDIS_URL": "${{cache.REDIS_URL}}"}}},
 			},
 		},
 	}
 }
 
-// acmeBilling is Acme's billing: MySQL and RabbitMQ, a Flask invoices app, a Ruby
-// payments app and a mailer worker; its Stripe key is a secret shared variable.
+// acmeBilling is Acme's billing, one flow across three services: invoices in MySQL, a
+// payments page that queues payments on RabbitMQ, and the mailer that takes them off
+// the queue, marks invoices paid and writes the receipts. The Stripe key is a secret
+// shared variable.
 func acmeBilling(secret string) projectPlan {
 	return projectPlan{
 		Name:    "billing",
-		Shared:  map[string]string{"BILLING_CURRENCY": "USD"},
+		Shared:  map[string]string{"CURRENCY": "USD", "PAYMENTS_QUEUE": "payments"},
 		Secrets: map[string]string{"STRIPE_SECRET_KEY": secret},
 		Envs: []envPlan{{
 			Name:    "production",
 			Engines: []enginePlan{{Name: "ledger", Engine: "mysql"}, {Name: "queue", Engine: "rabbitmq"}},
 			Services: []servicePlan{
-				{Name: "invoices", Type: typeApp, Example: "python-flask", Sleep: true,
-					Vars: map[string]string{"LEDGER_URL": "${{ledger.MYSQL_URL}}"}},
-				{Name: "payments", Type: typeApp, Example: "ruby-hello", Sleep: true,
-					Vars: map[string]string{"PAYMENTS_QUEUE": "payments"}},
-				{Name: "mailer", Type: typeWorker, Example: "node-worker",
-					Vars: map[string]string{"QUEUE_URL": "${{queue.AMQP_URL}}"}},
+				{Name: "invoices", Type: typeApp, Example: "invoices", // payments calls it privately, which doesn't wake an app
+					Vars: map[string]string{"DATABASE_URL": "${{ledger.MYSQL_URL}}", "PAYMENTS_PUBLIC_URL": "${{payments.TARMAC_PUBLIC_URL}}"}},
+				{Name: "payments", Type: typeApp, Example: "payments", Sleep: true,
+					Vars: map[string]string{"AMQP_URL": "${{queue.AMQP_URL}}", "INVOICES_URL": privateURL("invoices")}},
+				{Name: "mailer", Type: typeWorker, Example: "billing-mailer",
+					Vars: map[string]string{"AMQP_URL": "${{queue.AMQP_URL}}", "DATABASE_URL": "${{ledger.MYSQL_URL}}"}},
 			},
 		}},
 	}
 }
 
-// acmeAnalytics is Acme's analytics: MongoDB and Redis, a FastAPI dashboard, a Rust
-// ingest service and an hourly roll-up job.
+// acmeAnalytics is Acme's web analytics: the collector on Redis, an hourly roll-up into
+// MongoDB, and the dashboard.
 func acmeAnalytics() projectPlan {
 	return projectPlan{
 		Name: "analytics",
 		Envs: []envPlan{{
 			Name:    "production",
+			Vars:    map[string]string{"REDIS_URL": "${{sessions.REDIS_URL}}", "MONGODB_URI": "${{events.MONGODB_URI}}"},
 			Engines: []enginePlan{{Name: "events", Engine: "mongodb"}, {Name: "sessions", Engine: "redis"}},
 			Services: []servicePlan{
-				{Name: "dashboard", Type: typeApp, Example: "python-fastapi", Sleep: true,
-					Vars: map[string]string{"EVENTS_DB": "${{events.MONGODB_URI}}"}},
-				{Name: "ingest", Type: typeApp, Example: "rust-hello", Sleep: true,
-					Vars: map[string]string{"SESSIONS_URL": "${{sessions.REDIS_URL}}"}},
-				{Name: "rollup", Type: typeCron, Example: "cron-job", Start: "python main.py", Schedule: "15 * * * *"},
+				{Name: "ingest", Type: typeApp, Example: "ingest", Sleep: true},
+				{Name: "dashboard", Type: typeApp, Example: "analytics-dashboard", Sleep: true,
+					Vars: map[string]string{"INGEST_PUBLIC_URL": "${{ingest.TARMAC_PUBLIC_URL}}"}},
+				{Name: "rollup", Type: typeCron, Example: "analytics-rollup", Start: "python main.py", Schedule: "15 * * * *"},
 			},
 		}},
 	}
 }
 
-// globexMarketing is Globex's website: a static site and a Bun landing page, with a
-// week-long preview of the site.
+// globexMarketing is Globex's website: the static marketing site and the waitlist (on a
+// volume), with a week-long preview of the site.
 func globexMarketing() projectPlan {
 	return projectPlan{
 		Name: "marketing-site",
 		Envs: []envPlan{
 			{Name: "production", Services: []servicePlan{
-				{Name: "www", Type: typeApp, Example: "static-site", Sleep: true},
-				{Name: "landing", Type: typeApp, Example: "bun-hello", Sleep: true},
+				{Name: "www", Type: typeApp, Example: "marketing-site", Sleep: true,
+					Vars: map[string]string{"WAITLIST_URL": "${{waitlist.TARMAC_PUBLIC_URL}}"}},
+				{Name: "waitlist", Type: typeApp, Example: "waitlist", Sleep: true, Volume: "/data",
+					Vars: map[string]string{"DATA_DIR": "/data"}},
 			}},
 			{Name: "preview", TTL: "168h", Services: []servicePlan{
-				{Name: "www", Type: typeApp, Example: "static-site", Sleep: true},
+				{Name: "www", Type: typeApp, Example: "marketing-site", Sleep: true},
 			}},
 		},
 	}
 }
 
-// globexPlatform is Globex's protected production platform: Postgres and services in
-// Java, .NET, Elixir and Deno.
+// globexPlatform is Globex's protected production platform: the accounts service on
+// Postgres, a chat, a link shortener on a volume, and a status page watching them over
+// the private network (so none of them sleeps: only the edge wakes an app).
 func globexPlatform() projectPlan {
+	monitor := "Accounts=" + privateURL("accounts") + "/healthz,Chat=" + privateURL("chat") + "/healthz,Links=" + privateURL("links") + "/healthz"
 	return projectPlan{
 		Name:   "platform",
 		Shared: map[string]string{"REGION": "us-east"},
@@ -233,26 +255,34 @@ func globexPlatform() projectPlan {
 			Protect: true,
 			Engines: []enginePlan{{Name: "accounts-db", Engine: "postgres"}},
 			Services: []servicePlan{
-				{Name: "accounts", Type: typeApp, Example: "java-hello", Sleep: true,
-					Vars: map[string]string{"ACCOUNTS_DB": "${{accounts-db.DATABASE_URL}}"}},
-				{Name: "gateway", Type: typeApp, Example: "dotnet-hello", Sleep: true},
-				{Name: "realtime", Type: typeApp, Example: "elixir-hello", Sleep: true},
-				{Name: "edge", Type: typeApp, Example: "deno-hello", Sleep: true},
+				{Name: "accounts", Type: typeApp, Example: "accounts",
+					Vars: map[string]string{"DATABASE_URL": "${{accounts-db.DATABASE_URL}}"}},
+				{Name: "chat", Type: typeApp, Example: "chat"},
+				{Name: "links", Type: typeApp, Example: "link-shortener", Volume: "/data",
+					Vars: map[string]string{"DATA_DIR": "/data"}},
+				{Name: "status", Type: typeApp, Example: "status-page", Volume: "/data",
+					Vars: map[string]string{"MONITOR_URLS": monitor, "CHECK_SECONDS": "30", "DATA_DIR": "/data"}},
 			},
 		}},
 	}
 }
 
-// initechReports is Initech's TPS reports: PHP, a Dockerfile app and plain Node.
+// initechReports is Initech's TPS reports on Postgres, their cover sheets, and the
+// intranet (its own Dockerfile, SQLite on a volume).
 func initechReports() projectPlan {
 	return projectPlan{
 		Name: "tps-reports",
 		Envs: []envPlan{{
-			Name: "production",
+			Name:    "production",
+			Vars:    map[string]string{"DATABASE_URL": "${{reports-db.DATABASE_URL}}"},
+			Engines: []enginePlan{{Name: "reports-db", Engine: "postgres"}},
 			Services: []servicePlan{
-				{Name: "tps", Type: typeApp, Example: "php-hello", Sleep: true},
-				{Name: "legacy", Type: typeApp, Example: "docker-hello", Sleep: true},
-				{Name: "cover-sheets", Type: typeApp, Example: "node-hello", Sleep: true},
+				{Name: "tps", Type: typeApp, Example: "tps-reports", Sleep: true,
+					Vars: map[string]string{"COVER_SHEETS_PUBLIC_URL": "${{cover-sheets.TARMAC_PUBLIC_URL}}"}},
+				{Name: "cover-sheets", Type: typeApp, Example: "cover-sheets", Sleep: true,
+					Vars: map[string]string{"TPS_REPORTS_PUBLIC_URL": "${{tps.TARMAC_PUBLIC_URL}}"}},
+				{Name: "intranet", Type: typeApp, Example: "intranet", Sleep: true, Volume: "/data",
+					Vars: map[string]string{"DATA_DIR": "/data"}},
 			},
 		}},
 	}
@@ -365,20 +395,30 @@ func engineSettings(svc Service, p enginePlan) (set serviceSettings, ok bool) {
 }
 
 // deployDecision says whether to deploy a code service now, and why not: never while
-// one is live, under way or waiting for approval; again after one failed, was
-// cancelled or rejected, or when there's been none.
-func deployDecision(svc Service) (deploy bool, why string) {
+// one is under way or waiting for approval, nor while one is live unless redeploying;
+// again after one failed, was cancelled or rejected, or when there's been none.
+func deployDecision(svc Service, redeploy bool) (deploy bool, why string) {
 	switch {
-	case svc.Live != nil:
-		return false, "live"
-	case svc.Latest == nil:
-		return true, ""
-	case inProgress(svc.Latest.Status):
+	case svc.Latest != nil && inProgress(svc.Latest.Status):
 		return false, svc.Latest.Status
-	case svc.Latest.Status == statusAwaiting:
+	case svc.Latest != nil && svc.Latest.Status == statusAwaiting:
 		return false, "awaiting approval"
+	case svc.Live != nil && !redeploy:
+		return false, "live"
 	}
 	return true, ""
+}
+
+// unplannedServices are the names of e's apps, workers and jobs that ep doesn't have.
+func unplannedServices(e Environment, ep envPlan) []string {
+	var out []string
+	for _, svc := range e.Services {
+		if svc.engineBacked() || slices.ContainsFunc(ep.Services, func(sp servicePlan) bool { return sp.Name == svc.Name }) {
+			continue
+		}
+		out = append(out, svc.Name)
+	}
+	return out
 }
 
 // hasDomain reports whether svc already has host, served or pending.

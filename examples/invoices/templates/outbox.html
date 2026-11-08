@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Outbox{% endblock %}
+{% block body %}
+<h1>Outbox</h1>
+<p class="sub">Emails written by billing: invoices when they're sent, and the receipts the mailer writes once a payment comes through. Nothing leaves this demo; they're kept here to read.</p>
+{% if emails %}
+<div class="card" style="padding:0">
+{% for e in emails %}
+  <details id="m{{ e.id }}" style="padding:14px 18px;border-bottom:1px solid var(--line)" {{ 'open' if open_id == e.id }}>
+    <summary><strong>{{ e.subject }}</strong>
+      {% if e.payment_id %}<span class="badge b-paid">receipt</span>{% else %}<span class="badge b-sent">invoice</span>{% endif %}
+      <div class="muted" style="font-size:13px;margin-left:16px">to {{ e.to_address }} · {{ e.sent_at.strftime('%d %b %Y %H:%M:%S') }}
+      {% if e.number %} · <a href="{{ url_for('show_invoice', number=e.number) }}">{{ e.number }}</a>{% endif %}</div></summary>
+    <pre class="mail">{{ e.body }}</pre>
+  </details>
+{% endfor %}
+</div>
+{% else %}<div class="card empty">The outbox is empty. Receipts appear here after a customer pays.</div>{% endif %}
+{% endblock %}

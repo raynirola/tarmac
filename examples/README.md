@@ -1,26 +1,52 @@
 # Examples
 
-One small app per runtime tarmac builds. Apps listen on `$PORT` and answer with a page naming their runtime. Everything but `docker-hello` (its own `Dockerfile`) is built by [Railpack](https://railpack.com)'s auto-detection, from the files listed. Deploy one with `tarmac deploy examples/<name>`; `just seed` deploys them all (see the README's Demo data).
+Twenty small but working apps, one or more per runtime tarmac builds, grouped the way `just seed` deploys them: three fictional companies whose services use the databases, queues, buckets and volumes tarmac gives them, and call each other over the environment's private network. Each folder has a README with its pages, endpoints and variables.
 
-| Example | Runtime | Railpack detects it by | Starts with |
+Every app listens on `$PORT`, answers `GET /healthz` with the state of what it depends on (`{"ok":true,"checks":{...}}`, 503 when something is down), waits for its databases at start, makes its own schema, and fills it with sample data the first time. Everything but `intranet` (its own `Dockerfile`) is built by [Railpack](https://railpack.com)'s auto-detection.
+
+Deploy one with `tarmac deploy examples/<name>`, attaching what it needs (see its README); `just seed` deploys them all, wired together (see the README's Demo data).
+
+## Acme: storefront (`storefront` project)
+
+| App | Runtime | What it is | Uses |
 |---|---|---|---|
-| `node-hello` | Node | `package.json` | `npm run start` |
-| `node-db` | Node, Postgres and Redis/Valkey clients | `package.json` | `npm run start`; uses `DATABASE_URL` and `REDIS_URL` when set |
-| `node-files` | Node, writing to a volume | `package.json` | `npm run start`; counts visits in `$DATA_DIR` (attach a volume at `/data`) |
-| `bun-hello` | Bun | `package.json` with `"packageManager": "bun@…"` | `bun run server.ts` |
-| `deno-hello` | Deno | `deno.json` | `deno run main.ts` |
-| `python-flask` | Python, Flask | `requirements.txt` naming Flask, `main.py` with `app` | gunicorn |
-| `python-fastapi` | Python, FastAPI | `requirements.txt` naming FastAPI, `main.py` with `app` | uvicorn |
-| `go-hello` | Go | `go.mod` | the built binary |
-| `ruby-hello` | Ruby, plain Rack | `Gemfile`, `config.ru` | `bundle exec rackup` (WEBrick, so nothing compiles) |
-| `rust-hello` | Rust, standard library only | `Cargo.toml`, `Cargo.lock` | the release binary |
-| `java-hello` | Java 21, the JDK's `HttpServer` | `pom.xml` (no dependencies) | `java -jar target/*.jar` |
-| `elixir-hello` | Elixir, OTP's `:gen_tcp` | `mix.exs`, `mix.lock` (empty: no dependencies) | the `mix release` |
-| `dotnet-hello` | .NET 8, minimal ASP.NET | `dotnet-hello.csproj` | the published app |
-| `php-hello` | PHP | `index.php` | Railpack's PHP server (FrankenPHP) |
-| `static-site` | Static HTML | `index.html` | Caddy |
-| `docker-hello` | Any, from a `Dockerfile` | `Dockerfile` (Railpack isn't used) | `python -m http.server $PORT` |
-| `node-worker` | Node worker: no HTTP, logs every few seconds | `package.json` | `npm run start`; deploy with `--worker` |
-| `cron-job` | Python scheduled job: runs and exits | `main.py` | `python main.py`; create the service with `--cron` first |
+| `shop` | Node | The shop: catalog, search, cart, checkout, order tracking, an admin for products, stock, orders and reports | Postgres, Valkey (carts) |
+| `storefront-api` | Go | JSON API over the shop's data, with product images in a bucket | Postgres, S3 (SeaweedFS) |
+| `order-worker` | Node, worker | Charges pending orders, takes stock, ships them | Postgres |
+| `sales-report` | Python, cron job | Yesterday's and today's revenue and top products, saved for the shop's admin | Postgres |
+| `file-drop` | Node | File sharing: upload, download, share links | A volume |
 
-`elixir-hello` serves HTTP with OTP alone so it has no dependencies: a Plug or Phoenix app needs its `mix.lock` committed, which Railpack requires.
+## Acme: billing (`billing` project)
+
+| App | Runtime | What it is | Uses |
+|---|---|---|---|
+| `invoices` | Python, Flask | Customers, invoices with line items, printable invoices, the receipts outbox | MySQL |
+| `payments` | Ruby, Rack | Checkout page for an invoice (test cards only); queues the payment | RabbitMQ, `invoices` over the private network |
+| `billing-mailer` | Node, worker | Takes payments off the queue, marks invoices paid, writes receipts | RabbitMQ, MySQL |
+
+## Acme: analytics (`analytics` project)
+
+| App | Runtime | What it is | Uses |
+|---|---|---|---|
+| `ingest` | Rust | Privacy-friendly pageview collector: tracking snippet, pixel, live counters, a demo site | Redis |
+| `analytics-rollup` | Python, cron job | Rolls the raw events up into hourly stats | Redis, MongoDB |
+| `analytics-dashboard` | Python, FastAPI | Pageviews, visitors, top pages and referrers, live now | MongoDB, Redis |
+
+## Globex (`marketing-site` and `platform` projects)
+
+| App | Runtime | What it is | Uses |
+|---|---|---|---|
+| `marketing-site` | Static HTML (Caddy) | A product's marketing site: home, pricing, changelog, about | — |
+| `waitlist` | Bun | Waitlist signups with referral links that move you up, admin and CSV export | SQLite on a volume |
+| `accounts` | Java 21 | User accounts: sign up, sign in, sessions, profiles, a token API | Postgres |
+| `chat` | Elixir (Plug, Bandit) | Real-time chat rooms over WebSockets | — |
+| `link-shortener` | Deno | Short links with custom slugs, click counts and QR codes | Deno KV on a volume |
+| `status-page` | .NET 8 | Uptime monitor and status page for a list of URLs | A volume (history) |
+
+## Initech (`tps-reports` project)
+
+| App | Runtime | What it is | Uses |
+|---|---|---|---|
+| `tps-reports` | PHP | TPS reports with a review workflow and a dashboard | Postgres |
+| `cover-sheets` | Node | Printable cover sheets for those reports | Postgres (shared) |
+| `intranet` | Python, its own `Dockerfile` | Employee directory, notices board, lost and found | SQLite on a volume |
