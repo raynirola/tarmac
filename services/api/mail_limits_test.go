@@ -134,7 +134,8 @@ func TestWorkspaceNames(t *testing.T) {
 }
 
 // TestMailboxKey checks that addresses reaching one inbox are counted as one: case,
-// +tags on any domain, Gmail's dots and googlemail.com, and Unicode or punycode domains.
+// +tags on any domain, Gmail's dots and googlemail.com, Unicode or punycode domains, and
+// compatibility forms of the same characters (NFKC) in the local part.
 func TestMailboxKey(t *testing.T) {
 	for in, want := range map[string]string{
 		"victim@gmail.com":             "victim@gmail.com",
@@ -150,7 +151,9 @@ func TestMailboxKey(t *testing.T) {
 		"jo+x@BÜCHER.example":          "jo@xn--bcher-kva.example",
 		"jo@xn--bcher-kva.example":     "jo@xn--bcher-kva.example",
 		"jo@XN--BCHER-KVA.example":     "jo@xn--bcher-kva.example",
-		"jo@ｇｍａｉｌ.com":                 "jo@gmail.com", // fullwidth letters map to ASCII
+		"jo@ｇｍａｉｌ.com":                 "jo@gmail.com",     // fullwidth letters map to ASCII
+		"ｊｏ＋x@example.com":             "jo@example.com",   // and in the local part too, its + included
+		"ﬁle@example.com":              "file@example.com", // ligatures are their letters
 		"\"x@y\"@example.com":          "\"x@y\"@example.com",
 		"plain":                        "plain@",
 	} {
@@ -162,6 +165,19 @@ func TestMailboxKey(t *testing.T) {
 	for _, pair := range [][2]string{{"ab@example.com", "a.b@example.com"}, {"a@gmail.com", "a@gmail.co"}, {"a@bücher.example", "a@bucher.example"}} {
 		if mailboxKey(pair[0]) == mailboxKey(pair[1]) {
 			t.Errorf("%s and %s should be different mailboxes", pair[0], pair[1])
+		}
+	}
+}
+
+// TestValidEmail checks that only bare addresses at a domain name are accepted: no
+// display names, and no domain literals.
+func TestValidEmail(t *testing.T) {
+	for email, want := range map[string]bool{
+		"ann@example.com": true, "ann+x@bücher.example": true, "Ann <ann@example.com>": false,
+		"ann@[192.0.2.1]": false, "ann@[IPv6:2001:db8::1]": false, "ann": false, "": false,
+	} {
+		if got := validEmail(email); got != want {
+			t.Errorf("validEmail(%q) = %v, want %v", email, got, want)
 		}
 	}
 }

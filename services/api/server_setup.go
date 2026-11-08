@@ -77,9 +77,6 @@ func openPlatformDB(ctx context.Context) *pgxpool.Pool {
 	if err := migrate(ctx, db); err != nil {
 		fatal("migrate", err)
 	}
-	if err := backfillMailboxes(ctx, db); err != nil {
-		fatal("mailboxes", err)
-	}
 	return db
 }
 

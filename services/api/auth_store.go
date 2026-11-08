@@ -25,7 +25,7 @@ type newAccount struct {
 
 // createUser makes an account, stored with its mailbox (mailboxKey). An unconfirmed
 // password account is refused (errMailboxSignups) once its mailbox got signupsPerMailbox
-// of them in the last day: counted and inserted under the mailbox's lock, so parallel
+// of them in signupWindow: counted and inserted under the mailbox's lock, so parallel
 // sign-ups can't all slip under. One without a password can get one through a password
 // reset.
 func (s *server) createUser(ctx context.Context, a newAccount) (User, error) {
@@ -48,7 +48,7 @@ func (s *server) createUser(ctx context.Context, a newAccount) (User, error) {
 			}
 			var n int
 			if err := tx.QueryRow(ctx, `SELECT count(*) FROM users WHERE mailbox = $1 AND NOT email_verified AND password_hash IS NOT NULL
-				AND created_at > now() - interval '1 day'`, mailbox).Scan(&n); err != nil {
+				AND created_at > now() - $2::interval`, mailbox, signupWindow).Scan(&n); err != nil {
 				return err
 			}
 			if n >= signupsPerMailbox {
@@ -66,7 +66,7 @@ func (s *server) createUser(ctx context.Context, a newAccount) (User, error) {
 }
 
 // errMailboxSignups refuses another unconfirmed account for an inbox that has a few.
-var errMailboxSignups = &apiError{http.StatusTooManyRequests, "a few accounts were just made with this email; confirm one, or try again tomorrow"}
+var errMailboxSignups = &apiError{http.StatusTooManyRequests, "a few accounts were just made with this email; confirm one, or try again in an hour"}
 
 // authenticateUser checks a password. Unknown emails, accounts without a password and
 // wrong passwords fail the same way (errBadLogin), after a bcrypt comparison either

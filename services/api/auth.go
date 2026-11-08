@@ -184,10 +184,12 @@ func hashSecret(s string) string {
 // dummyHash keeps login timing the same for unknown emails.
 var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("not a real password"), bcryptCost)
 
-// validEmail accepts a bare address (no display name), so it's safe in mail headers.
+// validEmail accepts a bare address (no display name), so it's safe in mail headers,
+// at a domain name: never a domain literal (a@[192.0.2.1]), which names a host rather
+// than a domain anyone proved they hold.
 func validEmail(email string) bool {
 	a, err := mail.ParseAddress(email)
-	return err == nil && a.Address == email
+	return err == nil && a.Address == email && !strings.HasPrefix(email[strings.LastIndexByte(email, '@')+1:], "[")
 }
 
 // checkCredentials normalizes an email (trimmed, lowercased) and validates it and a new

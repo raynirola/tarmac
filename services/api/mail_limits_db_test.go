@@ -92,22 +92,6 @@ func count(t *testing.T, db *pgxpool.Pool, query string, args ...any) int {
 	return n
 }
 
-// TestMailboxSQL checks that ascii_mailbox, which filled in the mailboxes of existing
-// rows, finds the same mailbox as mailboxKey for plain-ASCII addresses.
-func TestMailboxSQL(t *testing.T) {
-	db := testDB(t)
-	for _, email := range []string{"Victim+1@Gmail.com", "v.i.c.t.i.m@googlemail.com", "a+b+c@example.com",
-		"a.b@example.com", "\"x@y\"@example.com", "plain", "+tag@example.com", "x@Example.COM.", "xn--bcher-kva.example"} {
-		var got string
-		if err := db.QueryRow(context.Background(), `SELECT ascii_mailbox($1)`, email).Scan(&got); err != nil {
-			t.Fatal(err)
-		}
-		if want := mailboxKey(email); got != want {
-			t.Errorf("%q: SQL %q, Go %q", email, got, want)
-		}
-	}
-}
-
 // TestMailLimitsUnderLoad sends many requests for one account's confirmation and reset
 // emails, and invitations to one mailbox, at once: no more than the limits get through.
 func TestMailLimitsUnderLoad(t *testing.T) {
@@ -186,5 +170,28 @@ func TestMailboxVariantsUnderLoad(t *testing.T) {
 	})
 	if n := count(t, db, `SELECT count(*) FROM password_resets`); n != resetsPerHour {
 		t.Errorf("%d reset links to one mailbox, want %d", n, resetsPerHour)
+	}
+}
+
+// TestMailboxSignupsWindow checks that unconfirmed variants of an address block more
+// sign-ups for its mailbox only for signupWindow, so its owner can sign up after.
+func TestMailboxSignupsWindow(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	s := &server{db: db}
+	for i := range signupsPerMailbox {
+		if _, err := s.createUser(ctx, newAccount{Email: fmt.Sprintf("owner+%d@example.org", i), Name: "x", Password: "a long enough password"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owner := newAccount{Email: "owner@example.org", Name: "owner", Password: "a long enough password"}
+	if _, err := s.createUser(ctx, owner); err != errMailboxSignups {
+		t.Fatalf("within the window: %v, want errMailboxSignups", err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE users SET created_at = created_at - $1::interval WHERE mailbox = $2`, signupWindow, mailboxKey(owner.Email)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.createUser(ctx, owner); err != nil {
+		t.Errorf("after the window: %v", err)
 	}
 }
