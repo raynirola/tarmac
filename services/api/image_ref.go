@@ -104,7 +104,8 @@ func looksLikeImageID(s string) bool {
 }
 
 // platformRepository reports whether a repository path is the platform's own: images
-// it builds are named tarmac/<service>:<deployment>, on any registry.
+// it builds are named tarmac/<workspace>/<service>:<deployment>, and its shared images
+// tarmac/<name>, on any registry.
 func platformRepository(path string) bool {
 	return path == "tarmac" || strings.HasPrefix(path, "tarmac/")
 }
@@ -233,7 +234,7 @@ func checkPullImage(ctx context.Context, s string) (string, error) {
 // redeploys and resumed deployments reuse stored images, so they're checked again.
 func checkServiceImage(svc Service, image string) error {
 	if builtHere(image) {
-		if !strings.HasPrefix(image, imageName(svc, "")) {
+		if !serviceOwnsImage(svc, image) {
 			return badRequestf("that image belongs to another service; deploy %s's own source or an image from a registry", svc.Name)
 		}
 		return nil

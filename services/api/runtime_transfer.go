@@ -4,8 +4,10 @@
 // The registry's garbage collection is in registry_gc.go; deciding when an image needs
 // sending is ensureImage (nodes_images.go).
 //
-// Every push and pull needs the registry's account (registry_auth.go), which only the
-// platform's docker CLI holds; the registry is reachable only from this host's loopback
+// Every push and pull carries a token the API mints for it, scoped to the image's one
+// repository and its workspace (registry_auth.go, registry_scope.go), handed to the
+// node's Docker daemon in that request alone (X-Registry-Auth); no docker config holds
+// a registry credential. The registry is reachable only from this host's loopback
 // and, through the tunnel, from the nodes themselves, never from containers (each
 // node's network policy, egress.go). Nodes pull by digest, so even a tag changed
 // between the push and the pull can't swap the image.
@@ -21,6 +23,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -54,19 +58,22 @@ const (
 
 // transferViaRegistry pushes an image here to the registry and has node n pull it by
 // the digest the push stored, so a tag changed in between can't swap the image, leaving
-// it under its own name only. Garbage collection waits while it runs.
+// it under its own name only. The push and the pull each carry a token for the image's
+// one repository, from its workspace's subject (imageSubject): push and pull here, pull
+// only on the node. Garbage collection waits while it runs.
 func transferViaRegistry(ctx context.Context, n *node, image string) error {
+	subject, err := imageSubject(image)
+	if err != nil {
+		return err
+	}
 	ref := registryHere + "/" + image
 	registryMu.RLock() // not while the registry collects garbage (registry_gc.go)
 	defer registryMu.RUnlock()
-	// Its push, pull and tag commands, and nothing else, get the registry's account.
-	here := withRegistryAuth(withNode(ctx, fleet.node(localNode)))
+	here := withNode(ctx, fleet.node(localNode))
 	if err := docker(here, io.Discard, "tag", image, ref); err != nil {
 		return err
 	}
-	pctx, cancel := context.WithTimeout(here, registryTimeout)
-	defer cancel()
-	if _, err := dockerOutput(pctx, "push", "--quiet", ref); err != nil { // layers it has are skipped
+	if err := pushToRegistry(here, subject, ref); err != nil { // layers it has are skipped
 		return fmt.Errorf("pushing %s: %w", image, err)
 	}
 	digests, err := dockerOutput(here, "image", "inspect", "--format", "{{json .RepoDigests}}", ref)
@@ -77,13 +84,11 @@ func transferViaRegistry(ctx context.Context, n *node, image string) error {
 	if pinned == "" {
 		return fmt.Errorf("pushing %s: the registry returned no digest", image)
 	}
-	there := withRegistryAuth(withNode(ctx, n))
+	there := withNode(ctx, n)
 	if err := ensureRegistryRelay(there, n.ID); err != nil {
 		return fmt.Errorf("preparing to send %s: %w", image, err)
 	}
-	gctx, cancel2 := context.WithTimeout(there, registryTimeout)
-	defer cancel2()
-	if _, err := dockerOutput(gctx, "pull", "--quiet", pinned); err != nil {
+	if err := pullFromRegistry(there, subject, pinned); err != nil {
 		return fmt.Errorf("receiving %s: %w", image, err)
 	}
 	if err := docker(there, io.Discard, "tag", pinned, image); err != nil {
@@ -91,6 +96,89 @@ func transferViaRegistry(ctx context.Context, n *node, image string) error {
 	}
 	docker(there, io.Discard, "rmi", pinned) // it stays under its own name only
 	return nil
+}
+
+// pushToRegistry pushes ref (registryHere/repository:tag) from the context's node,
+// with a push token for its repository from subject, within registryTimeout.
+func pushToRegistry(ctx context.Context, subject, ref string) error {
+	name, tag := splitImageTag(ref)
+	return registryImageCall(ctx, subject, name, []string{"pull", "push"},
+		"/images/"+name+"/push", url.Values{"tag": {tag}})
+}
+
+// pullFromRegistry pulls pinned (registryHere/repository@sha256:...) on the context's
+// node, with a pull-only token for its repository from subject, within registryTimeout.
+func pullFromRegistry(ctx context.Context, subject, pinned string) error {
+	name, digest, _ := strings.Cut(pinned, "@")
+	return registryImageCall(ctx, subject, name, []string{"pull"},
+		"/images/create", url.Values{"fromImage": {name}, "tag": {digest}})
+}
+
+// registryImageCall makes a push or pull request (path, q) to the context's node's
+// Docker for name (registryHere/repository), handing it a token from subject for that
+// repository and actions alone, and reads its progress to the end. Each attempt (after
+// a dropped link) gets a token of its own.
+func registryImageCall(ctx context.Context, subject, name string, actions []string, path string, q url.Values) error {
+	repo, ok := strings.CutPrefix(name, registryHere+"/")
+	if !ok {
+		return fmt.Errorf("%s isn't in the platform's registry", name)
+	}
+	ctx, cancel := context.WithTimeout(ctx, registryTimeout)
+	defer cancel()
+	return onNode(ctx, nodeOrLocal(ctx), func(c *engineClient) error {
+		token, err := issueRegistryToken(subject, repositoryAccess(repo, actions...))
+		if err != nil {
+			return err
+		}
+		header := http.Header{"X-Registry-Auth": {registryAuthHeader(token)}}
+		resp, err := c.RequestWithHeader(ctx, http.MethodPost, path, q, header, nil)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		return readImageProgress(resp.Body)
+	})
+}
+
+// splitImageTag splits a reference without a digest into its name and tag ("latest"
+// when it has none).
+func splitImageTag(ref string) (name, tag string) {
+	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
+		return ref[:i], ref[i+1:]
+	}
+	return ref, "latest"
+}
+
+// imageProgress is one message of a push or pull's progress stream; only its error
+// matters here.
+type imageProgress struct {
+	Error       string `json:"error"`
+	ErrorDetail *struct {
+		Message string `json:"message"`
+	} `json:"errorDetail"`
+}
+
+// readImageProgress reads a push or pull's progress stream to its end: the daemon
+// answers 200 at once and reports a failure as the stream's last message. A stream cut
+// off before its end is a failure too.
+func readImageProgress(r io.Reader) error {
+	dec := json.NewDecoder(r)
+	for {
+		var m imageProgress
+		err := dec.Decode(&m)
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("reading the daemon's progress: %w", err)
+		}
+		if m.ErrorDetail != nil && m.ErrorDetail.Message != "" {
+			return errors.New(m.ErrorDetail.Message)
+		}
+		if m.Error != "" {
+			return errors.New(m.Error)
+		}
+	}
 }
 
 // pushedDigest picks ref's repository@digest out of an image's RepoDigests (as JSON),

@@ -194,9 +194,10 @@ func (s *server) pruneImages(ctx context.Context) (int, error) {
 }
 
 // pruneImagesOn deletes the images on ctx's node that imagesToKeep doesn't keep, and
-// marks their deployments' images pruned. Images still in use are skipped.
+// marks their deployments' images pruned: services' builds, tarmac/<workspace>/<service>
+// (registry_scope.go). Images still in use are skipped.
 func (s *server) pruneImagesOn(ctx context.Context) (int, error) {
-	out, err := dockerOutput(ctx, "images", "--format", "{{.Repository}}:{{.Tag}}", "--filter", "reference=tarmac/svc_*")
+	out, err := dockerOutput(ctx, "images", "--format", "{{.Repository}}:{{.Tag}}", "--filter", "reference=tarmac/*/svc_*")
 	if err != nil || out == "" {
 		return 0, err
 	}

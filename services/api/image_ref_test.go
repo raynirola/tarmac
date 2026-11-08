@@ -59,6 +59,9 @@ func TestNormaliseImageRef(t *testing.T) {
 		{"index.docker.io/tarmac/svc_0a1b2c3d4e:1122334455", ""},
 		{"ghcr.io/tarmac/svc_x:y", ""},
 		{"tarmac/postgres-walg:17-v3", ""},
+		{"tarmac/ws_0a1b2c3d4e/svc_0a1b2c3d4e:dep_1", ""},
+		{"docker.io/tarmac/ws_0a1b2c3d4e/svc_0a1b2c3d4e:dep_1", ""},
+		{"127.0.0.1:5050/tarmac/ws_0a1b2c3d4e/svc_0a1b2c3d4e:dep_1", ""},
 
 		// Image IDs and ID prefixes.
 		{"3f2a", ""},
@@ -179,17 +182,22 @@ func TestCheckRegistryHost(t *testing.T) {
 // TestCheckServiceImage checks a deployment can only reuse its own service's builds,
 // or registry images a user could deploy.
 func TestCheckServiceImage(t *testing.T) {
-	svc := Service{ID: "svc_0a1b2c3d4e", Name: "web"}
+	svc := Service{ID: "svc_0a1b2c3d4e", Name: "web", env: Environment{project: Project{WorkspaceID: "ws_5566778899"}}}
 	for image, ok := range map[string]bool{
-		"tarmac/svc_0a1b2c3d4e:1122334455":           true,
-		"tarmac/svc_ffffffffff:1122334455":           false,
-		"tarmac/svc_0a1b2c3d4ef:1122334455":          false,
-		"tarmac/postgres-walg:17":                    false,
-		"docker.io/library/nginx:1.27":               true,
-		"nginx:1.27":                                 true,
-		"docker.io/tarmac/svc_0a1b2c3d4e:1122334455": false,
-		"127.0.0.1:5050/tarmac/svc_ffffffffff:1":     false,
-		"3f2a":                                       false,
+		"tarmac/ws_5566778899/svc_0a1b2c3d4e:1122334455":     true,
+		"tarmac/ws_ffffffffff/svc_0a1b2c3d4e:1122334455":     false,
+		"tarmac/ws_5566778899/svc_ffffffffff:1122334455":     false,
+		"docker.io/tarmac/ws_5566778899/svc_0a1b2c3d4e:1":    false,
+		"127.0.0.1:5050/tarmac/ws_5566778899/svc_0a1b2c3d4e": false,
+		"tarmac/svc_0a1b2c3d4e:1122334455":                   false,
+		"tarmac/svc_ffffffffff:1122334455":                   false,
+		"tarmac/svc_0a1b2c3d4ef:1122334455":                  false,
+		"tarmac/postgres-walg:17":                            false,
+		"docker.io/library/nginx:1.27":                       true,
+		"nginx:1.27":                                         true,
+		"docker.io/tarmac/svc_0a1b2c3d4e:1122334455":         false,
+		"127.0.0.1:5050/tarmac/svc_ffffffffff:1":             false,
+		"3f2a":                                               false,
 	} {
 		if err := checkServiceImage(svc, image); (err == nil) != ok {
 			t.Errorf("checkServiceImage(%q) = %v, want ok=%v", image, err, ok)

@@ -137,6 +137,3 @@ func engineVolume(svc Service) string {
 func appContainer(svc Service, deployment string) string {
 	return "tarmac-" + svc.ID + "-" + deployment
 }
-
-// imageName is the image a deployment of svc builds.
-func imageName(svc Service, deployment string) string { return "tarmac/" + svc.ID + ":" + deployment }

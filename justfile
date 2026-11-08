@@ -75,9 +75,16 @@ vm-down:
 vm-ssh *args:
     colima ssh -p {{vm}} -- {{args}}
 
-# Start backing services (Postgres, NATS, ClickHouse, Valkey, registry, S3)
+# Start backing services (Postgres, NATS, ClickHouse, Valkey, registry, S3). First makes
+# the registry's token signing key and certificate if they're missing (the registry
+# trusts the certificate), restarting the registry when the certificate is new.
 up:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    made=$(go run ./services/api registry-key)
+    [ -z "$made" ] || echo "$made"
     docker compose up -d --wait
+    [ -z "$made" ] || docker compose restart registry
 
 down:
     docker compose down
