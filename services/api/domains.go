@@ -78,20 +78,22 @@ type domainPolicy struct {
 	reserved   []string // platform hostnames, each with every name under it
 }
 
-// localDev reports whether this is a local setup, where apps are served on *.localhost.
+// localDev reports whether this is a local setup, where apps are served on *.localhost
+// (this computer) or under a .local name (the local network, e.g. tarmac.local).
 func (p domainPolicy) localDev() bool {
-	return under(p.appsDomain, "localhost")
+	return under(p.appsDomain, "localhost") || under(p.appsDomain, "local")
 }
 
-// check refuses reserved and private names. local is true for a <name>.localhost name
-// in a local setup, which needs no proof of ownership.
+// check refuses reserved and private names. local is true for a <name>.localhost or
+// <name>.local name in a local setup, which needs no proof of ownership (the edge
+// announces .local ones on the network).
 func (p domainPolicy) check(host string) (local bool, err error) {
-	if under(host, "localhost") {
+	if tld := host[strings.LastIndexByte(host, '.')+1:]; tld == "localhost" || tld == "local" && p.localDev() {
 		if !p.localDev() {
 			return false, badRequestf("%s only works on your own computer; use a domain you own", host)
 		}
 		if strings.Count(host, ".") != 1 {
-			return false, badRequestf("use a name like shop.localhost, with one part before .localhost")
+			return false, badRequestf("use a name like shop.%s, with one part before .%s", tld, tld)
 		}
 		local = true
 	}
@@ -103,7 +105,7 @@ func (p domainPolicy) check(host string) (local bool, err error) {
 			return false, badRequestf("%s is reserved", host)
 		}
 	}
-	if privateTLDs[host[strings.LastIndexByte(host, '.')+1:]] {
+	if !local && privateTLDs[host[strings.LastIndexByte(host, '.')+1:]] {
 		return false, badRequestf("%s isn't a public hostname; use a domain you own", host)
 	}
 	return local, nil

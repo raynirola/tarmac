@@ -65,6 +65,26 @@ func TestDomainPolicyLocal(t *testing.T) {
 	}
 }
 
+// TestDomainPolicyLAN checks a local-network setup (APPS_DOMAIN=tarmac.local):
+// <name>.local and <name>.localhost need no proof, but not the dashboard's own name,
+// names under the apps domain, or nested ones; real names still need proof.
+func TestDomainPolicyLAN(t *testing.T) {
+	p := domainPolicy{appsDomain: "tarmac.local", reserved: []string{"tarmac.local"}}
+	for host, want := range map[string]string{
+		"shop.local": "local", "shop.localhost": "local", "www.example.com": "proof",
+		"tarmac.local": "refused", "web.tarmac.local": "refused", "a.shop.local": "refused", "db.internal": "refused",
+	} {
+		local, err := p.check(host)
+		got := map[bool]string{true: "local", false: "proof"}[local]
+		if err != nil {
+			got = "refused"
+		}
+		if got != want {
+			t.Errorf("check(%q) = %s (%v); want %s", host, got, err, want)
+		}
+	}
+}
+
 // TestPlatformHosts checks that the dashboard's names are reserved, but not localhost
 // or IP addresses (which would reserve every *.localhost name).
 func TestPlatformHosts(t *testing.T) {

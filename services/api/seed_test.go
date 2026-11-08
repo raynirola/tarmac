@@ -116,7 +116,7 @@ func TestSeedPlanFeatures(t *testing.T) {
 			}
 			if s.Domain != "" {
 				domains++
-				if _, err := (domainPolicy{appsDomain: "localhost"}).check(s.Domain); err != nil {
+				if _, err := (domainPolicy{appsDomain: "tarmac.local", reserved: []string{"tarmac.local"}}).check(s.Domain); err != nil {
 					t.Errorf("%s: domain %s: %v", s.Name, s.Domain, err)
 				}
 			}

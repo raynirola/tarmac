@@ -122,6 +122,17 @@ func (sd *seeder) deploy(j deployJob) {
 			sd.follow(j, *svc.Latest)
 			return
 		}
+		if svc.Latest != nil && svc.Latest.Status == statusAwaiting {
+			// A deploy made in a protected environment: approve it, as its owner would.
+			var d Deployment
+			if err := j.c.call(http.MethodPost, "/v1/deployments/"+svc.Latest.ID+"/approve", nil, &d); err != nil {
+				sd.failf("%s: approving %s's deploy %s: %v", j.envRef, j.plan.Name, svc.Latest.ID, err)
+				return
+			}
+			sd.logf("%s: approved %s's deploy %s", j.envRef, j.plan.Name, d.ID)
+			sd.follow(j, d)
+			return
+		}
 		sd.logf("%s: %s is %s; not deploying it again", j.envRef, j.plan.Name, why)
 		return
 	}

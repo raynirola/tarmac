@@ -143,7 +143,7 @@ func acmeStorefront() projectPlan {
 					{Name: "media", Engine: "seaweedfs"},
 				},
 				Services: []servicePlan{
-					{Name: "web", Type: typeApp, Example: "node-db", Sleep: true, Domain: "acme-shop.localhost",
+					{Name: "web", Type: typeApp, Example: "node-db", Sleep: true, Domain: "acme-shop.local",
 						Alert: &alertPlan{Metric: "latency_p95", Threshold: 800, WindowMinutes: 5}},
 					{Name: "api", Type: typeApp, Example: "go-hello", Sleep: true,
 						Vars: map[string]string{"MEDIA_BUCKET": "${{media.AWS_BUCKET}}", "ORDERS_DB": "${{db.DATABASE_URL}}"}},
@@ -379,6 +379,12 @@ func deployDecision(svc Service) (deploy bool, why string) {
 		return false, "awaiting approval"
 	}
 	return true, ""
+}
+
+// engineFailed reports whether e has a service named name that failed.
+func engineFailed(e Environment, name string) bool {
+	svc, ok := findService(e, name)
+	return ok && svc.Status == svcFailed
 }
 
 // hasDomain reports whether svc already has host, served or pending.
