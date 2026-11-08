@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// TestServiceCredentialProblems checks the old shipped settings are each refused, and
+// TestServiceCredentialProblems checks settings without passwords are each refused, and
 // generated ones pass.
 func TestServiceCredentialProblems(t *testing.T) {
 	good := map[string]string{
@@ -29,14 +29,14 @@ func TestServiceCredentialProblems(t *testing.T) {
 		t.Errorf("generated settings refused: %v", p)
 	}
 	for _, c := range []struct{ key, value string }{
-		{"DATABASE_URL", "postgres://tarmac:tarmac@localhost:5432/tarmac"},
+		{"DATABASE_URL", "postgres://tarmac@localhost:5432/tarmac"},
 		{"DATABASE_URL", ""}, // the default
 		{"DATABASE_URL", "host=localhost user=tarmac dbname=tarmac"},
 		{"NATS_URL", "nats://localhost:4222"},
 		{"NATS_URL", ""},
 		{"NATS_URL", "nats://tarmac:a1b2c3@one:4222,nats://two:4222"},
-		{"NATS_URL", "nats://tarmac@localhost:4222"}, // the old password as a token
-		{"CLICKHOUSE_URL", "http://tarmac:tarmac@localhost:8123/?database=tarmac"},
+		{"NATS_URL", "nats://tarmac:@localhost:4222"},
+		{"CLICKHOUSE_URL", "http://tarmac@localhost:8123/?database=tarmac"},
 		{"CLICKHOUSE_URL", ""},
 		{"VALKEY_URL", "redis://localhost:6379"},
 	} {

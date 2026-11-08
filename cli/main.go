@@ -164,7 +164,7 @@ func decode(resp *http.Response, v any) error {
 	if v == nil {
 		return nil
 	}
-	// An empty body (204, or an older server's reply) leaves v as it was.
+	// An empty body (204) leaves v as it was.
 	if err := json.NewDecoder(resp.Body).Decode(v); err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}

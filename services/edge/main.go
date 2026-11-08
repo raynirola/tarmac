@@ -348,8 +348,7 @@ func checkNATSCredentials(urls string, getenv func(string) string) error {
 }
 
 // natsCredentialed reports whether every server in a NATS URL list carries credentials:
-// a user and password, or a token as the user, other than the password tarmac used to
-// ship with.
+// a user and password, or a token as the user.
 func natsCredentialed(urls string) bool {
 	for _, raw := range strings.Split(urls, ",") {
 		u, err := url.Parse(strings.TrimSpace(raw))
@@ -360,7 +359,7 @@ func natsCredentialed(urls string) bool {
 		if !ok {
 			secret = u.User.Username() // a token
 		}
-		if secret == "" || secret == "tarmac" {
+		if secret == "" {
 			return false
 		}
 	}

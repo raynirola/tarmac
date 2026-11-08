@@ -1,6 +1,6 @@
-// Removing the secrets that previews of protected environments copied from their base:
-// once, for previews made before previews stopped copying them (github_preview.go), and
-// again whenever an environment becomes protected, for its existing previews. The
+// Removing the secrets that previews of protected environments copied from their base
+// while it wasn't protected: whenever an environment becomes protected, for its
+// previews (previews of a protected one never get them, github_preview.go). The
 // variables go, and so do their values, and those of the project's shared secrets (which
 // previews of protected environments don't get either), everywhere a deployment of the
 // preview recorded them: the configs that wakes, scale-ups, job runs and rollbacks

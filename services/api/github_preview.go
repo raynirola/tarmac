@@ -4,8 +4,8 @@
 // pull request lists the previews. Pull requests from forks don't get previews, since a
 // preview inherits the project's variables. A preview of a protected environment gets
 // its variables except the secret ones, and its deployments wait for an admin's
-// approval like the protected environment's own (approvals.go). Previews made before
-// that holding copies of their base's secrets lose them once, at start-up
+// approval like the protected environment's own (approvals.go). Previews made while
+// their base wasn't protected lose the copies of its secrets once it is
 // (dropPreviewSecrets, github_preview_secrets.go).
 
 package main

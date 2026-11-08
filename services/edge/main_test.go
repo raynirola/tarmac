@@ -90,8 +90,8 @@ func TestServeFailsOver(t *testing.T) {
 	}
 }
 
-// TestCheckNATSCredentials checks the edge refuses NATS without credentials (or with the
-// old shipped password) unless insecure services are allowed, and takes the API's.
+// TestCheckNATSCredentials checks the edge refuses NATS without credentials unless
+// insecure services are allowed, and takes the API's.
 func TestCheckNATSCredentials(t *testing.T) {
 	none := func(string) string { return "" }
 	allow := func(k string) string {
@@ -106,7 +106,7 @@ func TestCheckNATSCredentials(t *testing.T) {
 			t.Errorf("%s refused: %v", u, err)
 		}
 	}
-	for _, u := range []string{"nats://127.0.0.1:4222", "nats://tarmac:tarmac@localhost:4222", "nats://tarmac@localhost:4222",
+	for _, u := range []string{"nats://127.0.0.1:4222", "nats://tarmac:@localhost:4222",
 		"nats://u:p1@one:4222,nats://two:4222"} {
 		if err := checkNATSCredentials(u, none); err == nil {
 			t.Errorf("%s accepted", u)

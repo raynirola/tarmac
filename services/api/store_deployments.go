@@ -40,7 +40,6 @@ func (s *server) scanDeployment(row pgx.Row) (Deployment, error) {
 	d.ConfigVars = slices.Sorted(maps.Keys(d.Config.Variables))
 	d.HasSource = d.SourceKey != ""
 	d.StartCmd, d.PreDeploy = d.Config.StartCommand, d.Config.PreDeploy
-	d.Error = redactStored(d.Error) // recorded before errors were made public when written
 	return d, notFound(err)
 }
 

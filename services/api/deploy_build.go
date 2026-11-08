@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"maps"
 	"os"
 	"os/exec"
@@ -276,31 +275,8 @@ func writePrivate(path, v string) error {
 
 // clearBuildSecrets removes secret files builds left behind when the API stopped in
 // the middle of one; it runs at start-up, before any build, and fails if they can't
-// go. It also clears the directories earlier versions wrote them to, in the system's
-// temporary directory (clearLegacyBuildSecrets), which only logs what it can't remove:
-// another local user may own one there, and that mustn't keep the API from starting.
-func clearBuildSecrets() error {
-	if err := os.RemoveAll(buildSecretsDir()); err != nil {
-		return err
-	}
-	clearLegacyBuildSecrets()
-	return nil
-}
-
-// clearLegacyBuildSecrets removes what it can of the directories earlier versions
-// wrote builds' secret files to, logging what it can't.
-func clearLegacyBuildSecrets() {
-	old, _ := filepath.Glob(filepath.Join(os.TempDir(), legacyBuildSecrets))
-	for _, dir := range old {
-		if err := os.RemoveAll(dir); err != nil {
-			slog.Warn("removing an earlier version's build secrets", "dir", dir, "err", err)
-		}
-	}
-}
-
-// legacyBuildSecrets matches the directories, in the system's temporary directory,
-// where earlier versions wrote builds' secret files.
-const legacyBuildSecrets = "tarmac-build-secrets-*"
+// go.
+func clearBuildSecrets() error { return os.RemoveAll(buildSecretsDir()) }
 
 // secretSpec is buildx's --secret value for the secret id read from source (env or
 // src) ref. buildx reads it as one CSV record, so the fields are quoted where they

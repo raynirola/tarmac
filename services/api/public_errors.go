@@ -97,15 +97,6 @@ func faultSummary(msg string) string {
 	return strings.TrimSpace(msg)
 }
 
-// redactStored hides internal detail in an error recorded before messages were made
-// public at write time. It logs nothing: the original is already in the server log.
-func redactStored(msg string) string {
-	if !looksInternal(msg) {
-		return msg
-	}
-	return platformFaultText("")
-}
-
 // redactLog hides internal detail in a deployment's log as it's shown: a line that
 // carries some is replaced with the plain message, keeping its "==> " step marker.
 func redactLog(log string) string {

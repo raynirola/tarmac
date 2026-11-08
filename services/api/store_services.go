@@ -52,7 +52,6 @@ func scanService(row pgx.Row, extra ...any) (Service, error) {
 			return svc, err
 		}
 	}
-	svc.Error = redactStored(svc.Error) // recorded before errors were made public when written
 	return svc, nil
 }
 

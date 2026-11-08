@@ -69,7 +69,7 @@ func runtimeFromInfo(path string) string {
 }
 
 // guessRuntime recognizes what an image runs from its environment and command: for
-// builds from before runtimes were recorded, and Dockerfiles.
+// Dockerfile builds and deployed images, which record no runtime.
 func guessRuntime(ctx context.Context, image string) string {
 	c, err := runner.ImageConfig(ctx, image)
 	if err != nil {
@@ -122,8 +122,8 @@ func guessRuntime(ctx context.Context, image string) string {
 	return "docker"
 }
 
-// serviceRuntime is what an app's latest build runs. Builds from before this was
-// recorded are recognized from their image once, and the answer kept.
+// serviceRuntime is what an app's latest build runs. One that recorded none is
+// recognized from its image once, and the answer kept.
 func (s *server) serviceRuntime(ctx context.Context, svc Service) string {
 	var id, runtime, image string
 	err := s.db.QueryRow(ctx, `SELECT id, runtime, COALESCE(image, '') FROM deployments WHERE service_id = $1 AND image IS NOT NULL

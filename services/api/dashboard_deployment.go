@@ -1,5 +1,6 @@
 // The deployment and job run pages, under their service, with their logs: a
-// deployment's split into its build and deploy phases. Older links to them redirect.
+// deployment's split into its build and deploy phases. Their short links (/deployments/{id},
+// /runs/{id}: the CLI's, notifications', commit statuses') redirect there.
 
 package main
 
@@ -54,7 +55,7 @@ func (s *server) pageScoped(w http.ResponseWriter, r *http.Request) {
 	s.showRun(w, r, run)
 }
 
-// pageDeployment and pageRun keep older links (notifications, commit statuses) working.
+// pageDeployment redirects a deployment's short link to its page under its service.
 func (s *server) pageDeployment(w http.ResponseWriter, r *http.Request) {
 	d, err := s.getDeployment(r.Context(), r.PathValue("id"))
 	if errors.Is(err, errNotFound) {
@@ -102,8 +103,8 @@ func (s *server) showDeployment(w http.ResponseWriter, r *http.Request, d Deploy
 }
 
 // deployStarted matches the first line of a deployment's deploy phase: the marker written
-// once the image is ready, or, in logs from before it, the first step that only deploys do.
-var deployStarted = regexp.MustCompile(`(?m)^==> (deploying |reusing image |restoring image |copying |copied the image |pulling |running pre-deploy|the service has volumes|starting (app|worker|cron) |scheduled job ready)`)
+// once the image is ready (deploy_stages.go).
+var deployStarted = regexp.MustCompile(`(?m)^==> deploying image `)
 
 // buildStarted matches a log that built something.
 var buildStarted = regexp.MustCompile(`(?m)^==> (building|no Dockerfile found)`)
@@ -133,7 +134,7 @@ func splitDeployLog(log string) (build, deploy string) {
 	return log, ""
 }
 
-// pageRun redirects a job run's older link to its page under its service.
+// pageRun redirects a job run's short link to its page under its service.
 func (s *server) pageRun(w http.ResponseWriter, r *http.Request) {
 	run, err := s.getRun(r.Context(), r.PathValue("id"))
 	if errors.Is(err, errNotFound) {

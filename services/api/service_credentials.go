@@ -1,10 +1,9 @@
-// Credentials of the platform's backing services: Postgres, NATS, ClickHouse, Valkey and
-// the image registry each need a password of their own (scripts/env-keys.sh generates
+// Credentials of the platform's backing services: Postgres, NATS, ClickHouse and Valkey
+// each need a password of their own (scripts/env-keys.sh generates
 // them into .env; compose.yaml gives them to the services, and the URLs carry them to
 // the API and the edge router). Their ports are on the VM's loopback, which more than
-// the platform can reach, so the API won't start while one of them is open or still has
-// the password tarmac used to ship with, unless PLATFORM_ALLOW_INSECURE=true says this
-// is a development setup that accepts it.
+// the platform can reach, so the API won't start while one of them is open, unless
+// PLATFORM_ALLOW_INSECURE=true says this is a development setup that accepts it.
 
 package main
 
@@ -19,16 +18,11 @@ import (
 )
 
 // Where the platform's services are when the environment doesn't say: compose.yaml's
-// ports, with the credentials it used to ship with (refused unless insecure services
-// are allowed).
+// ports, without passwords (refused unless insecure services are allowed).
 const (
-	defaultDatabaseURL   = "postgres://tarmac:tarmac@localhost:5432/tarmac"
-	defaultClickHouseURL = "http://tarmac:tarmac@localhost:8123/?database=tarmac"
+	defaultDatabaseURL   = "postgres://tarmac@localhost:5432/tarmac"
+	defaultClickHouseURL = "http://tarmac@localhost:8123/?database=tarmac"
 )
-
-// weakPassword reports whether a service password is none at all, or the one tarmac's
-// compose.yaml and .env.example used to ship with.
-func weakPassword(p string) bool { return p == "" || p == "tarmac" }
 
 // urlPassword is the password in a URL's user info ("" without one).
 func urlPassword(raw string) string {
@@ -66,7 +60,7 @@ func natsCredentialed(urls string) bool {
 		if !ok {
 			secret = u.User.Username() // a token
 		}
-		if weakPassword(secret) {
+		if secret == "" {
 			return false
 		}
 	}
@@ -74,21 +68,21 @@ func natsCredentialed(urls string) bool {
 }
 
 // serviceCredentialProblems names each backing service that getenv's settings leave
-// open or on the old shipped password. Valkey is checked only when VALKEY_URL is set,
+// open. Valkey is checked only when VALKEY_URL is set,
 // since the platform itself doesn't use it.
 func serviceCredentialProblems(getenv func(string) string) []string {
 	or := func(key, fallback string) string { return cmpOr(getenv(key), fallback) }
 	var problems []string
-	if weakPassword(dsnPassword(or("DATABASE_URL", defaultDatabaseURL))) {
-		problems = append(problems, "DATABASE_URL has no password, or the old default one")
+	if dsnPassword(or("DATABASE_URL", defaultDatabaseURL)) == "" {
+		problems = append(problems, "DATABASE_URL has no password")
 	}
 	if !natsCredentialed(or("NATS_URL", nats.DefaultURL)) {
 		problems = append(problems, "NATS_URL has no credentials")
 	}
-	if weakPassword(urlPassword(or("CLICKHOUSE_URL", defaultClickHouseURL))) {
-		problems = append(problems, "CLICKHOUSE_URL has no password, or the old default one")
+	if urlPassword(or("CLICKHOUSE_URL", defaultClickHouseURL)) == "" {
+		problems = append(problems, "CLICKHOUSE_URL has no password")
 	}
-	if v := getenv("VALKEY_URL"); v != "" && weakPassword(urlPassword(v)) {
+	if v := getenv("VALKEY_URL"); v != "" && urlPassword(v) == "" {
 		problems = append(problems, "VALKEY_URL has no password")
 	}
 	return problems
@@ -113,5 +107,5 @@ func checkServiceCredentials() error {
 		return nil
 	}
 	return errors.New(strings.Join(problems, "; ") + ". Run `bash scripts/env-keys.sh .env` (part of `just bootstrap`) to generate them, " +
-		"then follow \"Service passwords\" in README.md for an existing install; PLATFORM_ALLOW_INSECURE=true runs without, for development only")
+		"PLATFORM_ALLOW_INSECURE=true runs without, for development only")
 }

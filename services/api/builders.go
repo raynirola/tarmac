@@ -576,8 +576,7 @@ func builderNetworkArgs() []string {
 
 // pruneBuilders stops builders no build runs on (they stop as their builds end, but one
 // may be left running by a restart), removes those unused for builderRetention,
-// including any left from when builders were per workspace, and each workspace's least
-// recently used beyond buildersPerWorkspace. A builder a build is running on is left
+// and each workspace's least recently used beyond buildersPerWorkspace. A builder a build is running on is left
 // alone. Each builder's cache is capped as its builds end (idleBuilder); one left
 // running (by a restart mid-build, or a cap that ran out of time) is capped here before
 // it's stopped, while stopped builders aren't started again just to prune them.
@@ -622,15 +621,11 @@ func pruneIdleBuilder(ctx context.Context, name string, now time.Time) bool {
 }
 
 // builderExpired says a builder has gone builderRetention without starting a build, by
-// its marker's time (ensureBuilder; no marker counts as unused), or isn't an
-// environment's (a workspace-wide builder from before, which no build uses any more).
+// its marker's time (ensureBuilder; no marker counts as unused).
 // One that started a build since the API started is kept for the retention either way.
 func builderExpired(name string, now time.Time) bool {
 	if last, ok := builderUsed.Load(name); ok && now.Sub(last.(time.Time)) < builderRetention {
 		return false
-	}
-	if !strings.Contains(name, "-env-") {
-		return true
 	}
 	info, err := os.Stat(builderMarker(name))
 	return err != nil || now.Sub(info.ModTime()) > builderRetention

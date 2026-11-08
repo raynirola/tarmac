@@ -281,46 +281,6 @@ func TestHeldBuilderCounts(t *testing.T) {
 	}
 }
 
-// TestClearLegacyBuildSecrets removes, at start-up, the secret files earlier versions
-// left in the system's temporary directory, and nothing else there.
-func TestClearLegacyBuildSecrets(t *testing.T) {
-	tmp := t.TempDir()
-	t.Setenv("TMPDIR", tmp)
-	old := dataDir
-	dataDir = t.TempDir()
-	defer func() { dataDir = old }()
-	leftover, other := filepath.Join(tmp, "tarmac-build-secrets-123"), filepath.Join(tmp, "unrelated")
-	os.MkdirAll(leftover, 0o700)
-	os.WriteFile(filepath.Join(leftover, "SECRET"), []byte("x"), 0o600)
-	os.MkdirAll(other, 0o700)
-	if err := clearBuildSecrets(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(leftover); !os.IsNotExist(err) {
-		t.Errorf("an earlier version's secret files were kept: %v", err)
-	}
-	if _, err := os.Stat(other); err != nil {
-		t.Errorf("something else in the temporary directory went: %v", err)
-	}
-	// One the API can't remove (another user's, in a shared /tmp) is only logged: the
-	// API still starts, and its own leftovers still go.
-	if os.Geteuid() == 0 {
-		return // root removes it anyway
-	}
-	stuck := filepath.Join(tmp, "tarmac-build-secrets-456")
-	os.MkdirAll(stuck, 0o700)
-	os.WriteFile(filepath.Join(stuck, "SECRET"), []byte("x"), 0o600)
-	os.Chmod(stuck, 0o500)
-	defer os.Chmod(stuck, 0o700)
-	os.MkdirAll(buildSecretsDir(), 0o700)
-	if err := clearBuildSecrets(); err != nil {
-		t.Errorf("an earlier version's directory it can't remove stopped start-up: %v", err)
-	}
-	if _, err := os.Stat(buildSecretsDir()); !os.IsNotExist(err) {
-		t.Errorf("the API's own leftover build secrets were kept: %v", err)
-	}
-}
-
 // relayRuntime stands in for the runtime's List: a registry relay runs once docker
 // was asked to run one. It answers slowly, so concurrent callers overlap.
 type relayRuntime struct {

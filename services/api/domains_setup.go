@@ -1,8 +1,8 @@
 // Custom domains at start-up: which resolvers check TXT challenges, and removing the
-// custom domains that take another app's generated hostname. Those were added before
-// generated names were reserved, and the 026 migration kept <name>.localhost ones
-// verified, so one could be another app's generated domain, or sit under another
-// workspace's (and set cookies for it).
+// custom domains that take another app's generated hostname, or sit under another
+// workspace's (and could set cookies for it). Adding a domain refuses both, but an app
+// made, or a generated domain changed, at the same moment can still meet one, so the
+// domain checks remove them too.
 
 package main
 

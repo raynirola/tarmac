@@ -128,9 +128,6 @@ func TestMaskAlertHooks(t *testing.T) {
 
 func TestLogFile(t *testing.T) {
 	for _, c := range []struct{ kind, id, want string }{
-		{logDeploy, "0123456789", "d/logs/0123456789.log"},
-		{logOp, "0123456789", "d/logs/0123456789.log"},
-		{logRun, "0123456789", "d/logs/run-0123456789.log"},
 		{logDeploy, "0123456789abcdef01234567", "d/logs/deploy/0123456789abcdef01234567.log"},
 		{logOp, "0123456789abcdef01234567", "d/logs/op/0123456789abcdef01234567.log"},
 		{logRun, "0123456789abcdef01234567", "d/logs/run/0123456789abcdef01234567.log"},
@@ -139,7 +136,7 @@ func TestLogFile(t *testing.T) {
 			t.Errorf("logFile(%s, %s) = %s, want %s", c.kind, c.id, got, c.want)
 		}
 	}
-	if id := newLogID(); len(id) != 24 || len(id) == legacyIDLen || id == newLogID() {
+	if id := newLogID(); len(id) != 24 || id == newLogID() {
 		t.Errorf("newLogID() = %q", id)
 	}
 }
@@ -179,24 +176,20 @@ func TestParseLogRetention(t *testing.T) {
 
 func TestListLogs(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{"0123456789.log", "run-abcdef0123.log", "notes.txt"} {
+	for _, name := range []string{"0123456789abcdef01234567.log", "abcdef0123456789abcdef01.log", "notes.txt"} {
 		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
 	os.Mkdir(filepath.Join(dir, logDeploy), 0o755)
 	got := map[string]bool{}
-	for _, e := range listLogs(dir, "") {
+	for _, e := range listLogs(dir) {
 		got[e.id] = true
 	}
-	if len(got) != 2 || !got["0123456789"] || !got["run-abcdef0123"] {
-		t.Errorf("listLogs(dir, \"\") ids = %v", got)
+	if len(got) != 2 || !got["0123456789abcdef01234567"] || !got["abcdef0123456789abcdef01"] {
+		t.Errorf("listLogs(dir) ids = %v", got)
 	}
-	runs := listLogs(dir, "run-")
-	if len(runs) != 1 || runs[0].id != "abcdef0123" {
-		t.Errorf("listLogs(dir, \"run-\") = %v", runs)
-	}
-	if listLogs(filepath.Join(dir, "missing"), "") != nil {
+	if listLogs(filepath.Join(dir, "missing")) != nil {
 		t.Error("a missing directory has logs")
 	}
 }

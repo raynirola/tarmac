@@ -454,9 +454,7 @@ func nodesCmd(args []string) error {
 			mem, cpus = fmt.Sprintf("%.1f GB", float64(n.MemoryMB)/1024), fmt.Sprint(n.CPUs)
 		}
 		isolated := "yes"
-		if n.NetworkPolicy == "" { // an older API
-			isolated = "-"
-		} else if n.NetworkPolicy != "ok" {
+		if n.NetworkPolicy != "ok" {
 			isolated = "no"
 			notes = append(notes, fmt.Sprintf("%s: network policy %s", n.ID, n.NetworkPolicy))
 		}

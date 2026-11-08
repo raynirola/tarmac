@@ -1,9 +1,7 @@
 // Log files of deployments, database operations and job runs, under DATA_DIR/logs.
 //
 // Each kind has its own directory (logs/deploy, logs/op, logs/run), keyed by the
-// record's ID, which for records made since is newLogID's 96 bits. Logs of older
-// records, with 10-character IDs, stay where they were (logs/<id>.log and
-// logs/run-<id>.log) and are still read there. A sweep deletes the logs whose record is
+// record's ID, newLogID's 96 bits. A sweep deletes the logs whose record is
 // gone (with its service, environment, project or workspace) and those older than
 // LOG_RETENTION, except a live or unfinished deployment's, and then a workspace's
 // oldest past LOG_WORKSPACE_MAX in all.
@@ -33,10 +31,6 @@ const (
 	logRun    = "run"    // a job run
 )
 
-// legacyIDLen is the length of the IDs newID makes, which records with logs had
-// before newLogID.
-const legacyIDLen = 10
-
 // logSweepEvery is how often old and orphaned logs, and those past their workspace's
 // quota, are deleted.
 const logSweepEvery = 10 * time.Minute
@@ -55,12 +49,6 @@ func newLogID() string {
 
 // logFile is where the log of kind for record id is kept under dataDir.
 func logFile(dataDir, kind, id string) string {
-	if len(id) == legacyIDLen {
-		if kind == logRun {
-			return filepath.Join(dataDir, "logs", "run-"+id+".log")
-		}
-		return filepath.Join(dataDir, "logs", id+".log")
-	}
 	return filepath.Join(dataDir, "logs", kind, id+".log")
 }
 
@@ -154,30 +142,21 @@ func (s *server) runLogSweeper() {
 	}
 }
 
-// sweepLogs deletes the logs expiredLog picks, in each kind's directory and among the
-// older logs at the top of logs/, and then those overQuota picks of the rest.
+// sweepLogs deletes the logs expiredLog picks, in each kind's directory, and then
+// those overQuota picks of the rest.
 func (s *server) sweepLogs(ctx context.Context) {
 	root := filepath.Join(s.dataDir, "logs")
 	var kept []keptLog
 	for _, kind := range []string{logDeploy, logOp, logRun} {
-		kept = append(kept, s.sweepLogEntries(ctx, kind, listLogs(filepath.Join(root, kind), ""))...)
+		kept = append(kept, s.sweepLogEntries(ctx, kind, listLogs(filepath.Join(root, kind)))...)
 	}
-	kept = append(kept, s.sweepLogEntries(ctx, logRun, listLogs(root, "run-"))...)
-	var older []logEntry // deployments' and operations' logs shared a namespace
-	for _, e := range listLogs(root, "") {
-		if !strings.HasPrefix(e.id, "run-") {
-			older = append(older, e)
-		}
-	}
-	kept = append(kept, s.sweepLogEntries(ctx, "", older)...)
 	for _, e := range overQuota(kept, logWorkspaceMax()) {
 		removeLog(e.path)
 	}
 }
 
-// listLogs lists the .log files directly in dir whose names start with prefix, with
-// their IDs (the name less prefix and .log).
-func listLogs(dir, prefix string) []logEntry {
+// listLogs lists the .log files directly in dir, with their IDs (the name less .log).
+func listLogs(dir string) []logEntry {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if !os.IsNotExist(err) {
@@ -188,21 +167,20 @@ func listLogs(dir, prefix string) []logEntry {
 	var out []logEntry
 	for _, de := range entries {
 		name := de.Name()
-		if !de.Type().IsRegular() || !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".log") {
+		if !de.Type().IsRegular() || !strings.HasSuffix(name, ".log") {
 			continue
 		}
 		info, err := de.Info()
 		if err != nil {
 			continue
 		}
-		out = append(out, logEntry{path: filepath.Join(dir, name), id: strings.TrimSuffix(strings.TrimPrefix(name, prefix), ".log"),
+		out = append(out, logEntry{path: filepath.Join(dir, name), id: strings.TrimSuffix(name, ".log"),
 			modified: info.ModTime(), size: info.Size()})
 	}
 	return out
 }
 
-// sweepLogEntries deletes the entries of kind ("" for an older log that may be a
-// deployment's or an operation's) that expiredLog picks, looking their records up in
+// sweepLogEntries deletes the entries of kind that expiredLog picks, looking their records up in
 // batches, and returns the rest with their records.
 func (s *server) sweepLogEntries(ctx context.Context, kind string, entries []logEntry) []keptLog {
 	const batch = 1000
@@ -248,8 +226,6 @@ var logRecordsQuery = map[string]string{
 	logDeploy: `SELECT r.id, r.status IN ('live', 'awaiting_approval', 'queued', 'building', 'deploying'), coalesce(p.workspace_id, '') FROM deployments r` + logRecordsWorkspace,
 	logOp:     `SELECT r.id, false, coalesce(p.workspace_id, '') FROM service_ops r` + logRecordsWorkspace,
 	logRun:    `SELECT r.id, false, coalesce(p.workspace_id, '') FROM job_runs r` + logRecordsWorkspace,
-	"": `SELECT r.id, r.status IN ('live', 'awaiting_approval', 'queued', 'building', 'deploying'), coalesce(p.workspace_id, '') FROM deployments r` + logRecordsWorkspace + `
-		UNION ALL SELECT r.id, false, coalesce(p.workspace_id, '') FROM service_ops r` + logRecordsWorkspace,
 }
 
 // logRecords looks up the records of logs of kind with ids.

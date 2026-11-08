@@ -24,9 +24,6 @@ func TestPublicErrors(t *testing.T) {
 	if got := publicError(infraError{errors.New("image copy failed")}); !strings.Contains(got, "tarmac had a problem") {
 		t.Errorf("infra error: %q", got)
 	}
-	if got := redactStored(raw); strings.Contains(got, "node-1") || strings.Contains(got, "ref-") {
-		t.Errorf("stored: %q", got)
-	}
 	log := "==> building image\nok\n==> deploy failed: " + raw + "\n"
 	if got := redactLog(log); strings.Contains(got, "node-1") || !strings.Contains(got, "==> deploy failed: tarmac had a problem") || !strings.Contains(got, "==> building image") {
 		t.Errorf("log: %q", got)
