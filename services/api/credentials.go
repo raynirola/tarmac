@@ -41,18 +41,20 @@ func insertSession(ctx context.Context, db querier, u User, hash string, expires
 	return credentialWritten(tag, err)
 }
 
-// newToken is an API token to store: its ID, name, secret's hash, scope and expiry.
+// newToken is an API token to store: its ID, name, secret's hash, scope and expiry, and
+// when its user proved both factors to get it (nil for a token not made by signing in).
 type newToken struct {
 	ID, Name, Hash string
 	Scope          tokenScope
 	Expires        time.Time
+	VerifiedAt     *time.Time
 }
 
 // insertAPIToken stores API token t for u, if u is still at the epoch it was read at.
 func insertAPIToken(ctx context.Context, db querier, u User, t newToken) error {
-	tag, err := db.Exec(ctx, `INSERT INTO api_tokens (id, user_id, name, token_hash, scope, expires_at)
-		SELECT $1, id, $3, $4, $6, $7 FROM users WHERE id = $2 AND credentials_epoch = $5 FOR SHARE`,
-		t.ID, u.ID, t.Name, t.Hash, u.Epoch, string(t.Scope), t.Expires)
+	tag, err := db.Exec(ctx, `INSERT INTO api_tokens (id, user_id, name, token_hash, scope, expires_at, verified_at)
+		SELECT $1, id, $3, $4, $6, $7, $8 FROM users WHERE id = $2 AND credentials_epoch = $5 FOR SHARE`,
+		t.ID, u.ID, t.Name, t.Hash, u.Epoch, string(t.Scope), t.Expires, t.VerifiedAt)
 	return credentialWritten(tag, err)
 }
 
@@ -73,7 +75,7 @@ func credentialWritten(tag pgconn.CommandTag, err error) error {
 }
 
 // signOutEverywhere moves a user's credentials epoch on, ends their dashboard sessions
-// and revokes their API tokens, all but keepSession (a session's secret) and keepToken
+// and the sign-ins waiting for a second factor, and revokes their API tokens, all but keepSession (a session's secret) and keepToken
 // (a token's ID), when given. It returns the new epoch. The epoch moves first, so the
 // account's row is locked before anything is deleted (see the top of this file).
 func signOutEverywhere(ctx context.Context, db querier, userID, keepSession, keepToken string) (epoch int64, err error) {
@@ -82,6 +84,9 @@ func signOutEverywhere(ctx context.Context, db querier, userID, keepSession, kee
 		return 0, err
 	}
 	if _, err := db.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2`, userID, keepHash(keepSession)); err != nil {
+		return 0, err
+	}
+	if _, err := db.Exec(ctx, `DELETE FROM pending_sign_ins WHERE user_id = $1`, userID); err != nil {
 		return 0, err
 	}
 	_, err = db.Exec(ctx, `DELETE FROM api_tokens WHERE user_id = $1 AND id <> $2`, userID, keepToken)

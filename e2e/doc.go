@@ -15,7 +15,9 @@
 //	E2E_CHAOS=1 just e2e           # also drop the tunnel to the nodes every 2 minutes
 //
 // It reads TARMAC_API_URL (default http://localhost:8080) and signs in like the CLI
-// (TARMAC_TOKEN, else ~/.config/tarmac/credentials.json). Apps are reached through the
+// (TARMAC_TOKEN, else ~/.config/tarmac/credentials.json), or, with E2E_EMAIL and
+// E2E_PASSWORD, signs in itself through the API with a code from E2E_TOTP_SECRET (an
+// account without a second factor enrolls one, and the run logs its key). Apps are reached through the
 // edge at E2E_EDGE (default 127.0.0.1:80). The secrets check samples this machine's
 // process list, so it only runs when the API is on this machine. The volume.full
 // notification goes to a webhook on this machine, which the platform reaches only with

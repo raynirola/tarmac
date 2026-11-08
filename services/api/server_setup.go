@@ -44,6 +44,9 @@ type server struct {
 	keys            *keyring      // encryption at rest (crypto.go)
 	github          *githubApp    // nil unless the GitHub App is configured
 	oauthStates     sync.Map      // nonce → oauthState, deviceSession or identityConfirmation, for GitHub flows
+	relyingParties  sync.Map      // "rpID origin" → *webauthn.WebAuthn (passkeys.go)
+	ceremonies      ceremonyStore // passkey ceremonies between their two requests
+	cliApprovals    cliApprovals  // CLI sign-ins approved in the browser (cli_approval.go)
 	recoveries      sync.Map      // service ID → recovery: databases being restored to a point in time
 	hub             *streamHub    // WebSocket subscribers (realtime.go)
 	live            *liveRegistry // open streams, terminals, shells and tunnels (live.go)

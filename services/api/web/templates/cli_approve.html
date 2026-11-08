@@ -1,0 +1,10 @@
+{{define "content"}}<div class="auth">
+<h1>Sign in the CLI</h1>
+{{if .Approved}}<p class="flash">Approved. Go back to your terminal.</p>
+{{else}}<p class="muted">Enter the code your terminal shows. Only approve a code you just asked for yourself: the CLI gets full access as {{.Email}}.</p>
+{{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+<form method="post" action="/cli/approve">
+  <label>Code<input name="code" value="{{.Code}}" placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" required autofocus></label>
+  <button class="primary">Approve</button>
+</form>{{end}}
+</div>{{end}}

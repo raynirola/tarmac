@@ -49,7 +49,7 @@ var commands = map[string]func([]string) error{
 	"workspaces": workspaceCmd, "members": membersCmd, "join": joinCmd, "tokens": tokensCmd, "audit": auditCmd, "usage": usageCmd,
 	"password": passwordCmd, "verify": verifyCmd, "github": githubCmd, "nodes": nodesCmd, "notify": notifyCmd, "notifications": notifyCmd,
 	"deployments": deployments, "logs": logs, "redeploy": redeploy, "restart": restartCmd, "rollback": rollback, "cancel": cancelCmd,
-	"health": health,
+	"health": health, "operator": operatorCmd,
 }
 
 // main runs the command named by the first argument. It exits 2 for a missing

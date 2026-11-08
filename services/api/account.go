@@ -1,7 +1,7 @@
-// The signed-in user's own settings: their name and password. API tokens and linked
-// GitHub accounts (github_identities.go) are theirs too,
-// and are listed with them on the dashboard's account page (web/account.html); their
-// API is in auth_handlers.go.
+// The signed-in user's own settings: their name and password. API tokens, linked
+// GitHub accounts (github_identities.go) and second factors are theirs too, and are
+// listed with them on the dashboard's account page (web/account.html); their API is in
+// auth_handlers.go, the two-factor pages in dashboard_2fa.go.
 
 package main
 
@@ -10,6 +10,7 @@ import (
 	_ "embed"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -105,9 +106,14 @@ func (s *server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleChangePassword takes {"current_password", "password"}; it signs out every
-// session and revokes every API token except the one the request came with.
+// session and revokes every API token except the one the request came with. It takes a
+// recent sign-in (needRecent).
 func (s *server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	p, _ := principalFrom(r.Context())
+	if err := needRecent(p, time.Now()); err != nil {
+		writeErr(w, err)
+		return
+	}
 	var req struct {
 		Current  string `json:"current_password"`
 		Password string `json:"password"`
@@ -134,7 +140,7 @@ func (s *server) pageAccount(w http.ResponseWriter, r *http.Request) {
 }
 
 // renderAccount renders the account page with data, plus the user's API tokens, linked
-// GitHub accounts and whether they have a password.
+// GitHub accounts, second factors, and whether they have a password.
 func (s *server) renderAccount(w http.ResponseWriter, r *http.Request, data map[string]any) {
 	ctx := r.Context()
 	p, _ := principalFrom(ctx)
@@ -152,6 +158,12 @@ func (s *server) renderAccount(w http.ResponseWriter, r *http.Request, data map[
 		return
 	}
 	data["GitHub"] = s.github != nil
+	if data["Factors"], err = s.factorsOf(ctx, p.User.ID); err != nil {
+		pageErr(w, err)
+		return
+	}
+	_, _, data["PasskeysHere"] = webauthnRP(s.dashboardURL, r)
+	data["Recent"] = needRecent(p, time.Now()) == nil
 	def, most := tokenLifetimes()
 	data["Title"], data["HasPassword"] = "Account", has
 	data["TokenDays"], data["TokenMaxDays"] = int(def.Hours()/24), int(most.Hours()/24)
@@ -166,8 +178,11 @@ func (s *server) actionUpdateProfile(w http.ResponseWriter, r *http.Request) {
 }
 
 // actionChangePassword changes or sets the password from the account page, keeping
-// the current dashboard session and signing out the others.
+// the current dashboard session and signing out the others. It takes a recent sign-in.
 func (s *server) actionChangePassword(w http.ResponseWriter, r *http.Request) {
+	if !s.needRecentPage(w, r) {
+		return
+	}
 	p, _ := principalFrom(r.Context())
 	err := s.changePassword(r.Context(), p.User, r.FormValue("current"), r.FormValue("password"), requestSession(r), "")
 	if err == nil {

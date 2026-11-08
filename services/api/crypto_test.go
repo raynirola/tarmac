@@ -19,7 +19,7 @@ func testKeyring(workspaces ...string) *keyring {
 	for _, ws := range workspaces {
 		key := make([]byte, 32)
 		rand.Read(key)
-		k.deks[ws] = key
+		k.deks[string(workspaceKeys.context(ws))] = key
 	}
 	return k
 }

@@ -2,6 +2,8 @@
 // workspace, and the data key encrypts that workspace's secrets (variable values,
 // database credentials, deployment config snapshots and saved plans, notification and
 // alert webhook URLs) in Postgres, and its backups and source archives in object storage.
+// Each account likewise has a data key of its own for its own secrets (its TOTP
+// secrets), sealed by sealUser.
 //
 // - Master keys come from TARMAC_MASTER_KEYS ("id:base64key,..." with the current one
 //   first), else var/keys/master.key (created on first start, one "id base64key" per
@@ -184,4 +186,43 @@ func (k *keyring) openJSON(ctx context.Context, wsID, kind string, raw []byte, v
 		raw = plain
 	}
 	return json.Unmarshal(raw, v)
+}
+
+// kindTOTP is a sealed account secret: an authenticator app's TOTP secret.
+const kindTOTP = "totp-secret"
+
+// userAAD is an account secret's additional data: its kind and account.
+func userAAD(userID, kind string) []byte { return aadFor("user:"+userID, kind) }
+
+// sealUser encrypts an account's own secret for storage, under the account's data key
+// and bound to the account and kind, in the same stored form as seal.
+func (k *keyring) sealUser(ctx context.Context, userID, kind string, plaintext []byte) (string, error) {
+	key, err := k.userDEK(ctx, userID)
+	if err != nil {
+		return "", err
+	}
+	sealed, err := sealWith(key, plaintext, userAAD(userID, kind))
+	if err != nil {
+		return "", err
+	}
+	return sealedPrefix + base64.RawStdEncoding.EncodeToString(sealed), nil
+}
+
+// openUser decrypts what sealUser stored. Unlike open, it never accepts plaintext:
+// account secrets are always sealed.
+func (k *keyring) openUser(ctx context.Context, userID, kind, stored string) ([]byte, error) {
+	b64, ok := strings.CutPrefix(stored, sealedPrefix)
+	sealed, err := base64.RawStdEncoding.DecodeString(b64)
+	if !ok || err != nil {
+		return nil, fmt.Errorf("encryption: corrupt %s value", kind)
+	}
+	key, err := k.userDEK(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	plain, err := openWith(key, sealed, userAAD(userID, kind))
+	if err != nil {
+		return nil, fmt.Errorf("encryption: can't decrypt a %s value of user %s", kind, userID)
+	}
+	return plain, nil
 }

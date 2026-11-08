@@ -1,6 +1,7 @@
 // Authentication and authorization.
 //
-// People sign in with an email and password. The dashboard keeps a session cookie; the
+// People sign in with an email and password (or GitHub), then a second factor
+// (second_factor.go), or with a passkey alone. The dashboard keeps a session cookie; the
 // CLI and CI use API tokens (Authorization: Bearer tarmac_...). Only SHA-256 hashes of
 // sessions and tokens are stored; tokens expire and may be read-only (tokens.go), and
 // open streams and shells are rechecked while they last (live.go). Every request outside
@@ -99,14 +100,17 @@ type Workspace struct {
 
 // principal is who's making a request, and in which workspace.
 type principal struct {
-	User      User
-	Workspace Workspace // empty for the few workspace-less routes
-	Role      role
-	Via       string     // cli, dashboard, api
-	TokenID   string     // API token used, if any
-	Session   string     // the dashboard session's hash, if one was used
-	Scope     tokenScope // what the credential may do (tokens.go)
-	Expires   time.Time  // when the credential expires
+	User        User
+	Workspace   Workspace // empty for the few workspace-less routes
+	Role        role
+	Via         string     // cli, dashboard, api
+	TokenID     string     // API token used, if any
+	Session     string     // the dashboard session's hash, if one was used
+	Scope       tokenScope // what the credential may do (tokens.go)
+	Expires     time.Time  // when the credential expires
+	VerifiedAt  time.Time  // when its user last proved both factors for it (needRecent)
+	Pending     bool       // a sign-in waiting for its second factor (pending_signin.go)
+	PendingHash string     // that sign-in's hash
 }
 
 // ctxKey keys the values this package keeps in a context.

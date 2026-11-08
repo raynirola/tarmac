@@ -108,11 +108,15 @@ func newEnv(t *testing.T) *env {
 	return e
 }
 
-// token is the API token the CLI would use: TARMAC_TOKEN, else the one tarmac
-// login stored. It fails t if there's neither.
+// token is the API token the suite uses, and passes to the CLI: TARMAC_TOKEN, else a
+// sign-in of its own as E2E_EMAIL (signin_test.go), else the one tarmac login stored.
+// It fails t if there's none.
 func token(t *testing.T) string {
 	if tok := os.Getenv("TARMAC_TOKEN"); tok != "" {
 		return tok
+	}
+	if os.Getenv("E2E_EMAIL") != "" && os.Getenv("E2E_PASSWORD") != "" {
+		return signInToken(t)
 	}
 	home, _ := os.UserHomeDir()
 	b, err := os.ReadFile(filepath.Join(home, ".config", "tarmac", "credentials.json"))
@@ -179,7 +183,7 @@ func (e *env) runInput(dir, input string, args ...string) (string, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, cliPath, args...)
 	cmd.Dir = cmp(dir, os.TempDir())
-	cmd.Env = append(os.Environ(), "TARMAC_API_URL="+apiURL, "NO_COLOR=1")
+	cmd.Env = append(os.Environ(), "TARMAC_API_URL="+apiURL, "TARMAC_TOKEN="+e.token, "NO_COLOR=1")
 	cmd.Stdin = strings.NewReader(input)
 	out, err := cmd.CombinedOutput()
 	return string(out), err

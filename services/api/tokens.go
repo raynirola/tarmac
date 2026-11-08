@@ -85,18 +85,22 @@ func tokenLifetimes() (def, most time.Duration) {
 }
 
 // tokenAsk is what a new token is asked to be: a scope ("" for the default) and a
-// lifetime in days (0 for the default).
+// lifetime in days (0 for the default). SignIn says it's what a sign-in that proved
+// both factors gets: it counts as a recent sign-in (needRecent) for a while.
 type tokenAsk struct {
-	Scope tokenScope
-	Days  int
+	Scope  tokenScope
+	Days   int
+	SignIn bool
 }
 
-// tokenGrant is the scope and expiry a new token gets, and whether that expiry was
-// brought forward from the default to the expiry of the token making it.
+// tokenGrant is the scope and expiry a new token gets, whether that expiry was brought
+// forward from the default to the expiry of the token making it, and when its user
+// proved both factors for it (nil unless it's a sign-in's).
 type tokenGrant struct {
-	Scope   tokenScope
-	Expires time.Time
-	Capped  bool
+	Scope      tokenScope
+	Expires    time.Time
+	Capped     bool
+	VerifiedAt *time.Time
 }
 
 // grantToken decides a new token's scope and expiry, for a caller signed in with p, at
@@ -106,6 +110,9 @@ type tokenGrant struct {
 // default would outlive it, the token's expiry.
 func grantToken(p principal, ask tokenAsk, now time.Time, def, most time.Duration) (tokenGrant, error) {
 	g := tokenGrant{Scope: ask.Scope, Expires: now.Add(def)}
+	if ask.SignIn && p.TokenID == "" {
+		g.VerifiedAt = &now
+	}
 	if ask.Days < 0 || time.Duration(ask.Days)*24*time.Hour > most {
 		return g, badRequestf("tokens last 1 to %d days", int(most.Hours()/24))
 	}

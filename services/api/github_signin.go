@@ -144,8 +144,9 @@ func (s *server) signedInBrowser(r *http.Request) *User {
 	return &u
 }
 
-// finishGitHubLogin signs GitHub user gu in (starting a session unless someone is
-// signed in already, whose account it links instead) and sends them on to st.next.
+// finishGitHubLogin signs GitHub user gu in, as the first factor only: unless someone
+// is signed in already (whose account it links instead), it starts a pending sign-in
+// that goes on to the second factor, then to st.next.
 func (s *server) finishGitHubLogin(w http.ResponseWriter, r *http.Request, st oauthState, gu ghUser, current *User) {
 	u, err := s.githubSignIn(r.Context(), gu, current)
 	if errors.Is(err, errIdentityNeedsPassword) && current == nil {
@@ -157,14 +158,15 @@ func (s *server) finishGitHubLogin(w http.ResponseWriter, r *http.Request, st oa
 		pageErr(w, err)
 		return
 	}
+	to := st.next
 	if current == nil {
-		if err := s.startSession(w, r, u); err != nil {
+		if to, err = s.startPending(w, r, u, viaGitHub, st.next); err != nil {
 			pageErr(w, err)
 			return
 		}
 	}
-	s.auditAs(r, u, "", "account.login", u.Email, http.StatusOK, map[string]any{"via": "github", "github": gu.Login})
-	http.Redirect(w, r, st.next, http.StatusSeeOther)
+	s.auditAs(r, u, "", "account.login", u.Email, http.StatusOK, map[string]any{"via": "github", "github": gu.Login, "second_factor": "pending"})
+	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
 // finishGitHubConnect checks that the person who started connecting is the one signed

@@ -64,6 +64,34 @@
         },
         "type": "object"
       },
+      "CliPollRequest": {
+        "properties": {
+          "handle": {
+            "type": "string"
+          },
+          "token_name": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ConfirmEnrollRequest": {
+        "properties": {
+          "challenge": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "device": {
+            "type": "string"
+          },
+          "token_name": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "CreateEnvRequest": {
         "properties": {
           "cluster": {
@@ -532,6 +560,20 @@
         },
         "type": "object"
       },
+      "SecondFactorRequest": {
+        "properties": {
+          "challenge": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "token_name": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "Service": {
         "properties": {
           "added_variables": {
@@ -831,6 +873,33 @@
         },
         "type": "object"
       },
+      "SignInChallenge": {
+        "properties": {
+          "challenge": {
+            "type": "string"
+          },
+          "enroll_url": {
+            "type": "string"
+          },
+          "enrollment_required": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "methods": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "SuspendedWorkspace": {
         "properties": {
           "id": {
@@ -854,6 +923,20 @@
           },
           "suspended_at": {
             "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "TotpSetup": {
+        "properties": {
+          "device": {
+            "type": "string"
+          },
+          "secret": {
+            "type": "string"
+          },
+          "uri": {
             "type": "string"
           }
         },
@@ -1047,6 +1130,82 @@
         ]
       }
     },
+    "/v1/auth/cli": {
+      "post": {
+        "operationId": "post_auth_cli",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "An error"
+          }
+        },
+        "security": [],
+        "summary": "Start signing the CLI in from the browser: a code to approve at the dashboard, and a handle to poll with",
+        "tags": [
+          "cli"
+        ]
+      }
+    },
+    "/v1/auth/cli/poll": {
+      "post": {
+        "operationId": "post_auth_cli_poll",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CliPollRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "An error"
+          }
+        },
+        "security": [],
+        "summary": "Poll a browser sign-in: 202 while it waits, then an API token, once",
+        "tags": [
+          "poll"
+        ]
+      }
+    },
     "/v1/auth/github/device": {
       "post": {
         "operationId": "post_auth_github_device",
@@ -1098,8 +1257,33 @@
     "/v1/auth/login": {
       "post": {
         "operationId": "post_auth_login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "email": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
-          "200": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInChallenge"
+                }
+              }
+            },
             "description": "OK"
           },
           "default": {
@@ -1114,8 +1298,145 @@
           }
         },
         "security": [],
+        "summary": "Check an email and password; answers with a challenge for the second factor, or a 403 enrollment_required with a challenge to enroll one",
         "tags": [
           "login"
+        ]
+      }
+    },
+    "/v1/auth/login/enroll": {
+      "post": {
+        "operationId": "post_auth_login_enroll",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "challenge": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TotpSetup"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "An error"
+          }
+        },
+        "security": [],
+        "summary": "Start setting up an authenticator app for an account with no second factor, with its sign-in challenge",
+        "tags": [
+          "enroll"
+        ]
+      }
+    },
+    "/v1/auth/login/enroll/confirm": {
+      "post": {
+        "operationId": "post_auth_login_enroll_confirm",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmEnrollRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "An error"
+          }
+        },
+        "security": [],
+        "summary": "Confirm the authenticator app with a code and finish signing in; answers with an API token and recovery codes, shown once",
+        "tags": [
+          "confirm"
+        ]
+      }
+    },
+    "/v1/auth/login/second-factor": {
+      "post": {
+        "operationId": "post_auth_login_second_factor",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SecondFactorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "An error"
+          }
+        },
+        "security": [],
+        "summary": "Finish signing in with the challenge and an authenticator or recovery code; answers with an API token",
+        "tags": [
+          "second-factor"
         ]
       }
     },
@@ -2069,6 +2390,56 @@
         "tags": [
           "operations"
         ]
+      }
+    },
+    "/v1/operator/reset-2fa": {
+      "post": {
+        "operationId": "post_operator_reset_2fa",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "email": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "An error"
+          }
+        },
+        "summary": "Remove every second factor and recovery code of an account, for operators; it enrolls again at its next sign-in",
+        "tags": [
+          "reset-2fa"
+        ],
+        "x-tarmac-audit-action": "account.2fa_reset"
       }
     },
     "/v1/projects": {

@@ -58,6 +58,9 @@
 {{define "meter"}}{{if lt .UsedBytes 0}}<span class="muted">{{if .SizeMB}}not measured yet · {{.Size}}{{else}}not measured yet{{end}}</span>{{else}}<div class="usage{{if ge .UsedPct 90.0}} full{{else if ge .UsedPct 75.0}} warn{{end}}">
   {{if .SizeMB}}<div class="meter" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{printf "%.0f" .UsedPct}}" aria-label="{{.Name}} usage"><span style="width:{{printf "%.1f" .UsedPct}}%"></span></div>{{end}}
   <span class="amount">{{dbytes .UsedBytes}}{{if .SizeMB}} <span class="muted">of {{.Size}}</span>{{end}}</span></div>{{end}}{{end}}
+{{define "recovery-codes"}}<ul class="codes">{{range .}}<li><code>{{.}}</code></li>{{end}}</ul>
+<p><button type="button" data-copy="{{join . "\n"}}">Copy codes</button></p>{{end}}
+{{define "totp-setup"}}<div class="totp-setup">{{.QR}}<p class="hint">Can't scan it? Enter this key: <code class="secret-key">{{.Secret}}</code></p></div>{{end}}
 {{define "modal-actions"}}<div class="modal-actions"><button type="button" data-close>Cancel</button><button class="primary">{{.}}</button></div>{{end}}
 {{define "vars"}}<div class="vars-block">
 <div class="section-head">{{if eq .Level "h2"}}<h2 id="variables">{{.Title}}</h2>{{else}}<h3>{{.Title}}</h3>{{end}}

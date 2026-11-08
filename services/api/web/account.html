@@ -26,6 +26,35 @@
 {{else}}<div class="row"><div class="what"><strong>Not linked</strong><span>Sign in with GitHub while signed in here to link your GitHub account.</span></div>
   <form class="how" method="get" action="/login/github"><input type="hidden" name="next" value="/account"><button>Link GitHub</button></form></div>{{end}}
 </div>{{end}}
+<div class="section-head"><h2 id="2fa">Two-factor authentication</h2></div>
+{{with .NewCodes}}<div class="flash"><p>Your new recovery codes. Save them now: they aren't shown again, and any older ones stop working.</p>{{template "recovery-codes" .}}</div>{{end}}
+{{with .TOTPSetup}}<div class="card"><div class="pad"><p>Scan this with your authenticator app, then enter the code it shows.</p>{{template "totp-setup" .}}
+  {{with $.TOTPErr}}<p class="err">{{.}}</p>{{end}}
+  <form class="how" method="post" action="/account/2fa/totp/confirm"><input type="hidden" name="device" value="{{.ID}}">
+  <input name="code" aria-label="Code" placeholder="123456" autocomplete="one-time-code" inputmode="numeric" required autofocus><button class="primary">Turn on</button></form></div></div>{{end}}
+<div class="card rows">
+<div class="row"><div class="what"><strong>Authenticator apps</strong><span>Codes from an app on your phone.{{if not .Factors.TOTP}} None yet.{{end}}</span></div>
+  <div class="how"><button type="button" data-modal="add-totp">Add app</button></div></div>
+{{range .Factors.TOTP}}<div class="row"><div class="what"><strong>{{.Name}}</strong><span>Added {{ago .CreatedAt}}{{with .LastUsedAt}} · last used {{ago .}}{{end}}</span></div>
+  <form class="how" method="post" action="/account/2fa/totp/{{.ID}}/remove" onsubmit="return confirm('Remove ' + {{.Name}} + '? You\'re signed out everywhere else.')"><button class="link bad">Remove</button></form></div>{{end}}
+<div class="row"><div class="what"><strong>Passkeys</strong><span>Sign in with your fingerprint, face or device PIN, no password needed.{{if not .Factors.Passkeys}} None yet.{{end}}</span></div>
+  <div class="how">{{if and .PasskeysHere .Recent}}<button type="button" data-modal="add-passkey">Add passkey</button>{{else if .PasskeysHere}}<a class="button" href="/account/confirm?next=%2Faccount%232fa">Add passkey</a>{{end}}</div></div>
+{{range .Factors.Passkeys}}<div class="row"><div class="what"><strong>{{.Name}}</strong><span>For {{.RPID}} · added {{ago .CreatedAt}}{{with .LastUsedAt}} · last used {{ago .}}{{end}}</span></div>
+  <form class="how" method="post" action="/account/2fa/passkeys/{{.ID}}/remove" onsubmit="return confirm('Remove ' + {{.Name}} + '? You\'re signed out everywhere else.')"><button class="link bad">Remove</button></form></div>{{end}}
+<div class="row"><div class="what"><strong>Recovery codes</strong><span>{{.Factors.RecoveryLeft}} of 10 left. Each signs you in once if you lose your other ways.</span></div>
+  <form class="how" method="post" action="/account/2fa/recovery" onsubmit="return confirm('Make new recovery codes? The ones you have stop working.')"><button>Make new codes</button></form></div>
+</div>
+<dialog class="modal" id="add-totp" aria-labelledby="add-totp-title"><form class="form" method="post" action="/account/2fa/totp">
+  <h2 id="add-totp-title">Add an authenticator app</h2>
+  <label>Name<input name="name" placeholder="e.g. Work phone"></label>
+  <p class="hint">You'll scan a QR code next.</p>
+  {{template "modal-actions" "Continue"}}</form></dialog>
+{{if .PasskeysHere}}<dialog class="modal" id="add-passkey" aria-labelledby="add-passkey-title"><div class="form passkey-box" data-passkey-box hidden>
+  <h2 id="add-passkey-title">Add a passkey</h2>
+  <label>Name<input data-passkey-name placeholder="e.g. MacBook" value="Passkey"></label>
+  <p class="err" data-passkey-error hidden></p>
+  <div class="modal-actions"><button type="button" data-close>Cancel</button><button type="button" class="primary" data-passkey="register" data-options="/account/2fa/passkeys/options" data-finish="/account/2fa/passkeys">Add passkey</button></div></div></dialog>
+<script src="/assets/passkey.js" defer></script>{{end}}
 <div class="section-head"><h2 id="tokens">API tokens</h2><button type="button" data-modal="new-token">Create token</button></div>
 {{if .Tokens}}<div class="card"><table><tr><th>Token</th><th>Created</th><th>Last used</th><th>Expires</th><th></th></tr>
 {{range .Tokens}}<tr><td>{{.Name}} <code class="muted">{{.ID}}</code>{{if eq .Scope "read"}} <span class="muted">read-only</span>{{end}}</td><td class="muted">{{ago .CreatedAt}}</td><td class="muted">{{with .LastUsedAt}}{{ago .}}{{else}}never{{end}}</td><td class="muted">{{utc .ExpiresAt}}</td>

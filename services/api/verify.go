@@ -208,9 +208,11 @@ func (s *server) confirmEmail(ctx context.Context, token string, c confirmation)
 }
 
 // recoverAccount gives account u a new password (its bcrypt hash), in tx, and takes away
-// everything whoever made it kept: its reset links, sessions and API tokens, and its
-// workspaces (leaveWorkspaces). Its GitHub sign-in links are deleted if whoever made it
-// may not own its address (recoverable), and otherwise marked unconfirmed. It moves u's credentials epoch on, so a
+// everything whoever made it kept: its reset links, second factors and recovery codes
+// (whoever made it enrolled them; the owner enrolls afresh), sessions and API tokens,
+// and its workspaces (leaveWorkspaces). Its GitHub sign-in links are deleted if whoever
+// made it may not own its address (recoverable), and otherwise marked unconfirmed. It
+// moves u's credentials epoch on, so a
 // sign-in already under way can't add a credential after, and sets u.Epoch to the new one.
 func recoverAccount(ctx context.Context, tx querier, u *User, hash string) error {
 	// The name too, for an account whoever made it may have chosen it for (recoverable).
@@ -226,6 +228,9 @@ func recoverAccount(ctx context.Context, tx querier, u *User, hash string) error
 		return err
 	}
 	if err := unconfirmIdentities(ctx, tx, u.ID); err != nil {
+		return err
+	}
+	if err := deleteFactors(ctx, tx, u.ID); err != nil {
 		return err
 	}
 	if err := leaveWorkspaces(ctx, tx, *u); err != nil {
@@ -364,8 +369,9 @@ func (s *server) renderVerify(w http.ResponseWriter, token string, u User, mine 
 }
 
 // actionVerify uses a confirmation link from its page. Someone not signed in as its
-// account chooses a new password, is signed in with it, and the account's other sessions
-// and tokens end; a refused password shows the form again.
+// account chooses a new password, goes on to sign in with it (enrolling a second factor:
+// recovering the account removed its old ones), and the account's other sessions and
+// tokens end; a refused password shows the form again.
 func (s *server) actionVerify(w http.ResponseWriter, r *http.Request) {
 	token, me := r.PathValue("token"), s.signedInAs(r, true)
 	u, recovered, err := s.confirmEmail(r.Context(), token, confirmation{SignedInAs: me, NewPassword: r.FormValue("password")})
@@ -382,13 +388,14 @@ func (s *server) actionVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditAs(r, u, "", "account.email_verified", u.Email, http.StatusOK, map[string]any{"recovered": recovered})
+	to := "/"
 	if recovered {
-		if err := s.startSession(w, r, u); err != nil {
+		if to, err = s.startPending(w, r, u, viaPassword, "/"); err != nil {
 			pageErr(w, err)
 			return
 		}
 	}
-	render(w, verifyPage, map[string]any{"Title": "Email confirmed", "Done": u.Email, "Recovered": recovered})
+	render(w, verifyPage, map[string]any{"Title": "Email confirmed", "Done": u.Email, "Recovered": recovered, "Continue": to})
 }
 
 // actionResendVerification emails the signed-in user a new confirmation link, and goes

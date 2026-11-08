@@ -1,0 +1,13 @@
+{{define "content"}}<div class="auth">
+<h1>Two-factor authentication</h1>
+<p class="muted">Signing in as {{.Email}}.</p>
+{{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+<form method="post" action="/login/2fa">
+  <label>{{if .TOTP}}Code from your authenticator app{{else}}Recovery code{{end}}<input name="code" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" required autofocus></label>
+  <button class="primary">Continue</button>
+</form>
+{{if .Passkeys}}<div class="passkey-box" data-passkey-box hidden><button type="button" data-passkey="login" data-options="/login/passkey/options" data-finish="/login/passkey" data-next="{{.Next}}">Use a passkey</button>
+  <p class="err" data-passkey-error hidden></p></div>{{end}}
+{{if .TOTP}}<p class="muted">No phone? Enter one of your recovery codes instead.</p>{{end}}
+<form method="post" action="/logout"><p class="muted">Lost every way to sign in? Your platform's operator can reset two-factor authentication. Not you? <button class="link">Sign out</button></p></form>
+</div>{{if .Passkeys}}<script src="/assets/passkey.js" defer></script>{{end}}{{end}}

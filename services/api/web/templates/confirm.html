@@ -1,0 +1,13 @@
+{{define "content"}}<div class="auth">
+<h1>Confirm it's you</h1>
+<p class="muted">Changing how you sign in, your password or your API tokens takes a recent sign-in.</p>
+{{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+{{if .HasPassword}}<form method="post" action="/account/confirm"><input type="hidden" name="next" value="{{.Next}}">
+  <input type="hidden" name="username" value="{{.Email}}" autocomplete="username">
+  <label>Password<input name="password" type="password" autocomplete="current-password" required autofocus></label>
+  <label>Code from your authenticator app, or a recovery code<input name="code" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" required></label>
+  <button class="primary">Confirm</button></form>{{end}}
+{{if .PasskeysHere}}<div class="passkey-box" data-passkey-box hidden><button type="button" data-passkey="login" data-options="/login/passkey/options" data-finish="/login/passkey" data-next="{{.Next}}">Use a passkey</button>
+  <p class="err" data-passkey-error hidden></p></div>{{end}}
+<form method="post" action="/logout"><p class="muted">Or <button class="link">sign out</button> and sign in again.</p></form>
+</div>{{if .PasskeysHere}}<script src="/assets/passkey.js" defer></script>{{end}}{{end}}

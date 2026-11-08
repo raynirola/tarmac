@@ -5,14 +5,11 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 )
@@ -221,8 +218,8 @@ func onOff(b bool) string {
 	return "off"
 }
 
-// githubLogin signs in with GitHub's device flow: the platform holds the device code and
-// hands back a tarmac token once the code is entered at GitHub.
+// githubLogin signs in with GitHub's device flow: the platform holds the device code and,
+// once the code is entered at GitHub, asks for the account's second factor.
 func githubLogin() error {
 	var start struct {
 		Handle          string `json:"handle"`
@@ -235,27 +232,10 @@ func githubLogin() error {
 		return err
 	}
 	fmt.Printf("Open %s and enter the code:\n\n    %s\n\nWaiting for GitHub...", start.VerificationURI, start.UserCode)
-	host, _ := os.Hostname()
-	deadline := time.Now().Add(time.Duration(start.ExpiresIn) * time.Second)
-	for time.Now().Before(deadline) {
-		time.Sleep(time.Duration(max(start.Interval, 5)) * time.Second)
-		req, _ := json.Marshal(map[string]string{"handle": start.Handle, "token_name": "tarmac CLI on " + host})
-		resp, err := http.Post(apiURL+"/v1/auth/github/device/poll", "application/json", bytes.NewReader(req))
-		if err != nil {
-			return unreachable(err)
-		}
-		if resp.StatusCode == http.StatusAccepted {
-			resp.Body.Close()
-			fmt.Print(".")
-			continue
-		}
-		fmt.Println()
-		var auth authResponse
-		if err := decode(resp, &auth); err != nil {
-			return err
-		}
-		return saveLogin(auth)
+	resp, err := pollSignIn("/v1/auth/github/device/poll", map[string]string{"handle": start.Handle},
+		max(start.Interval, 5), time.Now().Add(time.Duration(start.ExpiresIn)*time.Second))
+	if err != nil {
+		return err
 	}
-	fmt.Println()
-	return errors.New("the code expired; run tarmac login --github again")
+	return finishSignIn(resp)
 }

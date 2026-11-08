@@ -18,11 +18,11 @@ tarmac deploy
 Sign up first; each account gets a workspace of its own:
 
 ```bash
-tarmac signup --email you@example.com      # prompts for a password; or open http://tarmac.localhost:8080
+tarmac signup --email you@example.com      # prompts for a password, then sets up an authenticator app; or open http://tarmac.localhost:8080
 tarmac whoami
 ```
 
-Then `tarmac login` on other machines, and an API token (`tarmac tokens create github-actions`, used as `TARMAC_TOKEN`) in CI. A token made from the CLI expires no later than your login; make longer-lived ones in the dashboard.
+Every account has two-factor authentication: after the password (or GitHub) comes a code from an authenticator app, or a passkey, which alone is enough; signing up sets one up and shows ten single-use recovery codes. Then `tarmac login` on other machines (it asks for the code; `tarmac login --browser` approves the sign-in in the dashboard instead, for passkeys), and an API token (`tarmac tokens create github-actions`, used as `TARMAC_TOKEN`) in CI. Making tokens, changing the password and changing second factors take a sign-in from the last 10 minutes. A token made from the CLI expires no later than your login; make longer-lived ones in the dashboard. An account that lost every factor and recovery code is reset by an operator (`tarmac operator reset-2fa <email>`) and sets up a new one at its next sign-in. Updating to this ended every session and API token made before it: sign in again, set up a second factor, and replace CI tokens.
 
 ## The model
 
@@ -223,7 +223,7 @@ Write one file in [services/api/engines](services/api/engines) that implements `
 
 - Railpack builds get the service's variables (as BuildKit secrets, like Railway), because frameworks like Laravel cache config at build time. A `secrets-hash` build argument stops one environment's cached config from being reused in another's build. The catch: such a cache can end up in the image.
 - Variable values, database credentials and configuration snapshots aren't encrypted at rest yet.
-- The API requires a session or API token for everything but health checks and sign-in. It still listens on 127.0.0.1 only, answers only requests addressed to localhost (blocking DNS rebinding), and refuses cross-site writes (blocking CSRF), because it serves plain HTTP; the edge router (:80, :443) is the only part reachable from the network. Session cookies are HttpOnly and SameSite=Lax.
+- The API requires a session or API token for everything but health checks and sign-in, and both are only made once a second factor is presented. It still listens on 127.0.0.1 only, answers only requests addressed to localhost (blocking DNS rebinding), and refuses cross-site writes (blocking CSRF), because it serves plain HTTP; the edge router (:80, :443) is the only part reachable from the network. Session cookies are HttpOnly and SameSite=Lax.
 - Rolling back restores a deployment's image and configuration, not the service's settings. The next deploy uses the current variables again.
 - Docker networks, containers and volumes are named by ID, so renaming an environment never touches what's running. After a rename, running apps keep their old `TARMAC_ENVIRONMENT` and `TARMAC_PUBLIC_URL` until their next deploy.
 

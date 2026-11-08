@@ -136,16 +136,17 @@ func TestCredentialWritesLockTheAccount(t *testing.T) {
 }
 
 // TestSignOutEverywhereMovesEpochFirst checks that signing out everywhere moves the
-// epoch on (locking the account) before it deletes sessions and tokens, so a credential
-// inserted just before is deleted, and one after is refused.
+// epoch on (locking the account) before it deletes sessions, pending sign-ins and
+// tokens, so a credential inserted just before is deleted, and one after is refused.
 func TestSignOutEverywhereMovesEpochFirst(t *testing.T) {
 	db := &fakeAccountDB{epoch: 4}
 	epoch, err := signOutEverywhere(context.Background(), db, "usr_1", "", "")
 	if err != nil || epoch != 5 {
 		t.Fatalf("epoch %d, %v; want 5", epoch, err)
 	}
-	if len(db.sql) != 3 || !strings.HasPrefix(db.sql[0], "UPDATE users SET credentials_epoch") ||
-		!strings.HasPrefix(db.sql[1], "DELETE FROM sessions") || !strings.HasPrefix(db.sql[2], "DELETE FROM api_tokens") {
+	if len(db.sql) != 4 || !strings.HasPrefix(db.sql[0], "UPDATE users SET credentials_epoch") ||
+		!strings.HasPrefix(db.sql[1], "DELETE FROM sessions") || !strings.HasPrefix(db.sql[2], "DELETE FROM pending_sign_ins") ||
+		!strings.HasPrefix(db.sql[3], "DELETE FROM api_tokens") {
 		t.Errorf("statements: %q", db.sql)
 	}
 }
@@ -168,7 +169,8 @@ func TestCredentialWritten(t *testing.T) {
 }
 
 // TestRecoverAccount checks what recovering an account does: a new password, its reset
-// links retired, its GitHub sign-in removed, out of its workspaces, a new empty workspace
+// links retired, its GitHub sign-in, second factors and recovery codes removed, out of
+// its workspaces, a new empty workspace
 // when it had or may have one of its own, and signed out everywhere last, at a new epoch.
 func TestRecoverAccount(t *testing.T) {
 	for _, c := range []struct {
@@ -191,8 +193,9 @@ func TestRecoverAccount(t *testing.T) {
 		}
 		// No workspace is made here, where a request already under way could reach it:
 		// the owner makes one when they next sign in.
-		want := []string{"UPDATE users SET password_hash", "UPDATE password_resets", "DELETE FROM user_identities", "UPDATE user_identities SET confirmed = false", "WITH left_ws",
-			"UPDATE users SET credentials_epoch", "DELETE FROM sessions", "DELETE FROM api_tokens"}
+		want := []string{"UPDATE users SET password_hash", "UPDATE password_resets", "DELETE FROM user_identities", "UPDATE user_identities SET confirmed = false",
+			"DELETE FROM totp_devices", "DELETE FROM passkeys", "DELETE FROM recovery_codes", "WITH left_ws",
+			"UPDATE users SET credentials_epoch", "DELETE FROM sessions", "DELETE FROM pending_sign_ins", "DELETE FROM api_tokens"}
 		if len(db.sql) != len(want) {
 			t.Errorf("%s: statements %q, want %q", c.name, db.sql, want)
 			continue

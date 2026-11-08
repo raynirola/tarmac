@@ -1,6 +1,7 @@
 // Accounts, workspaces, members, the audit log and usage. API tokens are in tokens.go.
 //
-// tarmac login stores an API token in ~/.config/tarmac/credentials.json (readable only by you);
+// tarmac login stores an API token in ~/.config/tarmac/credentials.json (readable only by you),
+// after a second factor (signin.go);
 // TARMAC_TOKEN overrides it, e.g. in CI. Requests act in the stored workspace, or
 // TARMAC_WORKSPACE, or the account's first one. Password resets are in password.go,
 // signing in with GitHub in github.go.
@@ -116,16 +117,6 @@ type authResponse struct {
 	Workspaces []struct{ Slug, Name, Role string }
 }
 
-// authenticate posts body to a sign-in endpoint (signup or login) and saves the
-// resulting login.
-func authenticate(path string, body map[string]string) error {
-	var resp authResponse
-	if err := sendJSON(http.MethodPost, path, body, &resp); err != nil {
-		return err
-	}
-	return saveLogin(resp)
-}
-
 // saveLogin keeps a sign-in's token and picks its first workspace.
 func saveLogin(resp authResponse) error {
 	c := credentials{Token: resp.Token, Email: resp.User.Email}
@@ -196,30 +187,33 @@ func inviteToken(s string) string {
 	return s
 }
 
-// signupCmd creates an account (joining a workspace with --invite) and signs in.
+// signupCmd creates an account (joining a workspace with --invite), sets up its second
+// factor and signs in.
 func signupCmd(args []string) error {
 	body, err := emailAndPassword(args, "signup")
 	if err != nil {
 		return err
 	}
-	return authenticate("/v1/auth/signup", body)
+	return signIn("/v1/auth/signup", body)
 }
 
-// loginCmd signs in with an email and password, or with --github through GitHub,
-// and stores a token named after this machine.
+// loginCmd signs in with an email, password and second factor, with --github through
+// GitHub (and a second factor), or with --browser by approving the sign-in in the
+// dashboard, and stores a token named after this machine.
 func loginCmd(args []string) error {
 	for _, a := range args {
-		if a == "--github" || a == "-github" {
+		switch a {
+		case "--github", "-github":
 			return githubLogin()
+		case "--browser", "-browser":
+			return browserLogin()
 		}
 	}
 	body, err := emailAndPassword(args, "login")
 	if err != nil {
 		return err
 	}
-	host, _ := os.Hostname()
-	body["tokenname"] = "tarmac CLI on " + host
-	return authenticate("/v1/auth/login", body)
+	return signIn("/v1/auth/login", body)
 }
 
 // logoutCmd revokes the token and deletes the credentials file. A failed

@@ -119,29 +119,39 @@ func (s *server) createSession(ctx context.Context, u User, scope string) (strin
 func (s *server) createAPIToken(ctx context.Context, u User, name string, g tokenGrant) (id, token string, err error) {
 	token, hash := newSecret("tarmac_")
 	id = "tok_" + newID()
-	return id, token, insertAPIToken(ctx, s.db, u, newToken{ID: id, Name: name, Hash: hash, Scope: g.Scope, Expires: g.Expires})
+	return id, token, insertAPIToken(ctx, s.db, u, newToken{ID: id, Name: name, Hash: hash, Scope: g.Scope, Expires: g.Expires, VerifiedAt: g.VerifiedAt})
 }
 
 // credential is what a request was signed in with: its user, how they came in (api, cli
 // or dashboard), the API token (its ID) or dashboard session (its hash) used, what it
-// may do, and when it expires.
+// may do, when it expires, and when its user last proved both factors for it (zero if
+// never). Pending marks a browser's sign-in still waiting for its second factor
+// (pending_signin.go), PendingHash being its hash: it acts on nothing but the
+// second-factor pages (pendingRoutes).
 type credential struct {
-	User    User
-	Via     string
-	TokenID string
-	Session string
-	Scope   tokenScope
-	Expires time.Time
+	User        User
+	Via         string
+	TokenID     string
+	Session     string
+	Scope       tokenScope
+	Expires     time.Time
+	VerifiedAt  time.Time
+	Pending     bool
+	PendingHash string
 }
 
 // credentialFor finds the credential a request was signed in with: a bearer token, else
-// the session cookie. A missing, unknown or expired one is errNotFound. A token's use is
-// recorded.
+// the session cookie, else a sign-in waiting for its second factor. A missing, unknown
+// or expired one is errNotFound. A token's use is recorded.
 func (s *server) credentialFor(r *http.Request) (credential, error) {
 	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
 		return s.tokenCredential(r, strings.TrimPrefix(auth, "Bearer "))
 	}
-	return s.sessionCredential(r)
+	c, err := s.sessionCredential(r)
+	if errors.Is(err, errNotFound) {
+		return s.pendingCredential(r)
+	}
+	return c, err
 }
 
 // The statements that find a credential: an unexpired API token by its hash (recording
@@ -149,16 +159,20 @@ func (s *server) credentialFor(r *http.Request) (credential, error) {
 const (
 	tokenCredentialSQL = `UPDATE api_tokens t SET last_used_at = now() FROM users u
 		WHERE t.token_hash = $1 AND t.expires_at > now() AND u.id = t.user_id
-		RETURNING ` + userColumnsU + `, t.id, t.scope, t.expires_at`
-	sessionCredentialSQL = `SELECT ` + userColumnsU + `, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id
+		RETURNING ` + userColumnsU + `, t.id, t.scope, t.expires_at, t.verified_at`
+	sessionCredentialSQL = `SELECT ` + userColumnsU + `, s.expires_at, s.verified_at FROM sessions s JOIN users u ON u.id = s.user_id
 		WHERE s.token_hash = $1 AND s.expires_at > now()`
 )
 
 // tokenCredential finds the API token whose secret this is.
 func (s *server) tokenCredential(r *http.Request, secret string) (credential, error) {
 	var c credential
+	var verified *time.Time
 	err := s.db.QueryRow(r.Context(), tokenCredentialSQL, hashSecret(secret)).
-		Scan(append(scanUser(&c.User), &c.TokenID, &c.Scope, &c.Expires)...)
+		Scan(append(scanUser(&c.User), &c.TokenID, &c.Scope, &c.Expires, &verified)...)
+	if verified != nil {
+		c.VerifiedAt = *verified
+	}
 	c.Via = "api"
 	if strings.HasPrefix(r.UserAgent(), "tarmac-cli") {
 		c.Via = "cli"
@@ -175,7 +189,7 @@ func (s *server) sessionCredential(r *http.Request) (credential, error) {
 		return c, errNotFound
 	}
 	c.Via, c.Scope, c.Session = "dashboard", scopeFull, hashSecret(token)
-	err := s.db.QueryRow(r.Context(), sessionCredentialSQL, c.Session).Scan(append(scanUser(&c.User), &c.Expires)...)
+	err := s.db.QueryRow(r.Context(), sessionCredentialSQL, c.Session).Scan(append(scanUser(&c.User), &c.Expires, &c.VerifiedAt)...)
 	return c, notFound(err)
 }
 

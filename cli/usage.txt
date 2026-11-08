@@ -5,14 +5,17 @@ then from 'tarmac link' for this folder, then defaulting to the folder's name,
 the project's default environment, and the folder's name.
 
 account and workspace
-  tarmac signup / tarmac login [--email e]      sign in (password from a prompt, or stdin); TARMAC_TOKEN for CI
-  tarmac login --github                      sign in with GitHub (enter a code at github.com)
+  tarmac signup / tarmac login [--email e]      sign in (password from a prompt, or stdin), then a code from your
+                                          authenticator app; TARMAC_TOKEN for CI
+  tarmac login --github                      sign in with GitHub (enter a code at github.com), then a code
+  tarmac login --browser                     approve this sign-in in the dashboard (works with passkeys)
   tarmac logout / tarmac whoami
   tarmac password forgot [--email e]         email a reset link
   tarmac password reset <link>               choose a new password
   tarmac verify [<link>]                     confirm your email with its link, or email a new one
   tarmac workspace [list | create <name> | use <slug>]
   tarmac workspace suspended [restore <slug> --owner <email> | delete <slug>]   operators: workspaces left by recovered accounts
+  tarmac operator reset-2fa <email> [--yes]  operators: remove an account's second factors when its owner lost them all
   tarmac members [invite <email> --role developer | role <email> <role> | remove <email>]
   tarmac join <invitation link>
   tarmac tokens [list | create <name> [--read-only] [--days 90] | revoke <id>]   API tokens, e.g. for CI

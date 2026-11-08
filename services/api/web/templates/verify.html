@@ -1,9 +1,9 @@
 {{define "content"}}<div class="auth">
 {{if .Done}}<h1>Email confirmed</h1>
 <p class="flash">{{.Done}} is confirmed.</p>
-{{if .Recovered}}<p>Your new password is set, and this account was signed out everywhere else. It's no longer in the workspaces it was in before you confirmed, so nothing someone else set up comes with it. You'll create a new workspace next.</p>{{end}}
+{{if .Recovered}}<p>Your new password is set, and this account was signed out everywhere else. It's no longer in the workspaces it was in before you confirmed, so nothing someone else set up comes with it. Next, set up two-factor authentication, then create a new workspace.</p>{{end}}
 <p class="muted">Invited to a workspace? Open the invitation link again to join it.</p>
-<p><a href="/">Continue</a></p>
+<p><a href="{{or .Continue "/"}}">Continue</a></p>
 {{else if .Pending}}<h1>Confirm your email</h1>
 <p>We sent a link to <strong>{{.Pending}}</strong>. Open it to finish signing up.</p><form method="post" action="/account/verify"><button>Resend the link</button></form>
 <form method="post" action="/logout"><p class="muted">Wrong address? <button class="link">Sign out</button></p></form>

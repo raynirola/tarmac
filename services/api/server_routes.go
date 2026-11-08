@@ -140,6 +140,12 @@ func (s *server) apiDeploymentRoutes(rt *router) {
 func (s *server) apiAccountRoutes(rt *router) {
 	rt.HandleFunc("POST /v1/auth/signup", s.handleSignup)
 	rt.HandleFunc("POST /v1/auth/login", s.handleLogin)
+	rt.HandleFunc("POST /v1/auth/login/second-factor", s.handleSecondFactor)
+	rt.HandleFunc("POST /v1/auth/login/enroll", s.handleEnrollTOTP)
+	rt.HandleFunc("POST /v1/auth/login/enroll/confirm", s.handleConfirmEnrollTOTP)
+	rt.HandleFunc("POST /v1/auth/cli", s.handleStartCLIApproval)
+	rt.HandleFunc("POST /v1/auth/cli/poll", s.handlePollCLIApproval)
+	rt.HandleFunc("POST /v1/operator/reset-2fa", s.handleResetSecondFactor)
 	rt.HandleFunc("POST /v1/auth/logout", s.handleLogout)
 	rt.HandleFunc("POST /v1/auth/password/forgot", s.handleForgotPassword)
 	rt.HandleFunc("POST /v1/auth/password/reset", s.handleResetPassword)

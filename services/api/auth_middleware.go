@@ -23,6 +23,10 @@ var publicRoutes = map[string]bool{
 	"POST /webhooks/github": true, "GET /login/github": true, "GET /github/callback": true,
 	"POST /v1/auth/github/device": true, "GET /v1/openapi.json": true, "POST /v1/auth/github/device/poll": true, "GET /assets/live.js": true,
 	"POST /v1/auth/verify": true, "GET /verify/{token}": true, "POST /verify/{token}": true,
+	// Finishing a sign-in with its second factor (api_2fa.go, cli_approval.go, passkeys.go).
+	"POST /v1/auth/login/second-factor": true, "POST /v1/auth/login/enroll": true, "POST /v1/auth/login/enroll/confirm": true,
+	"POST /v1/auth/cli": true, "POST /v1/auth/cli/poll": true,
+	"POST /login/passkey/options": true, "POST /login/passkey": true, "GET /assets/passkey.js": true,
 }
 
 // userRoutes are the routes for a signed-in user that don't act in a workspace.
@@ -33,14 +37,17 @@ var userRoutes = map[string]bool{
 	"POST /workspace/switch": true, "POST /account/profile": true, "POST /account/password": true,
 	"POST /account/tokens": true, "POST /account/tokens/{id}/revoke": true, "POST /account/github/{subject}/remove": true,
 	"POST /v1/me/verify": true, "GET /verify": true, "POST /account/verify": true,
+	"GET /cli/approve": true, "POST /cli/approve": true, "GET /account/confirm": true, "POST /account/confirm": true,
 	// Operators' (needOperator), who needn't belong to a workspace.
-	"GET /v1/suspended-workspaces": true, "POST /v1/suspended-workspaces/{workspace}/restore": true, "DELETE /v1/suspended-workspaces/{workspace}": true,
+	"POST /v1/operator/reset-2fa": true, "GET /v1/suspended-workspaces": true, "POST /v1/suspended-workspaces/{workspace}/restore": true, "DELETE /v1/suspended-workspaces/{workspace}": true,
 }
 
 // protect wraps a route's handler with authentication, workspace selection and the
 // default role check: viewer to read, developer to change anything. Public routes are
 // left as they are. A request without a valid session or token is redirected to the
-// sign-in page (dashboard routes) or refused with a 401 (API routes).
+// sign-in page (dashboard routes) or refused with a 401 (API routes). A sign-in still
+// waiting for its second factor only reaches pendingRoutes (pendingGate), and no API
+// route.
 func (s *server) protect(pattern string, h http.HandlerFunc) http.HandlerFunc {
 	return s.protectWith(pattern, s.credentialFor, h)
 }
@@ -53,6 +60,9 @@ func (s *server) protectWith(pattern string, find func(*http.Request) (credentia
 	dashboard := !strings.HasPrefix(strings.SplitN(pattern, " ", 2)[1], "/v1/")
 	return func(w http.ResponseWriter, r *http.Request) {
 		c, err := find(r)
+		if err == nil && c.Pending && !dashboard {
+			err = errNotFound
+		}
 		if errors.Is(err, errNotFound) {
 			if dashboard {
 				http.Redirect(w, r, "/login?next="+r.URL.RequestURI(), http.StatusSeeOther)
@@ -69,8 +79,13 @@ func (s *server) protectWith(pattern string, find func(*http.Request) (credentia
 			writeErr(w, errReadOnlyToken)
 			return
 		}
-		p := principal{User: c.User, Via: c.Via, TokenID: c.TokenID, Session: c.Session, Scope: c.Scope, Expires: c.Expires}
-		if !userRoutes[pattern] {
+		if to, ok := pendingGate(pattern, c); ok && dashboard {
+			http.Redirect(w, r, to, http.StatusSeeOther)
+			return
+		}
+		p := principal{User: c.User, Via: c.Via, TokenID: c.TokenID, Session: c.Session, Scope: c.Scope, Expires: c.Expires,
+			VerifiedAt: c.VerifiedAt, Pending: c.Pending, PendingHash: c.PendingHash}
+		if !userRoutes[pattern] && !c.Pending {
 			var ok bool
 			if p, ok = s.authorizeWorkspace(w, r, pattern, dashboard, p); !ok {
 				return

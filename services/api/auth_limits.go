@@ -46,13 +46,17 @@ import (
 )
 
 // throttledRoutes are the routes whose callers are limited per client address: the ones
-// that hash a password, send email or start a sign-in, for anyone who asks.
+// that hash a password, send email, start a sign-in or check a second factor, for
+// anyone who asks.
 var throttledRoutes = map[string]bool{
 	"POST /v1/auth/signup": true, "POST /v1/auth/login": true, "POST /v1/auth/password/forgot": true,
 	"POST /v1/auth/password/reset": true, "POST /v1/auth/verify": true, "POST /v1/invitations/accept": true,
 	"POST /v1/me/password": true, "POST /v1/auth/github/device": true,
 	"POST /login": true, "POST /signup": true, "POST /forgot": true, "POST /reset/{token}": true,
 	"POST /verify/{token}": true, "POST /invite/{token}": true, "POST /account/password": true,
+	"POST /v1/auth/login/second-factor": true, "POST /v1/auth/login/enroll": true, "POST /v1/auth/login/enroll/confirm": true,
+	"POST /v1/auth/cli": true, "POST /login/2fa": true, "POST /login/enroll/totp/confirm": true,
+	"POST /login/passkey/options": true, "POST /login/passkey": true, "POST /account/confirm": true,
 }
 
 // bcryptCost is the cost passwords are hashed at.
@@ -72,6 +76,10 @@ type authLimits struct {
 	signups    *tokenBuckets // per mailbox signed up with (mailboxKey)
 	loopback   *tokenBuckets // every request from loopback together (one key)
 	failures   *tokenBuckets // failed sign-ins per account from loopback
+	// secondFactors are second-factor attempts per account from every address together:
+	// only someone past the first factor makes them, so the ceiling is as low as one
+	// address's.
+	secondFactors *tokenBuckets
 }
 
 // newAuthLimits reads the rates from the environment, and warns when loopback requests
@@ -93,6 +101,8 @@ func newAuthLimits() *authLimits {
 		signups:    newTokenBuckets(perAccount, time.Minute),
 		loopback:   newTokenBuckets(envPositive("AUTH_RATE_LOOPBACK", 10*perIP), time.Minute),
 		failures:   newTokenBuckets(perAccount, time.Minute),
+
+		secondFactors: newTokenBuckets(perAccount, time.Minute),
 	}
 }
 
@@ -149,6 +159,22 @@ func (l *authLimits) failed(email, ip string, failure error) error {
 		return errTooManyAttempts
 	}
 	return failure
+}
+
+// secondFactor takes a second-factor attempt (a code or a passkey) on the account with
+// user ID userID from the client at ip: from the bucket for that account and address
+// (but for loopback, which can't tell its clients apart), then from the account's
+// second-factor ceiling. Either empty refuses it with errTooManyAttempts. They're
+// counted apart from passwords: only someone past the first factor gets this far.
+func (l *authLimits) secondFactor(userID, ip string) error {
+	if l == nil {
+		return nil
+	}
+	key := "2fa|" + accountKey(userID)
+	if !sharedAddress(ip) && !l.perAccount.take(key+"|"+clientKey(ip)) || !l.secondFactors.take(key) {
+		return errTooManyAttempts
+	}
+	return nil
 }
 
 // signup takes a sign-up attempt with email, counted by its mailbox (mailboxKey), or

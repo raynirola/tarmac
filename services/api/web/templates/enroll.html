@@ -1,0 +1,24 @@
+{{define "content"}}<div class="auth">
+{{if .Finish}}<h1>Save your recovery codes</h1>
+{{with .Codes}}<p>If you lose your authenticator app and passkeys, each of these codes signs you in once. Keep them somewhere safe: they aren't shown again.</p>
+{{template "recovery-codes" .}}
+{{else}}<p class="muted">Your recovery codes were shown already. You can make new ones from your account page.</p>{{end}}
+<form method="post" action="/login/finish"><button class="primary">Continue</button></form>
+{{else if .Setup}}<h1>Set up your authenticator app</h1>
+<p>Scan this with your authenticator app (1Password, Google Authenticator, Authy...), then enter the code it shows.</p>
+{{template "totp-setup" .Setup}}
+{{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+<form method="post" action="/login/enroll/totp/confirm"><input type="hidden" name="device" value="{{.Setup.ID}}">
+  <label>Code<input name="code" autocomplete="one-time-code" inputmode="numeric" required autofocus></label>
+  <button class="primary">Turn on</button></form>
+{{else}}<h1>Set up two-factor authentication</h1>
+<p>Every tarmac account signs in with a second step. Choose one for {{.Email}}; you can add more later.</p>
+{{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+<form method="post" action="/login/enroll/totp"><input type="hidden" name="name" value="Authenticator app"><button class="primary">Use an authenticator app</button></form>
+{{if .PasskeysHere}}<div class="passkey-box" data-passkey-box hidden><input type="hidden" data-passkey-name value="Passkey">
+  <button type="button" data-passkey="register" data-options="/login/enroll/passkey/options" data-finish="/login/enroll/passkey">Use a passkey</button>
+  <p class="err" data-passkey-error hidden></p></div>
+<form method="post" action="/login/enroll/codes" id="enroll-codes" hidden></form>{{end}}
+{{end}}
+<form method="post" action="/logout"><p class="muted">Not now? <button class="link">Sign out</button></p></form>
+</div>{{if .PasskeysHere}}<script src="/assets/passkey.js" defer></script>{{end}}{{end}}

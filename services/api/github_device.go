@@ -38,12 +38,12 @@ func (s *server) handleStartDevice(w http.ResponseWriter, r *http.Request) {
 		"expires_in": dc.ExpiresIn, "interval": int(interval.Seconds())})
 }
 
-// handlePollDevice takes {"handle", "token_name"?}: 202 while waiting, then the same
-// response as a password login.
+// handlePollDevice takes {"handle"}: 202 while waiting, then the same
+// response as a password login: GitHub is only the first factor, so it's a challenge
+// for the second (or for enrolling one).
 func (s *server) handlePollDevice(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Handle    string `json:"handle"`
-		TokenName string `json:"token_name"`
+		Handle string `json:"handle"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, err)
@@ -84,9 +84,6 @@ func (s *server) handlePollDevice(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if req.TokenName == "" {
-		req.TokenName = "tarmac CLI"
-	}
-	s.auditAs(r, u, "", "account.login", u.Email, http.StatusOK, map[string]any{"via": "github", "github": gu.Login, "token": req.TokenName})
-	s.respondWithToken(w, r, u, req.TokenName, http.StatusOK)
+	s.auditAs(r, u, "", "account.login", u.Email, http.StatusOK, map[string]any{"via": "github", "github": gu.Login, "second_factor": "pending"})
+	s.respondWithChallenge(w, r, u, viaGitHub, http.StatusOK)
 }

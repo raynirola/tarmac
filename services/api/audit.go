@@ -92,6 +92,17 @@ var auditActions = map[string]string{
 	"DELETE /v1/tokens/{id}": "token.revoke",
 	"POST /v1/auth/logout":   "account.logout",
 
+	// Second factors (dashboard_2fa.go, cli_approval.go)
+	"POST /account/confirm":                  "account.confirm",
+	"POST /account/2fa/totp":                 "account.2fa_totp_setup",
+	"POST /account/2fa/totp/confirm":         "account.2fa_enrolled",
+	"POST /account/2fa/totp/{id}/remove":     "account.2fa_removed",
+	"POST /account/2fa/passkeys":             "account.2fa_enrolled",
+	"POST /account/2fa/passkeys/{id}/remove": "account.2fa_removed",
+	"POST /account/2fa/recovery":             "account.recovery_codes_regenerated",
+	"POST /cli/approve":                      "account.cli_approved",
+	"POST /v1/operator/reset-2fa":            "account.2fa_reset",
+
 	// Operators
 	"POST /v1/suspended-workspaces/{workspace}/restore": "workspace.restore",
 	"DELETE /v1/suspended-workspaces/{workspace}":       "workspace.delete",
@@ -236,10 +247,12 @@ func (r *statusRecorder) WriteHeader(code int) {
 func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 // audited records changes made through a route. Reads aren't logged; neither are the
-// public sign-in routes, which log themselves.
+// public sign-in routes and a pending sign-in's (they log themselves, failures in
+// summary), nor the first request of a passkey ceremony, which changes nothing.
 func (s *server) audited(pattern string, h http.HandlerFunc) http.HandlerFunc {
 	method, _, _ := strings.Cut(pattern, " ")
-	if method == http.MethodGet || method == http.MethodHead || publicRoutes[pattern] {
+	if method == http.MethodGet || method == http.MethodHead || publicRoutes[pattern] || pendingRoutes[pattern] && pattern != "POST /logout" ||
+		strings.HasSuffix(pattern, "/options") {
 		return h
 	}
 	return func(w http.ResponseWriter, r *http.Request) {

@@ -1,5 +1,6 @@
 // The account API: signing up, signing in and out, the signed-in user, and their API
-// tokens. Password changes and resets are in account.go and password.go.
+// tokens. Signing in takes a second factor (api_2fa.go). Password changes and resets
+// are in account.go and password.go.
 
 package main
 
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -140,7 +142,8 @@ func (s *server) pendingInvitation(ctx context.Context, token string) (pendingIn
 var errNoInvitation = notFoundf("that invitation doesn't exist, was used, or expired")
 
 // handleSignup creates an account from {"email", "name"?, "password", "invite"?} and
-// signs it in, returning an API token for the CLI.
+// answers with a challenge for enrolling its first second factor (handleEnrollTOTP),
+// after which it gets an API token.
 func (s *server) handleSignup(w http.ResponseWriter, r *http.Request) {
 	var req struct{ Email, Name, Password, Invite string }
 	if err := decodeJSON(r, &req); err != nil {
@@ -154,10 +157,12 @@ func (s *server) handleSignup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditAs(r, u, "", "account.signup", u.Email, http.StatusCreated, nil)
-	s.respondWithToken(w, r, u, "tarmac CLI", http.StatusCreated)
+	s.respondWithChallenge(w, r, u, viaPassword, http.StatusCreated)
 }
 
-// handleLogin exchanges an email and password for an API token.
+// handleLogin checks an email and password and answers with a challenge for the second
+// factor (handleSecondFactor), which gets the API token; an account with no factor yet
+// gets an enrollment-required error carrying a challenge to enroll with.
 func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	var req struct{ Email, Password, TokenName string }
 	if err := decodeJSON(r, &req); err != nil {
@@ -180,28 +185,34 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if req.TokenName == "" {
-		req.TokenName = "tarmac CLI"
-	}
-	s.auditAs(r, u, "", "account.login", u.Email, http.StatusOK, map[string]any{"token": req.TokenName})
-	s.respondWithToken(w, r, u, req.TokenName, http.StatusOK)
+	s.auditAs(r, u, "", "account.login", u.Email, http.StatusOK, map[string]any{"second_factor": "pending"})
+	s.respondWithChallenge(w, r, u, viaPassword, http.StatusOK)
 }
 
-// respondWithToken makes an API token named tokenName for u, signed in with a password
-// or GitHub, and responds with it, when it expires, u and u's workspaces. It lasts the
-// default lifetime (TARMAC_TOKEN_DAYS).
-func (s *server) respondWithToken(w http.ResponseWriter, r *http.Request, u User, tokenName string, status int) {
-	t, token, err := s.newTokenFor(r.Context(), principal{User: u}, tokenName, tokenAsk{})
+// respondWithToken makes an API token named tokenName for u, as ask asks (a sign-in
+// that proved both factors asks with SignIn), and responds with tokenResponse.
+func (s *server) respondWithToken(w http.ResponseWriter, r *http.Request, u User, tokenName string, ask tokenAsk, status int) {
+	resp, err := s.tokenResponse(r, u, tokenName, ask)
 	if err != nil {
 		writeErr(w, err)
 		return
+	}
+	writeJSON(w, status, resp)
+}
+
+// tokenResponse makes an API token named tokenName for u, as ask asks, lasting the
+// default lifetime (TARMAC_TOKEN_DAYS), and returns what a sign-in answers: the token,
+// when it expires, u and u's workspaces.
+func (s *server) tokenResponse(r *http.Request, u User, tokenName string, ask tokenAsk) (map[string]any, error) {
+	t, token, err := s.newTokenFor(r.Context(), principal{User: u}, tokenName, ask)
+	if err != nil {
+		return nil, err
 	}
 	workspaces, err := s.workspacesFor(r.Context(), u.ID)
 	if err != nil {
-		writeErr(w, err)
-		return
+		return nil, err
 	}
-	writeJSON(w, status, map[string]any{"token": token, "expires_at": t.ExpiresAt, "user": u, "workspaces": workspaces})
+	return map[string]any{"token": token, "expires_at": t.ExpiresAt, "user": u, "workspaces": workspaces}, nil
 }
 
 // handleLogout revokes the token or session the request used, and closes the streams
@@ -256,7 +267,13 @@ type createdToken struct {
 }
 
 // handleCreateToken makes a token for CI and the like; the plaintext is returned once.
+// It takes a recent sign-in (needRecent).
 func (s *server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
+	p, _ := principalFrom(r.Context())
+	if err := needRecent(p, time.Now()); err != nil {
+		writeErr(w, err)
+		return
+	}
 	var req createTokenRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, err)
@@ -271,7 +288,6 @@ func (s *server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	p, _ := principalFrom(r.Context())
 	t, token, err := s.newTokenFor(r.Context(), p, req.Name, tokenAsk{Scope: scope, Days: req.ExpiresInDays})
 	if err != nil {
 		writeErr(w, err)

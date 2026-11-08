@@ -1,6 +1,7 @@
 // Dashboard sign-in, sign-up, password resets, invitations, workspace switching and
 // the workspace page. The account page is in account.go, GitHub sign-in in
-// github_auth.go; their templates are under web/templates.
+// github_signin.go, second factors in dashboard_2fa.go; their templates are under
+// web/templates.
 
 package main
 
@@ -56,6 +57,7 @@ func (s *server) dashboardAuthRoutes(rt *router) {
 	rt.HandleFunc("POST /workspace/notifications", s.actionAddChannel)
 	rt.HandleFunc("POST /workspace/notifications/{id}/test", s.actionTestChannel)
 	rt.HandleFunc("POST /workspace/notifications/{id}/remove", s.actionRemoveChannel)
+	s.dashboard2FARoutes(rt)
 }
 
 // safeNext keeps post-login and post-form redirects on this site: next must be a path
@@ -102,45 +104,51 @@ func setWorkspaceCookie(w http.ResponseWriter, r *http.Request, slug string) {
 
 // pageLogin shows the sign-in form; ?next= is where it goes after.
 func (s *server) pageLogin(w http.ResponseWriter, r *http.Request) {
-	render(w, loginPage, map[string]any{"Title": "Sign in", "Next": safeNext(r.URL.Query().Get("next")), "GitHub": s.github != nil,
-		"ConfirmGitHub": s.pendingIdentityLogin(r)})
+	render(w, loginPage, s.loginData(r, r.URL.Query().Get("next"), "", ""))
 }
 
-// actionLogin signs in with an email and password, and goes on to the form's next
-// page. Wrong passwords answer 401 and, repeated, block the address for a while. A
+// loginData is what the sign-in page shows for r: where it goes after, the email typed,
+// the last try's error, and which other ways to sign in there are here.
+func (s *server) loginData(r *http.Request, next, email, errMsg string) map[string]any {
+	_, _, passkeys := webauthnRP(s.dashboardURL, r)
+	return map[string]any{"Title": "Sign in", "Next": safeNext(next), "Email": email, "Err": errMsg, "GitHub": s.github != nil,
+		"Passkeys": passkeys, "ConfirmGitHub": s.pendingIdentityLogin(r)}
+}
+
+// actionLogin checks an email and password, the first factor, and sends the browser on
+// to its second (or to enrolling one), in a pending sign-in that remembers the form's
+// next page. Wrong passwords answer 401 and, repeated, block the address for a while. A
 // GitHub link the page was asking the password for is confirmed (confirmPendingIdentity).
 func (s *server) actionLogin(w http.ResponseWriter, r *http.Request) {
 	email, next := r.FormValue("email"), safeNext(r.FormValue("next"))
-	fail := func(msg string) {
-		w.WriteHeader(http.StatusUnauthorized)
-		render(w, loginPage, map[string]any{"Title": "Sign in", "Next": next, "Email": email, "Err": msg, "GitHub": s.github != nil,
-			"ConfirmGitHub": s.pendingIdentityLogin(r)})
+	fail := func(status int, msg string) {
+		w.WriteHeader(status)
+		render(w, loginPage, s.loginData(r, next, email, msg))
 	}
 	key := s.logins.key(r, email)
 	if s.logins.blocked(key) {
-		fail("Too many failed sign-ins. Try again in a few minutes.")
+		fail(http.StatusUnauthorized, "Too many failed sign-ins. Try again in a few minutes.")
 		return
 	}
 	u, err := s.authenticateUser(r.Context(), email, r.FormValue("password"), clientIP(r))
 	if err != nil && err != errBadLogin { // limited or busy: not a failed sign-in
-		w.WriteHeader(errStatus(err))
-		render(w, loginPage, map[string]any{"Title": "Sign in", "Next": next, "Email": email, "Err": userMessage(err), "GitHub": s.github != nil,
-			"ConfirmGitHub": s.pendingIdentityLogin(r)})
+		fail(errStatus(err), userMessage(err))
 		return
 	}
 	if err != nil {
 		s.logins.fail(key)
 		s.auditAs(r, User{Email: strings.ToLower(email)}, "", "account.login", email, http.StatusUnauthorized, nil)
-		fail("Wrong email or password.")
+		fail(http.StatusUnauthorized, "Wrong email or password.")
 		return
 	}
-	if err := s.startSession(w, r, u); err != nil {
+	to, err := s.startPending(w, r, u, viaPassword, next)
+	if err != nil {
 		pageErr(w, err)
 		return
 	}
-	s.auditAs(r, u, "", "account.login", u.Email, http.StatusOK, nil)
+	s.auditAs(r, u, "", "account.login", u.Email, http.StatusOK, map[string]any{"second_factor": "pending"})
 	s.confirmPendingIdentity(w, r, u)
-	http.Redirect(w, r, next, http.StatusSeeOther)
+	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
 // pageSignup shows the sign-up form, filled in from an invitation's link.
@@ -149,9 +157,10 @@ func (s *server) pageSignup(w http.ResponseWriter, r *http.Request) {
 		"Invite": r.URL.Query().Get("invite"), "Email": r.URL.Query().Get("email")})
 }
 
-// actionSignup creates an account and signs it in. A rejected sign-up shows the form
-// again with the reason, under the error's status. An invited sign-up goes back to its
-// invitation, to accept once the email is confirmed.
+// actionSignup creates an account and sends it on to enroll its first second factor,
+// in a pending sign-in. A rejected sign-up shows the form again with the reason, under
+// the error's status. An invited sign-up goes back to its invitation after, to accept
+// once the email is confirmed.
 func (s *server) actionSignup(w http.ResponseWriter, r *http.Request) {
 	invite := strings.TrimSpace(r.FormValue("invite"))
 	u, err := s.signup(r.Context(), signupRequest{Email: r.FormValue("email"), Name: r.FormValue("name"),
@@ -168,19 +177,22 @@ func (s *server) actionSignup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditAs(r, u, "", "account.signup", u.Email, http.StatusCreated, nil)
-	if err := s.startSession(w, r, u); err != nil {
+	next := "/"
+	if invite != "" {
+		next = "/invite/" + url.PathEscape(invite)
+	}
+	to, err := s.startPending(w, r, u, viaPassword, next)
+	if err != nil {
 		pageErr(w, err)
 		return
-	}
-	to := "/"
-	if invite != "" {
-		to = "/invite/" + url.PathEscape(invite)
 	}
 	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
-// actionLogout ends the browser's session and returns to the sign-in page.
+// actionLogout ends the browser's session, or its sign-in waiting for a second
+// factor, and returns to the sign-in page.
 func (s *server) actionLogout(w http.ResponseWriter, r *http.Request) {
+	s.endPending(w, r)
 	if token := requestSession(r); token != "" {
 		s.db.Exec(r.Context(), `DELETE FROM sessions WHERE token_hash = $1`, hashSecret(token))
 	}
@@ -218,9 +230,11 @@ func (s *server) pageReset(w http.ResponseWriter, r *http.Request) {
 	render(w, resetPage, map[string]any{"Title": "Choose a new password", "Token": r.PathValue("token"), "Email": u.Email})
 }
 
-// actionReset sets a new password from a reset link and signs the user in. A password
-// that's refused shows the form again with the reason; a reset that recovered the
-// account says what that changed, as confirming does.
+// actionReset sets a new password from a reset link and goes on to sign in: the reset
+// is only the first factor, so the browser goes to the second (or, for a recovered
+// account, whose factors went with it, to enrolling one). A password that's refused
+// shows the form again with the reason; a reset that recovered the account says what
+// that changed, as confirming does.
 func (s *server) actionReset(w http.ResponseWriter, r *http.Request) {
 	token := r.PathValue("token")
 	u, recovered, err := s.resetPassword(r.Context(), token, r.FormValue("password"))
@@ -235,15 +249,16 @@ func (s *server) actionReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditAs(r, u, "", "account.password_reset", u.Email, http.StatusOK, resetDetails(recovered))
-	if err := s.startSession(w, r, u); err != nil {
+	to, err := s.startPending(w, r, u, viaPassword, "/")
+	if err != nil {
 		pageErr(w, err)
 		return
 	}
 	if recovered { // say what came of it, as confirming does
-		render(w, verifyPage, map[string]any{"Title": "Password changed", "Done": u.Email, "Recovered": true})
+		render(w, verifyPage, map[string]any{"Title": "Password changed", "Done": u.Email, "Recovered": true, "Continue": to})
 		return
 	}
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
 // pageInvite shows an invitation. Signed-in users accept it; others sign up or sign in first.
@@ -420,8 +435,11 @@ func (s *server) memberAction(w http.ResponseWriter, r *http.Request, roleName s
 
 // actionCreateToken creates an API token for the signed-in user, with the scope and
 // lifetime in days the form asks for (defaults when empty), and shows it once on the
-// account page. Without a name, it's named for today's date.
+// account page. Without a name, it's named for today's date. It takes a recent sign-in.
 func (s *server) actionCreateToken(w http.ResponseWriter, r *http.Request) {
+	if !s.needRecentPage(w, r) {
+		return
+	}
 	p, _ := principalFrom(r.Context())
 	name := strings.TrimSpace(r.FormValue("name"))
 	if name == "" {

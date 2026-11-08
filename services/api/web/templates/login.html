@@ -4,10 +4,12 @@
 {{with .ConfirmGitHub}}<p class="flash">Enter your password once to keep signing in with GitHub as {{.}}.</p>{{end}}
 <form method="post" action="/login">
   <input type="hidden" name="next" value="{{.Next}}">
-  <label>Email<input name="email" type="email" autocomplete="username" value="{{.Email}}" required autofocus></label>
+  <label>Email<input name="email" type="email" autocomplete="username webauthn" value="{{.Email}}" required autofocus></label>
   <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
   <button class="primary">Sign in</button>
 </form>
+{{if .Passkeys}}<div class="passkey-box" data-passkey-box hidden><button type="button" data-passkey="login" data-options="/login/passkey/options" data-finish="/login/passkey" data-next="{{.Next}}">Sign in with a passkey</button>
+  <p class="err" data-passkey-error hidden></p></div>{{end}}
 {{if .GitHub}}<form method="get" action="/login/github"><input type="hidden" name="next" value="{{.Next}}"><button style="width:100%">Sign in with GitHub</button></form>{{end}}
 <p class="muted"><a href="/forgot{{with .Email}}?email={{.}}{{end}}">Forgot your password?</a> New here? <a href="/signup">Create an account</a>.</p>
-</div>{{end}}
+</div>{{if .Passkeys}}<script src="/assets/passkey.js" defer></script>{{end}}{{end}}
