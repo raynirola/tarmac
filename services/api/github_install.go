@@ -87,7 +87,7 @@ func (s *server) installCallback(w http.ResponseWriter, r *http.Request) {
 		pageErr(w, &apiError{http.StatusForbidden, "sign in first, then connect GitHub from the workspace page"})
 		return
 	}
-	token, err := s.github.exchangeCode(ctx, r.URL.Query().Get("code"), s.githubRedirectURI())
+	token, err := s.github.exchangeCode(ctx, r.URL.Query().Get("code"), s.githubInstallRedirect())
 	if err != nil {
 		pageErr(w, err)
 		return

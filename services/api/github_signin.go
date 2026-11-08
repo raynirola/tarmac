@@ -35,26 +35,38 @@ type oauthState struct {
 	account      string // confirm: who the installation is on
 	accountType  string
 	next         string // login: where to go after
+	redirect     string // where GitHub returns: the callback on the address this flow started at
 	expires      time.Time
 }
 
-// githubRedirectURI is where GitHub returns after authorizing: pageGitHubCallback.
-func (s *server) githubRedirectURI() string { return s.dashboardURL + "/github/callback" }
+// githubInstallRedirect is where GitHub returns after an install that asks for the
+// user's authorization: the app's first callback URL, the dashboard's own address.
+func (s *server) githubInstallRedirect() string { return s.dashboardURL + "/github/callback" }
 
-// startOAuth sends the browser to GitHub to authorize, remembering why.
-// It's only started at the dashboard's own URL: the browser has to bring the flow's
-// cookie back to where GitHub returns.
+// githubCallback is the callback on the dashboard address r came to (DASHBOARD_URL, or
+// one of DASHBOARD_HOSTS over HTTPS), or false at any other address. GitHub only returns
+// to callback URLs registered on the app, so each address needs its own there.
+func (s *server) githubCallback(r *http.Request) (string, bool) {
+	_, origin, ok := webauthnRP(s.dashboardURL, r)
+	return origin + "/github/callback", ok
+}
+
+// startOAuth sends the browser to GitHub to authorize, remembering why. GitHub returns
+// to the dashboard address the flow started at, so the browser brings the flow's
+// cookie (host-only) back with it.
 func (s *server) startOAuth(w http.ResponseWriter, r *http.Request, st oauthState) {
-	if !atDashboardURL(s.dashboardURL, r) {
+	redirect, ok := s.githubCallback(r)
+	if !ok {
 		pageErr(w, badRequestf("GitHub can only be used from %s; open it there", s.dashboardURL))
 		return
 	}
 	nonce, _ := newSecret("")
+	st.redirect = redirect
 	st.expires = time.Now().Add(10 * time.Minute)
 	s.oauthStates.Store(nonce, st)
 	setCookie(w, r, &http.Cookie{Name: oauthStateCookie, Value: nonce, HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		MaxAge: 600})
-	http.Redirect(w, r, s.github.authorizeURL(s.githubRedirectURI(), nonce), http.StatusSeeOther)
+	http.Redirect(w, r, s.github.authorizeURL(st.redirect, nonce), http.StatusSeeOther)
 }
 
 // takeOAuthState returns the flow a callback belongs to, once.
@@ -112,7 +124,7 @@ func (s *server) pageGitHubCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	token, err := s.github.exchangeCode(ctx, r.URL.Query().Get("code"), s.githubRedirectURI())
+	token, err := s.github.exchangeCode(ctx, r.URL.Query().Get("code"), st.redirect)
 	if err != nil {
 		pageErr(w, err)
 		return

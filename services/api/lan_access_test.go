@@ -4,7 +4,7 @@ import (
 	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
-	"strings"
+	"net/url"
 	"testing"
 )
 
@@ -262,36 +262,45 @@ func TestSignInOnlyWhereSessionsCount(t *testing.T) {
 	}
 }
 
-// TestGitHubOnlyFromDashboardURL checks that a GitHub flow only starts at the
-// dashboard's own URL, where GitHub returns with it.
-func TestGitHubOnlyFromDashboardURL(t *testing.T) {
+// TestGitHubCallbackPerAddress checks that a GitHub flow returns to the dashboard
+// address it started at (DASHBOARD_URL, or a DASHBOARD_HOSTS name over HTTPS), and isn't
+// started anywhere else.
+func TestGitHubCallbackPerAddress(t *testing.T) {
 	withLAN(t, "s3cret")
 	for _, c := range []struct {
-		dashboard, host, proto string
-		ok                     bool
+		dashboard, host, proto, callback string
 	}{
-		{"http://tarmac.localhost:8080", "tarmac.localhost:8080", "", true},
-		{"http://tarmac.localhost:8080", "tarmac.localhost", "https", false},
-		{"http://tarmac.localhost:8080", "tarmac.local", "https", false},
-		{"https://tarmac.localhost", "tarmac.localhost", "https", true},
-		{"https://tarmac.localhost", "tarmac.localhost:8080", "", false},
+		{"http://tarmac.localhost:8080", "tarmac.localhost:8080", "", "http://tarmac.localhost:8080/github/callback"},
+		{"http://tarmac.localhost:8080", "tarmac.local", "https", "https://tarmac.local/github/callback"},
+		{"https://tarmac.localhost", "tarmac.localhost", "https", "https://tarmac.localhost/github/callback"},
+		{"http://tarmac.localhost:8080", "tarmac.localhost", "https", ""}, // not the dashboard's own origin
+		{"http://tarmac.localhost:8080", "tarmac.local", "", ""},          // a LAN name over plain HTTP
+		{"https://tarmac.localhost", "tarmac.localhost:8080", "", ""},     // plain HTTP for an HTTPS dashboard
+		{"http://tarmac.localhost:8080", "evil.example", "https", ""},     // not a dashboard address
 	} {
-		r := httptest.NewRequest(http.MethodGet, "/github/login", nil)
+		r := httptest.NewRequest(http.MethodGet, "/login/github", nil)
 		r.Host = c.host
 		if c.proto != "" {
 			r.Header.Set("X-Forwarded-Proto", c.proto)
 			r.Header.Set(edgeHeader, "s3cret")
 		}
-		if atDashboardURL(c.dashboard, r) != c.ok {
-			t.Errorf("%s at %s (%s): want %v", c.dashboard, c.host, c.proto, c.ok)
-		}
-		if c.ok {
+		s := &server{dashboardURL: c.dashboard, github: &githubApp{web: "https://github.com", clientID: "Iv1.test"}}
+		w := httptest.NewRecorder()
+		s.startOAuth(w, r, oauthState{purpose: "login"})
+		if c.callback == "" {
+			if w.Code != http.StatusBadRequest || len(w.Result().Cookies()) != 0 {
+				t.Errorf("%s at %s (%s): %d, %v; want refused", c.dashboard, c.host, c.proto, w.Code, w.Header().Values("Set-Cookie"))
+			}
 			continue
 		}
-		w := httptest.NewRecorder()
-		(&server{dashboardURL: c.dashboard}).startOAuth(w, r, oauthState{purpose: "login"})
-		if w.Code != http.StatusBadRequest || len(w.Result().Cookies()) != 0 || !strings.Contains(w.Body.String(), c.dashboard) {
-			t.Errorf("%s at %s (%s): %d, %v", c.dashboard, c.host, c.proto, w.Code, w.Header().Values("Set-Cookie"))
+		loc, _ := url.Parse(w.Header().Get("Location"))
+		if w.Code != http.StatusSeeOther || loc == nil || loc.Query().Get("redirect_uri") != c.callback {
+			t.Errorf("%s at %s (%s): %d to %s; want redirect_uri %s", c.dashboard, c.host, c.proto, w.Code, w.Header().Get("Location"), c.callback)
+			continue
+		}
+		v, _ := s.oauthStates.Load(loc.Query().Get("state"))
+		if st, _ := v.(oauthState); st.redirect != c.callback {
+			t.Errorf("%s at %s: the flow remembers %q, want %q (the code exchange must match)", c.dashboard, c.host, st.redirect, c.callback)
 		}
 	}
 }

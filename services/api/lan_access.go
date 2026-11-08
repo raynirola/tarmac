@@ -137,13 +137,6 @@ func sessionScope(r *http.Request) (scope string, ok bool) {
 // a sessionScope.
 func boundSession(scope, token string) string { return scope + " " + token }
 
-// atDashboardURL reports whether r was sent to the dashboard's own URL (its scheme and
-// host), where GitHub returns after authorizing.
-func atDashboardURL(dashboardURL string, r *http.Request) bool {
-	u, err := url.Parse(dashboardURL)
-	return err == nil && requestHost(r) == urlHost(dashboardURL) && (u.Scheme == "https") == secureRequest(r)
-}
-
 // loopbackRedirect is where a browser request to the API's loopback address goes
 // instead, with the redirect's status: the same page on the dashboard's own host
 // (307), or, for a form sent from a page still open there, the page it was sent from
