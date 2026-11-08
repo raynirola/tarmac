@@ -508,9 +508,9 @@
 <td><span class="badge {{if ge .Status 500}}failed{{else if ge .Status 400}}building{{else}}live{{end}}">{{.Status}}</span></td>
 <td class="muted num">{{printf "%.1f" .DurationMS}} ms</td><td class="muted">{{if .TLS}}https://{{end}}{{.Host}}</td></tr>{{end}}
 </table></div>{{end}}
-{{if or .Svc.Live .Svc.Engine}}<div class="section-head"><h2 id="console">Terminal</h2>{{if .CanEdit}}<div class="head-actions">
+{{if and .Svc.Live (not .Svc.Engine)}}<div class="section-head"><h2 id="console">Terminal</h2>{{if .CanEdit}}<div class="head-actions">
   <button type="button" data-term-full hidden>Full screen</button><button type="button" class="primary" data-term-open>Open a shell</button></div>{{end}}</div>
 {{if .CanEdit}}<div class="terminal" data-terminal="/v1/projects/{{.Svc.Project}}/environments/{{.Svc.Environment}}/services/{{.Svc.Name}}/terminal" hidden></div>{{end}}
-<p class="muted">A shell inside {{.Svc.Name}}{{if not .Svc.Engine}}'s first replica{{end}}{{if .CanEdit}}{{else}} (needs developer access){{end}}. From your terminal: <code>tarmac shell -p {{.Svc.Project}} -e {{.Svc.Environment}} -s {{.Svc.Name}}</code></p>{{end}}
+<p class="muted">A shell inside {{.Svc.Name}}'s first replica{{if .CanEdit}}{{else}} (needs developer access){{end}}. From your terminal: <code>tarmac shell -p {{.Svc.Project}} -e {{.Svc.Environment}} -s {{.Svc.Name}}</code></p>{{end}}
 </section>
 {{end}}

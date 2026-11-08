@@ -38,10 +38,19 @@ func (seaweedfs) NewCredentials(name string) Credentials {
 // from a JSON file written from the environment at start: reading, writing, listing and
 // tagging in the service's bucket, and nothing else (no Admin: no other buckets, no
 // creating or deleting them). The platform manages the bucket with weed shell inside the
-// container, which needs no identity.
+// container, which needs no identity. Only the S3 gateway listens on the network
+// (seaweedBind): the master, volume and filer servers, which take no credentials, listen
+// on the container's loopback, where the gateway and weed shell reach them.
 const seaweedS3Config = `printf '{"identities":[{"name":"app","credentials":[{"accessKey":"%s","secretKey":"%s"}],` +
 	`"actions":["Read:%s","Write:%s","List:%s","Tagging:%s"]}]}' "$S3_ACCESS_KEY" "$S3_SECRET_KEY" "$S3_BUCKET" "$S3_BUCKET" "$S3_BUCKET" "$S3_BUCKET" > /etc/tarmac-s3.json && ` +
-	`exec weed server -dir=/data -ip.bind=0.0.0.0 -s3 -s3.port=8333 -s3.config=/etc/tarmac-s3.json`
+	`exec weed server -dir=/data ` + seaweedBind + ` -s3 -s3.port=8333 -s3.config=/etc/tarmac-s3.json`
+
+// seaweedBind are weed server's addresses: every server on 127.0.0.1, under which they
+// also find each other, except the S3 gateway, on every interface.
+const seaweedBind = `-ip=127.0.0.1 -ip.bind=127.0.0.1 -s3.ip.bind=0.0.0.0`
+
+// seaweedMaster is the master server's address inside the container, for weed shell.
+const seaweedMaster = "127.0.0.1:9333"
 
 // Container runs a single SeaweedFS server with its S3 gateway on port 8333.
 func (seaweedfs) Container(version string, c Credentials) Container {
@@ -62,7 +71,7 @@ func (seaweedfs) ReadyCheck(Credentials) []string {
 
 // InitCommands creates the bucket, then succeeds only once it's listed.
 func (seaweedfs) InitCommands(c Credentials) [][]string {
-	shell := " | weed shell -master=localhost:9333 2>/dev/null"
+	shell := " | weed shell -master=" + seaweedMaster + " 2>/dev/null"
 	return [][]string{{"sh", "-c", "echo 's3.bucket.create -name " + c["bucket"] + "'" + shell + " >/dev/null; " +
 		"echo 's3.bucket.list'" + shell + " | grep -qw " + c["bucket"]}}
 }
@@ -107,5 +116,5 @@ func (seaweedfs) ApplyCommands(c Credentials, s map[string]string) [][]string {
 	if ttl := s["object_ttl"]; ttl != "" {
 		rule = "fs.configure -locationPrefix=/buckets/" + c["bucket"] + "/ -ttl=" + ttl + " -apply"
 	}
-	return [][]string{{"sh", "-c", "echo '" + rule + "' | weed shell -master=localhost:9333 2>&1 | grep -qv -i error"}}
+	return [][]string{{"sh", "-c", "echo '" + rule + "' | weed shell -master=" + seaweedMaster + " 2>&1 | grep -qv -i error"}}
 }

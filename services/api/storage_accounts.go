@@ -3,9 +3,8 @@
 // them (an admin account it creates in the store), and the store stops accepting
 // anonymous requests. Each workspace gets its own bucket, and each of its databases'
 // point-in-time archives an account that reaches only that archive (pitr_storage.go): a
-// database container (which its owner and its apps can run commands in) never holds
-// credentials that reach another database's archive, another workspace's data, or the
-// platform's backups and source archives.
+// database container never holds credentials that reach another database's archive,
+// another workspace's data, or the platform's backups and source archives.
 //
 // Accounts are made in SeaweedFS with weed shell's s3.configure, run in its container
 // (S3_CONTAINER). Another store would take its own IAM calls here.

@@ -38,14 +38,14 @@ func (rabbitmq) AppUser() string { return "app" }
 
 // rabbitAppAccount creates the app account if it isn't there, sets its password, takes
 // away any tags (no management, policies or other users), and gives it the default
-// virtual host, all of it. The password comes in through the environment; rabbitmqctl
-// takes it as an argument, so it's in rabbitmqctl's arguments inside the container
-// (where only the platform runs commands) for a moment.
+// virtual host, all of it. The password comes in through the environment and reaches
+// rabbitmqctl on stdin (it reads it there when it's left out of the arguments), from
+// the shell's own printf, so it's in no process's arguments.
 const rabbitAppAccount = `set -e
 if ! rabbitmqctl -q list_users | cut -f1 | grep -qx "$1"; then
-  rabbitmqctl -q add_user "$1" "$TARMAC_RABBIT_APP_PASSWORD"
+  printf '%s\n' "$TARMAC_RABBIT_APP_PASSWORD" | rabbitmqctl -q add_user "$1"
 fi
-rabbitmqctl -q change_password "$1" "$TARMAC_RABBIT_APP_PASSWORD"
+printf '%s\n' "$TARMAC_RABBIT_APP_PASSWORD" | rabbitmqctl -q change_password "$1"
 rabbitmqctl -q set_user_tags "$1"
 rabbitmqctl -q set_permissions -p / "$1" '.*' '.*' '.*'`
 
