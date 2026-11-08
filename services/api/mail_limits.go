@@ -98,7 +98,7 @@ func countInvites(ctx context.Context, tx querier, userID, wsID, mailbox string)
 		count(*) FILTER (WHERE invited_by = $1 AND created_at > now() - interval '1 hour'), count(*) FILTER (WHERE invited_by = $1),
 		count(*) FILTER (WHERE workspace_id = $2 AND created_at > now() - interval '1 hour'), count(*) FILTER (WHERE workspace_id = $2),
 		count(*) FILTER (WHERE to_mailbox AND created_at > now() - interval '1 hour'), count(*) FILTER (WHERE to_mailbox)
-		FROM (SELECT *, mailbox IS NOT DISTINCT FROM $3 AS to_mailbox FROM invitations WHERE created_at > now() - interval '1 day') i
+		FROM (SELECT *, mailbox = $3 AS to_mailbox FROM invitations WHERE created_at > now() - interval '1 day') i
 		WHERE invited_by = $1 OR workspace_id = $2 OR to_mailbox`,
 		userID, wsID, mailbox).Scan(&c.ByHour, &c.ByDay, &c.InHour, &c.InDay, &c.ToHour, &c.ToDay)
 	return c, err

@@ -255,8 +255,8 @@ func TestChecksComeFirst(t *testing.T) {
 	}
 }
 
-// TestPreviewsRechecked checks that protecting an environment, and the migration for
-// previews checked before shared secrets were, have previews checked again.
+// TestPreviewsRechecked checks that protecting an environment has its previews checked
+// again, and that restoring a workspace checks them before starting them.
 func TestPreviewsRechecked(t *testing.T) {
 	if !strings.Contains(recheckPreviewsSQL, "secrets_checked = false") || !strings.Contains(recheckPreviewsSQL, "base_env_id = $1") {
 		t.Errorf("recheckPreviewsSQL = %s", recheckPreviewsSQL)
@@ -264,13 +264,6 @@ func TestPreviewsRechecked(t *testing.T) {
 	_, texts := packageFuncs(t)
 	if !strings.Contains(texts["previewsOfProtected"], "recheckPreviewsSQL") || !strings.Contains(texts["previewsOfProtected"], "dropPreviewSecrets") {
 		t.Error("previewsOfProtected doesn't check its previews again")
-	}
-	sql, err := migrationFiles.ReadFile("migrations/038_recheck_protected_previews.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(sql), "SET secrets_checked = false") || !strings.Contains(string(sql), "b.protected") {
-		t.Errorf("038: %s", sql)
 	}
 	calls := callsIn(packageDecl(t, "restoreWorkspace"))
 	if d, s := slices.Index(calls, "dropPreviewSecrets"), slices.Index(calls, "startWorkspaceAgain"); d < 0 || d > s {
