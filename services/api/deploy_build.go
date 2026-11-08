@@ -61,27 +61,84 @@ func (s *server) buildConfig(ctx context.Context, svc Service, vars map[string]s
 // build never writes a cache this one reads. It returns what the image runs (icons.go),
 // which may be empty, and with Railpack is returned even if the build fails. It waits
 // its turn if the workspace already runs its most builds at once (buildQueue).
+//
+// A build that fails on a network hiccup (netFlake: a DNS lookup that came back "try
+// again", a reset connection) is run once more: BuildKit's cache keeps the steps that
+// finished, so only the one that failed runs again.
 func (s *server) build(ctx context.Context, image, src string, config []string, wsID, envID string, log deployLog) (string, error) {
 	var runtime string
 	waiting := func() { log.step("waiting for other builds in this workspace to finish") }
 	err := withBuilder(ctx, wsID, envID, waiting, func(builder string) (err error) {
+		dockerfile := false
 		if _, serr := os.Stat(filepath.Join(src, "Dockerfile")); serr == nil {
-			runtime, err = buildWithDockerfile(ctx, builder, image, src, log)
-			return err
+			dockerfile = true
 		}
-		log.step("no Dockerfile found, detecting the app with Railpack")
-		plan, detected, err := s.railpackPrepare(ctx, src, config, log)
-		if err != nil {
-			return err
+		var plan string
+		if !dockerfile {
+			log.step("no Dockerfile found, detecting the app with Railpack")
+			var detected string
+			if plan, detected, err = s.railpackPrepare(ctx, src, config, log); err != nil {
+				return err
+			}
+			runtime = detected
+			if err := scopeCaches(plan, envID); err != nil {
+				return fmt.Errorf("railpack plan: %w", err)
+			}
 		}
-		runtime = detected
-		if err := scopeCaches(plan, envID); err != nil {
-			return fmt.Errorf("railpack plan: %w", err)
+		for attempt := 1; ; attempt++ {
+			flake := &netFlake{}
+			if dockerfile {
+				runtime, err = buildWithDockerfile(ctx, builder, image, src, log, flake)
+			} else {
+				log.step("building image")
+				err = railpackBuild(ctx, builder, image, src, plan, config, log, flake)
+			}
+			if err == nil || attempt == buildAttempts || flake.seen == "" || ctx.Err() != nil {
+				return err
+			}
+			log.step("the build hit a network error (%s); trying once more", flake.seen)
 		}
-		log.step("building image")
-		return railpackBuild(ctx, builder, image, src, plan, config, log)
 	})
 	return runtime, err
+}
+
+// buildAttempts is how many times a build that keeps failing on network hiccups runs.
+const buildAttempts = 2
+
+// netFlakeMarkers are what build output says when a step failed on the network rather
+// than on the app: lookups that came back "try again", resets and timeouts.
+var netFlakeMarkers = []string{
+	"failed to lookup address information: try again",
+	"temporary failure in name resolution",
+	"error resolving dns",
+	"connection reset by peer",
+	"tls handshake timeout",
+	"i/o timeout",
+}
+
+// netFlake watches build output for netFlakeMarkers; seen is the first one found.
+type netFlake struct {
+	seen string
+	tail []byte // the end of the last write, for a marker split across writes
+}
+
+// Write looks for a marker in p (and what came just before it). It never fails.
+func (f *netFlake) Write(p []byte) (int, error) {
+	if f.seen != "" {
+		return len(p), nil
+	}
+	text := strings.ToLower(string(f.tail) + string(p))
+	for _, m := range netFlakeMarkers {
+		if strings.Contains(text, m) {
+			f.seen = m
+			return len(p), nil
+		}
+	}
+	if len(text) > 64 {
+		text = text[len(text)-64:]
+	}
+	f.tail = []byte(text)
+	return len(p), nil
 }
 
 // withBuilder runs f with the environment's builder, once the workspace has a place
@@ -103,11 +160,11 @@ func withBuilder(ctx context.Context, wsID, envID string, waiting func(), f func
 
 // buildWithDockerfile builds image from src's Dockerfile, and returns what the image
 // runs, guessed from the image.
-func buildWithDockerfile(ctx context.Context, builder, image, src string, log deployLog) (string, error) {
+func buildWithDockerfile(ctx context.Context, builder, image, src string, log deployLog, watch io.Writer) (string, error) {
 	log.step("building with Dockerfile")
 	counter := newCacheCounter()
 	out := newBuildOutput(log)
-	err := docker(ctx, deployLog{io.MultiWriter(out, counter)}, "buildx", "build", "--builder", builder, "--progress=plain", "--load", "-t", image, src)
+	err := docker(ctx, deployLog{io.MultiWriter(out, counter, watch)}, "buildx", "build", "--builder", builder, "--progress=plain", "--load", "-t", image, src)
 	out.Flush()
 	if line := cacheLine(counter); line != "" && err == nil {
 		log.step("%s", line)
@@ -159,7 +216,7 @@ func (s *server) railpackPrepare(ctx context.Context, src string, config []strin
 
 // railpackBuild builds image from src with the Railpack plan at plan, giving the build
 // config's variables as BuildKit secrets.
-func railpackBuild(ctx context.Context, builder, image, src, plan string, config []string, log deployLog) error {
+func railpackBuild(ctx context.Context, builder, image, src, plan string, config []string, log deployLog, watch io.Writer) error {
 	// BuildKit leaves secrets out of its cache keys, so without secrets-hash a layer that
 	// baked in one environment's values (e.g. Laravel's config cache) would be reused in
 	// another's build. Railpack's frontend uses the hash to invalidate those layers.
@@ -180,7 +237,7 @@ func railpackBuild(ctx context.Context, builder, image, src, plan string, config
 	build.Args = append(append(build.Args, secrets.args...), src)
 	counter := newCacheCounter()
 	shown := newBuildOutput(log)
-	out := io.MultiWriter(shown, counter)
+	out := io.MultiWriter(shown, counter, watch)
 	build.Stdout, build.Stderr = out, out
 	err = build.Run()
 	shown.Flush()
