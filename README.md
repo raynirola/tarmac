@@ -169,7 +169,16 @@ Add `.tools/bin` to your `PATH` to run `tarmac` from any folder:
 export PATH="$HOME/Developer/ideas/tarmac/.tools/bin:$PATH"
 ```
 
-Try the examples: `tarmac deploy examples/node-hello`, `examples/php-hello`, `examples/docker-hello`, `examples/node-db` (then `tarmac add postgres -p node-db`), and `examples/node-files` (then `tarmac volume add /data -p node-files` and `tarmac redeploy -p node-files`).
+Try the examples ([examples/](examples/README.md) has one per runtime: Node, Bun, Deno, Python, Go, Ruby, Rust, Java, Elixir, .NET, PHP, static HTML, a Dockerfile, a worker and a scheduled job): `tarmac deploy examples/node-hello`, `examples/php-hello`, `examples/docker-hello`, `examples/node-db` (then `tarmac add postgres -p node-db`), and `examples/node-files` (then `tarmac volume add /data -p node-files` and `tarmac redeploy -p node-files`).
+
+### Demo data
+
+With the platform running (`just dev`), `just seed` fills it with demo data:
+
+- **Accounts** `uxtest@tarmac.test` (a platform operator; its existing password and authenticator from `var/ux-test-account.env` are kept), `alice@tarmac.test` and `bob@tarmac.test`, each with a confirmed email, a password, an authenticator app and recovery codes, all written to `var/seed-accounts.env` (0600). Sign in with the password, then a code from the TOTP secret (`oathtool --totp -b <secret>`, or add the secret to an authenticator app).
+- **Workspaces** Acme (uxtest owner, alice developer), Globex (alice owner, uxtest admin) and Initech (bob owner, uxtest viewer, alice developer), with projects like `storefront`, `billing`, `analytics`, `marketing-site`, `platform` and `tps-reports`: every engine (Postgres with a read replica and pooling, MySQL, MongoDB, Valkey, Redis, RabbitMQ, SeaweedFS), an app for every example, a worker and scheduled jobs, `${{db.DATABASE_URL}}`-style references at environment and service level, shared and secret variables, a volume, a custom domain (http://acme-shop.localhost), an alert, a Slack notification channel, a staging and a preview environment, and a protected one.
+
+It's sized for the dev VM: apps get 0.25 vCPU / 256 MB and sleep after ten idle minutes, engines the dev preset, and two builds run at a time. It waits a few minutes at most for each engine and deploy, reports what failed without stopping, and ends with every service's status and URL. Running it again keeps what exists (by name), retries what failed and fills in what's missing. The accounts are made straight in the database (it needs `DATABASE_URL` and the encryption keys the API uses); everything else goes through the API (`TARMAC_API_URL`) with a short-lived token per account, deleted at the end. Flags: `just seed -builds 2 -deploy-wait 8m -engine-wait 4m`.
 
 ## Testing
 

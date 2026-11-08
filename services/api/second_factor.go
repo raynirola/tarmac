@@ -21,6 +21,7 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
 	"errors"
 	"net/http"
 	"strings"
@@ -155,17 +156,24 @@ func factorName(name, fallback string) string {
 // its ID and secret, to show once. Setups left unconfirmed for a day are dropped.
 func (s *server) startTOTP(ctx context.Context, u User, name string) (string, []byte, error) {
 	secret := newTOTPSecret()
+	id, err := s.addTOTPDevice(ctx, u, name, secret)
+	return id, secret, err
+}
+
+// addTOTPDevice stores an unconfirmed authenticator app for u with the given secret,
+// named name, and returns its ID. Setups left unconfirmed for a day are dropped first.
+func (s *server) addTOTPDevice(ctx context.Context, u User, name string, secret []byte) (string, error) {
 	sealed, err := s.keys.sealUser(ctx, u.ID, kindTOTP, secret)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	if _, err := s.db.Exec(ctx, `DELETE FROM totp_devices WHERE user_id = $1 AND confirmed_at IS NULL AND created_at < now() - interval '1 day'`, u.ID); err != nil {
-		return "", nil, err
+		return "", err
 	}
 	id := "otp_" + newID()
 	_, err = s.db.Exec(ctx, `INSERT INTO totp_devices (id, user_id, name, secret) VALUES ($1, $2, $3, $4)`,
 		id, u.ID, factorName(name, "Authenticator app"), sealed)
-	return id, secret, err
+	return id, err
 }
 
 // pendingTOTPSecret is the secret of u's unconfirmed authenticator app id, to show its
@@ -272,15 +280,7 @@ func firstRecoveryCodes(ctx context.Context, tx querier, userID string) ([]strin
 // the one it's from. It reports that device's name, or ok false for a wrong, stale or
 // reused code.
 func (s *server) checkTOTP(ctx context.Context, userID, code string, now time.Time) (name string, ok bool, err error) {
-	rows, err := s.db.Query(ctx, `SELECT id, name, secret, last_step FROM totp_devices WHERE user_id = $1 AND confirmed_at IS NOT NULL`, userID)
-	if err != nil {
-		return "", false, err
-	}
-	type device struct {
-		ID, Name, Secret string
-		LastStep         int64
-	}
-	devices, err := pgx.CollectRows(rows, pgx.RowToStructByPos[device])
+	devices, err := s.confirmedTOTPDevices(ctx, userID)
 	if err != nil {
 		return "", false, err
 	}
@@ -298,6 +298,41 @@ func (s *server) checkTOTP(ctx context.Context, userID, code string, now time.Ti
 		return d.Name, err == nil && tag.RowsAffected() == 1, err
 	}
 	return "", false, nil
+}
+
+// sealedTOTPDevice is a confirmed authenticator app as stored: its secret still sealed,
+// and the last step a code was used for.
+type sealedTOTPDevice struct {
+	ID, Name, Secret string
+	LastStep         int64
+}
+
+// confirmedTOTPDevices lists user userID's confirmed authenticator apps, as stored.
+func (s *server) confirmedTOTPDevices(ctx context.Context, userID string) ([]sealedTOTPDevice, error) {
+	rows, err := s.db.Query(ctx, `SELECT id, name, secret, last_step FROM totp_devices WHERE user_id = $1 AND confirmed_at IS NOT NULL`, userID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[sealedTOTPDevice])
+}
+
+// hasTOTPSecret reports whether one of user userID's confirmed authenticator apps has
+// secret, without using up a code.
+func (s *server) hasTOTPSecret(ctx context.Context, userID string, secret []byte) (bool, error) {
+	devices, err := s.confirmedTOTPDevices(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	for _, d := range devices {
+		have, err := s.keys.openUser(ctx, userID, kindTOTP, d.Secret)
+		if err != nil {
+			return false, err
+		}
+		if hmac.Equal(have, secret) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // checkSecondFactor checks a code from user u, signing in from request r: an

@@ -65,6 +65,13 @@ func (s *server) createUser(ctx context.Context, a newAccount) (User, error) {
 	return u, err
 }
 
+// userByEmail finds the account with this email (lowercased); errNotFound if none.
+func (s *server) userByEmail(ctx context.Context, email string) (User, error) {
+	var u User
+	err := s.db.QueryRow(ctx, `SELECT `+userColumns+` FROM users WHERE email = $1`, strings.ToLower(strings.TrimSpace(email))).Scan(scanUser(&u)...)
+	return u, notFound(err)
+}
+
 // errMailboxSignups refuses another unconfirmed account for an inbox that has a few.
 var errMailboxSignups = &apiError{http.StatusTooManyRequests, "a few accounts were just made with this email; confirm one, or try again in an hour"}
 

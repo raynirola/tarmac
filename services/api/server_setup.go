@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -127,21 +128,31 @@ func newServer(db *pgxpool.Pool, nc *nats.Conn, routes jetstream.KeyValue) *serv
 // and rewraps workspace keys under the current master key. Any failure is fatal.
 func (s *server) setupEncryption(ctx context.Context) {
 	var err error
-	if s.keys, err = loadKeyring(s.db, s.dataDir); err != nil {
+	if s.keys, err = openKeyring(ctx, s.db, s.dataDir); err != nil {
 		fatal("encryption keys", err)
-	}
-	kms, err := connectKMS(ctx, s.dataDir)
-	if err != nil {
-		fatal("KMS", err)
-	}
-	if kms != nil {
-		s.keys.kms = kms
-		s.keys.current = kmsMasterID
 	}
 	vault = s.keys
 	if err := s.keys.rewrap(ctx); err != nil {
 		fatal("rewrapping workspace keys", err)
 	}
+}
+
+// openKeyring loads the master keys and connects the KMS, if TARMAC_KMS_ADDR is set,
+// making it the current master key. The seed command (seed.go) shares it.
+func openKeyring(ctx context.Context, db *pgxpool.Pool, dataDir string) (*keyring, error) {
+	k, err := loadKeyring(db, dataDir)
+	if err != nil {
+		return nil, err
+	}
+	kms, err := connectKMS(ctx, dataDir)
+	if err != nil {
+		return nil, fmt.Errorf("KMS: %w", err)
+	}
+	if kms != nil {
+		k.kms = kms
+		k.current = kmsMasterID
+	}
+	return k, nil
 }
 
 // loadSettings checks APPS_DOMAIN against the dashboard's hosts (checkCookieIsolation)

@@ -1,0 +1,8 @@
+[package]
+name = "rust-hello"
+version = "0.1.0"
+edition = "2021"
+
+# No dependencies: the standard library's TcpListener is enough for a hello page, and
+# keeps the build to a few seconds.
+[dependencies]

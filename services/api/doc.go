@@ -35,4 +35,6 @@
 //   - Live updates and notifications: realtime*.go streams state changes and logs over a
 //     WebSocket; notify*.go sends a workspace's events to Slack and webhooks; mail.go
 //     sends invitations and password resets.
+//   - Demo data: seed*.go is `tarmac-api seed` (just seed), which makes demo accounts in
+//     the database and the rest over the running API, from the plan in seed_plan.go.
 package main

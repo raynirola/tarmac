@@ -1,0 +1,9 @@
+{
+  "name": "bun-hello",
+  "version": "1.0.0",
+  "private": true,
+  "packageManager": "bun@1.2.22",
+  "scripts": {
+    "start": "bun run server.ts"
+  }
+}

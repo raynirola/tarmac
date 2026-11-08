@@ -83,6 +83,22 @@ func (s *server) useRecoveryCode(ctx context.Context, userID, code string) (bool
 	return err == nil && tag.RowsAffected() == 1, err
 }
 
+// recoveryCodesUnused reports whether every one of codes is an unused recovery code of
+// user userID, without spending any.
+func (s *server) recoveryCodesUnused(ctx context.Context, userID string, codes []string) (bool, error) {
+	if len(codes) == 0 {
+		return false, nil
+	}
+	hashes := make([]string, len(codes))
+	for i, c := range codes {
+		hashes[i] = recoveryCodeHash(c)
+	}
+	var n int
+	err := s.db.QueryRow(ctx, `SELECT count(DISTINCT code_hash) FROM recovery_codes WHERE user_id = $1 AND code_hash = ANY($2) AND used_at IS NULL`,
+		userID, hashes).Scan(&n)
+	return n == len(codes), err
+}
+
 // recoveryCodesLeft is how many unused recovery codes user userID has.
 func (s *server) recoveryCodesLeft(ctx context.Context, userID string) (int, error) {
 	var n int
