@@ -34,20 +34,20 @@
   <form class="how" method="post" action="/account/2fa/totp/confirm"><input type="hidden" name="device" value="{{.ID}}">
   <input name="code" aria-label="Code" placeholder="123456" autocomplete="one-time-code" inputmode="numeric" required autofocus><button class="primary">Turn on</button></form></div></div>{{end}}
 <div class="card rows">
-{{range .Factors.TOTP}}<div class="row"><div class="what"><strong>{{.Name}}</strong><span>Added {{ago .CreatedAt}}{{with .LastUsedAt}} · last used {{ago .}}{{end}}</span></div>
+{{range .Factors.TOTP}}<div class="row has-ico">{{template "ico-authenticator"}}<div class="what"><strong>{{.Name}}</strong><span>Added {{ago .CreatedAt}}{{with .LastUsedAt}} · last used {{ago .}}{{end}}</span></div>
   <form class="how" method="post" action="/account/2fa/totp/{{.ID}}/remove" onsubmit="return confirm('Remove ' + {{.Name}} + '? You\'re signed out everywhere else.')"><button class="link bad">Remove</button></form></div>
 {{else}}<p class="row muted">No authenticator apps yet.</p>{{end}}</div>
 
 <div class="section-head"><h2 id="passkeys">Passkeys</h2>{{if and .PasskeysHere .Recent}}<button type="button" data-modal="add-passkey">Add passkey</button>{{else if .PasskeysHere}}<a class="button" href="/account/confirm?next=%2Faccount%23passkeys">Add passkey</a>{{end}}</div>
 <p class="lead">Sign in with your fingerprint, face or device PIN. Each works on the address it was added on.</p>
 <div class="card rows">
-{{range .Factors.Passkeys}}<div class="row"><div class="what"><strong>{{.Name}}</strong><span>For {{.RPID}} · added {{ago .CreatedAt}}{{with .LastUsedAt}} · last used {{ago .}}{{end}}</span></div>
+{{range .Factors.Passkeys}}<div class="row has-ico">{{template "ico-passkey"}}<div class="what"><strong>{{.Name}}</strong><span>For {{.RPID}} · added {{ago .CreatedAt}}{{with .LastUsedAt}} · last used {{ago .}}{{end}}</span></div>
   <form class="how" method="post" action="/account/2fa/passkeys/{{.ID}}/remove" onsubmit="return confirm('Remove ' + {{.Name}} + '? You\'re signed out everywhere else.')"><button class="link bad">Remove</button></form></div>
 {{else}}<p class="row muted">No passkeys yet.</p>{{end}}</div>
 
 <div class="section-head"><h2 id="recovery">Recovery codes</h2><form method="post" action="/account/2fa/recovery" onsubmit="return confirm('Make new recovery codes? The ones you have stop working.')"><button>Make new codes</button></form></div>
 <p class="lead">Each code signs you in once if you lose your other ways.</p>
-<div class="card rows"><div class="row"><div class="what"><strong>{{.Factors.RecoveryLeft}} of 10 left</strong><span>{{if lt .Factors.RecoveryLeft 3}}Running low: make new ones.{{else}}Keep them somewhere safe.{{end}}</span></div></div></div>
+<div class="card rows"><div class="row has-ico">{{template "ico-recovery"}}<div class="what"><strong>{{.Factors.RecoveryLeft}} of 10 left</strong><span>{{if lt .Factors.RecoveryLeft 3}}Running low: make new ones.{{else}}Keep them somewhere safe.{{end}}</span></div></div></div>
 <dialog class="modal" id="add-totp" aria-labelledby="add-totp-title"><form class="form" method="post" action="/account/2fa/totp">
   <h2 id="add-totp-title">Add an authenticator app</h2>
   <label>Name<input name="name" placeholder="e.g. Work phone"></label>
@@ -73,3 +73,6 @@
   <p class="hint">It's shown once, right after.</p>
   {{template "modal-actions" "Create token"}}</form></dialog>
 {{end}}
+{{define "ico-authenticator"}}<span class="item-ico" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="2" width="9" height="16" rx="2"/><path d="M8.5 15.5h3"/><path d="M8 7.5h.01M10 7.5h.01M12 7.5h.01M8 10h.01M10 10h.01M12 10h.01"/></svg></span>{{end}}
+{{define "ico-passkey"}}<span class="item-ico" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.2 4.6A6.5 6.5 0 0 1 16.5 10v1.2"/><path d="M3.6 8a6.5 6.5 0 0 0-.1 2c0 1.2.2 2.3.6 3.3"/><path d="M6.5 10a3.5 3.5 0 0 1 7 0v1c0 2.1.4 3.6 1 4.7"/><path d="M10 10v1.5c0 2.5.6 4.3 1.6 5.6"/><path d="M6.7 13.6c.3 1.4.9 2.6 1.7 3.6"/></svg></span>{{end}}
+{{define "ico-recovery"}}<span class="item-ico" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="14" height="11" rx="2"/><path d="M6.5 8.5h2M11.5 8.5h2M6.5 11.5h2M11.5 11.5h2"/></svg></span>{{end}}

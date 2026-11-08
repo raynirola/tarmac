@@ -197,7 +197,10 @@
   .rows > .row + .row { border-top: 1px solid var(--line); } .rows > p.row { display: block; }
   .row .what { flex: 1 1 16rem; min-width: 0; } .row .what strong { display: block; font-weight: 600; font-size: .92rem; }
   .row .what span { color: var(--muted); font-size: .85rem; }
-  .row .how { display: flex; gap: .5rem; align-items: center; } .row .how input { width: 14rem; max-width: 100%; }
+  .row .how { display: flex; gap: .5rem; align-items: center; }
+  .row.has-ico { flex-wrap: nowrap; gap: .9rem; } .row.has-ico .what { flex: 1 1 auto; }
+  .item-ico { flex: none; display: grid; place-items: center; width: 2.4rem; height: 2.4rem; border-radius: 10px;
+    color: var(--primary); background: color-mix(in srgb, var(--primary) 9%, var(--card)); border: 1px solid color-mix(in srgb, var(--primary) 14%, var(--line)); } .row .how input { width: 14rem; max-width: 100%; }
   .card.danger { border-color: color-mix(in srgb, var(--bad) 35%, var(--line)); }
   dialog.modal { border: 1px solid var(--line); border-radius: var(--r); padding: 0; width: min(30rem, calc(100vw - 2rem)); background: var(--card); color: var(--fg);
     box-shadow: 0 1px 0 rgb(0 0 0 / .04), 0 24px 64px rgb(15 20 30 / .22); }
