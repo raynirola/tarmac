@@ -878,9 +878,9 @@ func TestStorageAccessSpec(t *testing.T) {
 
 // TestPushedDigest pins a transfer to the digest the push stored.
 func TestPushedDigest(t *testing.T) {
-	ref := "127.0.0.1:5050/tarmac/svc_a:dep_b"
-	digests := `["127.0.0.1:5050/tarmac/svc_other@sha256:aaa","127.0.0.1:5050/tarmac/svc_a@sha256:bbb"]`
-	if got := pushedDigest(digests, ref); got != "127.0.0.1:5050/tarmac/svc_a@sha256:bbb" {
+	ref := "127.0.0.1:5050/tarmac/ws_1/svc_a:dep_b"
+	digests := `["127.0.0.1:5050/tarmac/ws_1/svc_other@sha256:aaa","127.0.0.1:5050/tarmac/ws_1/svc_a@sha256:bbb"]`
+	if got := pushedDigest(digests, ref); got != "127.0.0.1:5050/tarmac/ws_1/svc_a@sha256:bbb" {
 		t.Errorf("pushedDigest = %q", got)
 	}
 	if got := pushedDigest(`[]`, ref); got != "" {

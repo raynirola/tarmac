@@ -248,6 +248,21 @@ func All() []Engine {
 	return all
 }
 
+// SharedRepositories are the repositories (without a tag) of the images the platform
+// builds once for every workspace alike: each point-in-time engine's archiver image,
+// whose repository doesn't depend on the version.
+func SharedRepositories() []string {
+	var repos []string
+	for _, e := range All() {
+		if pit, ok := e.(PointInTime); ok {
+			image, _ := pit.ArchiverImage("")
+			repo, _, _ := strings.Cut(image, ":")
+			repos = append(repos, repo)
+		}
+	}
+	return repos
+}
+
 // Types returns every registered type, sorted.
 func Types() []string {
 	var types []string

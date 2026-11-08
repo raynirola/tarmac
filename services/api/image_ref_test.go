@@ -54,10 +54,10 @@ func TestNormaliseImageRef(t *testing.T) {
 		{"docker.io/library/cafe:1", "docker.io/library/cafe:1"},
 
 		// The platform's own images, however they're spelled.
-		{"tarmac/svc_0a1b2c3d4e:1122334455", ""},
-		{"docker.io/tarmac/svc_0a1b2c3d4e:1122334455", ""},
-		{"index.docker.io/tarmac/svc_0a1b2c3d4e:1122334455", ""},
-		{"ghcr.io/tarmac/svc_x:y", ""},
+		{"tarmac/ws_0a1b2c3d4e/svc_0a1b2c3d4e:1122334455", ""},
+		{"docker.io/tarmac/ws_0a1b2c3d4e/svc_0a1b2c3d4e:1122334455", ""},
+		{"index.docker.io/tarmac/ws_0a1b2c3d4e/svc_0a1b2c3d4e:1122334455", ""},
+		{"ghcr.io/tarmac/ws_0a1b2c3d4e/svc_x:y", ""},
 		{"tarmac/postgres-walg:17-v3", ""},
 		{"tarmac/ws_0a1b2c3d4e/svc_0a1b2c3d4e:dep_1", ""},
 		{"docker.io/tarmac/ws_0a1b2c3d4e/svc_0a1b2c3d4e:dep_1", ""},
@@ -71,7 +71,7 @@ func TestNormaliseImageRef(t *testing.T) {
 		{"sha256:3f2a", ""},
 
 		// Local and private registries, by name or address.
-		{"127.0.0.1:5050/tarmac/svc_x:y", ""},
+		{"127.0.0.1:5050/tarmac/ws_0a1b2c3d4e/svc_x:y", ""},
 		{"127.0.0.1:5050/acme/web", ""},
 		{"localhost:5050/acme/web", ""},
 		{"localhost/acme/web", ""},
@@ -106,11 +106,11 @@ func TestNormaliseImageRef(t *testing.T) {
 // anything about how the platform runs.
 func TestNormaliseImageRefMessages(t *testing.T) {
 	for in, want := range map[string]string{
-		"3f2a":                            "image ID",
-		"docker.io/tarmac/svc_x:y":        "reserved",
-		"127.0.0.1:5050/tarmac/svc_x:y":   "reserved",
-		"127.0.0.1:5050/acme/web":         "public registry",
-		"host.docker.internal:5000/a/web": "public registry",
+		"3f2a":                                   "image ID",
+		"docker.io/tarmac/ws_0a1b2c3d4e/svc_x:y": "reserved",
+		"127.0.0.1:5050/tarmac/ws_0a1b2c3d4e/svc_x:y": "reserved",
+		"127.0.0.1:5050/acme/web":                     "public registry",
+		"host.docker.internal:5000/a/web":             "public registry",
 	} {
 		_, err := normaliseImageRef(in)
 		if err == nil || !strings.Contains(err.Error(), want) {
@@ -184,20 +184,16 @@ func TestCheckRegistryHost(t *testing.T) {
 func TestCheckServiceImage(t *testing.T) {
 	svc := Service{ID: "svc_0a1b2c3d4e", Name: "web", env: Environment{project: Project{WorkspaceID: "ws_5566778899"}}}
 	for image, ok := range map[string]bool{
-		"tarmac/ws_5566778899/svc_0a1b2c3d4e:1122334455":     true,
-		"tarmac/ws_ffffffffff/svc_0a1b2c3d4e:1122334455":     false,
-		"tarmac/ws_5566778899/svc_ffffffffff:1122334455":     false,
-		"docker.io/tarmac/ws_5566778899/svc_0a1b2c3d4e:1":    false,
-		"127.0.0.1:5050/tarmac/ws_5566778899/svc_0a1b2c3d4e": false,
-		"tarmac/svc_0a1b2c3d4e:1122334455":                   false,
-		"tarmac/svc_ffffffffff:1122334455":                   false,
-		"tarmac/svc_0a1b2c3d4ef:1122334455":                  false,
-		"tarmac/postgres-walg:17":                            false,
-		"docker.io/library/nginx:1.27":                       true,
-		"nginx:1.27":                                         true,
-		"docker.io/tarmac/svc_0a1b2c3d4e:1122334455":         false,
-		"127.0.0.1:5050/tarmac/svc_ffffffffff:1":             false,
-		"3f2a":                                               false,
+		"tarmac/ws_5566778899/svc_0a1b2c3d4e:1122334455":       true,
+		"tarmac/ws_ffffffffff/svc_0a1b2c3d4e:1122334455":       false,
+		"tarmac/ws_5566778899/svc_ffffffffff:1122334455":       false,
+		"docker.io/tarmac/ws_5566778899/svc_0a1b2c3d4e:1":      false,
+		"127.0.0.1:5050/tarmac/ws_5566778899/svc_0a1b2c3d4e":   false,
+		"tarmac/postgres-walg:17":                              false,
+		"docker.io/library/nginx:1.27":                         true,
+		"nginx:1.27":                                           true,
+		"127.0.0.1:5050/tarmac/ws_5566778899/svc_ffffffffff:1": false,
+		"3f2a": false,
 	} {
 		if err := checkServiceImage(svc, image); (err == nil) != ok {
 			t.Errorf("checkServiceImage(%q) = %v, want ok=%v", image, err, ok)
@@ -209,10 +205,10 @@ func TestCheckServiceImage(t *testing.T) {
 // can't read it as a local tag or an image ID.
 func TestRunImage(t *testing.T) {
 	for in, want := range map[string]string{
-		"nginx:1.27":                       "docker.io/library/nginx:1.27",
-		"ghcr.io/acme/web:1.4":             "ghcr.io/acme/web:1.4",
-		"tarmac/svc_0a1b2c3d4e:1122334455": "tarmac/svc_0a1b2c3d4e:1122334455",
-		"3f2a":                             "3f2a", // refused before it's run
+		"nginx:1.27":           "docker.io/library/nginx:1.27",
+		"ghcr.io/acme/web:1.4": "ghcr.io/acme/web:1.4",
+		"tarmac/ws_5566778899/svc_0a1b2c3d4e:1122334455": "tarmac/ws_5566778899/svc_0a1b2c3d4e:1122334455",
+		"3f2a": "3f2a", // refused before it's run
 	} {
 		if got := runImage(in); got != want {
 			t.Errorf("runImage(%q) = %q, want %q", in, got, want)

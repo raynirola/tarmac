@@ -133,7 +133,7 @@ func TestImageRef(t *testing.T) {
 			t.Errorf("imageRef(%q) = %v, want %v", ref, !ok, ok)
 		}
 	}
-	if !builtHere("tarmac/svc_x:abc") || builtHere("nginx") {
+	if !builtHere("tarmac/ws_1/svc_x:abc") || builtHere("nginx") {
 		t.Error("builtHere should tell the platform's builds from registry images")
 	}
 }

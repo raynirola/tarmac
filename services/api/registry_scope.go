@@ -7,8 +7,8 @@
 //
 // Subjects:
 //   - workspace:<id>: pull and push on tarmac/<id>/<service>.
-//   - tarmac-platform: pull and push on the platform's own shared images, tarmac/<name>
-//     (a database engine's image built here, say), which hold no workspace's code.
+//   - tarmac-platform: pull and push on the platform's own shared images, the engines'
+//     archiver images (engines.SharedRepositories), which hold no workspace's code.
 //   - tarmac-gc: listing the catalog, and reading and deleting manifests under
 //     tarmac/, for the API's own garbage collection (registry_gc.go), which goes
 //     through every repository. Only the API mints it, in-process, one request's
@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"tarmac/api/engines"
 )
 
 // The registry's subjects (see above).
@@ -87,12 +89,13 @@ func repositoryWorkspace(repo string) (string, bool) {
 	return ws, true
 }
 
-// platformSharedRepository reports whether repo is one of the platform's shared
-// images, tarmac/<name>: one component, outside every workspace's namespace.
-func platformSharedRepository(repo string) bool {
-	name, ok := strings.CutPrefix(repo, platformImagePrefix)
-	return ok && validRepoComponent(name)
-}
+// sharedRepositories are the platform's shared images' repositories: the engines'
+// archiver images, outside every workspace's namespace.
+var sharedRepositories = engines.SharedRepositories()
+
+// platformSharedRepository reports whether repo is one of the platform's shared images
+// (sharedRepositories). Nothing else outside a workspace's namespace is.
+func platformSharedRepository(repo string) bool { return slices.Contains(sharedRepositories, repo) }
 
 // validWorkspaceID reports whether s has a workspace ID's form (ws_ and lowercase
 // letters, digits or underscores), which is also a valid repository component.

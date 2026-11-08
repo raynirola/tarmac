@@ -73,8 +73,8 @@ func TestPullsWhenMissing(t *testing.T) {
 	old := fleet.cfg.Relay.Registry
 	fleet.cfg.Relay.Registry = "192.168.64.1:15050"
 	t.Cleanup(func() { fleet.cfg.Relay.Registry = old })
-	for _, img := range []string{"tarmac/svc_0a1b2c3d4e:dep_1122334455", "docker.io/tarmac/svc_0a1b:dep_1",
-		"127.0.0.1:5050/tarmac/svc_0a1b:dep_1", "localhost:5050/acme/web:1", "192.168.64.1:15050/acme/web:1", "3f2a"} {
+	for _, img := range []string{"tarmac/ws_0a1b2c3d4e/svc_0a1b2c3d4e:dep_1122334455", "docker.io/tarmac/ws_0a1b/svc_0a1b:dep_1",
+		"127.0.0.1:5050/tarmac/ws_0a1b/svc_0a1b:dep_1", "localhost:5050/acme/web:1", "192.168.64.1:15050/acme/web:1", "3f2a"} {
 		if pullsWhenMissing(img) {
 			t.Errorf("pullsWhenMissing(%q) = true", img)
 		}

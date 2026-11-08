@@ -237,7 +237,7 @@ func TestRegistryScopes(t *testing.T) {
 		{ws, repositoryAccess(own), "*", false},
 		{ws, repositoryAccess("tarmac/ws_ffffffffff/svc_1122334455"), "pull", false},
 		{ws, repositoryAccess("tarmac/ws_0a1b2c3d4e0/svc_1122334455"), "pull", false},
-		{ws, repositoryAccess("tarmac/svc_1122334455"), "pull", false},
+		{registryPlatform, repositoryAccess("tarmac/svc_1122334455"), "push", false}, // not an archiver image
 		{ws, repositoryAccess("tarmac/postgres-walg"), "pull", false},
 		{ws, repositoryAccess("tarmac/ws_0a1b2c3d4e/svc_1/x"), "pull", false},
 		{ws, repositoryAccess("tarmac/ws_0a1b2c3d4e"), "pull", false},
@@ -287,7 +287,6 @@ func TestImageNaming(t *testing.T) {
 		"tarmac/ws_ffffffffff/svc_0a1b2c3d4e:dep_99":  false,
 		"tarmac/ws_1122334455/svc_0a1b2c3d4ef:dep_99": false,
 		"tarmac/ws_1122334455/svc_ffffffffff:dep_99":  false,
-		"tarmac/svc_0a1b2c3d4e:dep_1":                 false,
 	} {
 		if got := serviceOwnsImage(svc, image); got != ok {
 			t.Errorf("serviceOwnsImage(%s) = %v", image, got)
@@ -301,6 +300,7 @@ func TestImageNaming(t *testing.T) {
 		"tarmac/WS_1/svc_1:1":                        "",
 		"acme/web:1":                                 "",
 		"tarmac/:1":                                  "",
+		"tarmac/redis:7":                             "",
 	} {
 		got, err := imageSubject(image)
 		if (err != nil) != (want == "") || got != want {
