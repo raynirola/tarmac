@@ -68,7 +68,6 @@ func registryRefusedToken(msg string) bool {
 	return strings.Contains(msg, "unauthorized") || strings.Contains(msg, "authentication required") || strings.Contains(msg, "denied:")
 }
 
-
 // The registry as the nodes reach it, and the relay that reaches it.
 const (
 	// registryHere is the registry as Docker here and on the nodes (through their relay)

@@ -388,33 +388,3 @@ func TestDeleteObjectsBodyEscapesKeys(t *testing.T) {
 		t.Errorf("Content-MD5 of nothing: %s", contentMD5(nil))
 	}
 }
-
-func TestSharedKeyDue(t *testing.T) {
-	now := time.Now()
-	recent, old := now.Add(-time.Hour), now.Add(-100*time.Hour)
-	cases := []struct {
-		pending         bool
-		since           *time.Time
-		retire, overdue bool
-	}{
-		{false, nil, true, false},
-		{false, &old, true, false},
-		{true, nil, false, false},
-		{true, &recent, false, false},
-		{true, &old, true, true},
-	}
-	for _, c := range cases {
-		retire, overdue := sharedKeyDue(c.pending, c.since, now, 72*time.Hour)
-		if retire != c.retire || overdue != c.overdue {
-			t.Errorf("sharedKeyDue(%v, %v) = %v, %v", c.pending, c.since, retire, overdue)
-		}
-	}
-	t.Setenv("PITR_SHARED_KEY_GRACE", "")
-	if sharedKeyGrace() != 72*time.Hour {
-		t.Errorf("default grace: %s", sharedKeyGrace())
-	}
-	t.Setenv("PITR_SHARED_KEY_GRACE", "6h")
-	if sharedKeyGrace() != 6*time.Hour {
-		t.Errorf("grace: %s", sharedKeyGrace())
-	}
-}

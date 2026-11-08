@@ -13,13 +13,11 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"slices"
 	"sync"
-	"sync/atomic"
 )
 
 // The storage network, its bridge (the policy names it), the name databases reach the
@@ -167,103 +165,9 @@ func ensureStorageRelay(ctx context.Context, gw, upstream string) error {
 		fmt.Sprintf("TCP-LISTEN:%d,bind=%s,fork,reuseaddr", storageRelayPort, gw), "TCP:"+upstream)
 }
 
-// storageLabel marks a container that joined the storage network.
-const storageLabel = "tarmac.storage=1"
-
 // withStorageAccess puts spec on the storage network too, with hosts (from
-// ensureStorageAccess) naming the relay, and labels it so.
+// ensureStorageAccess) naming the relay.
 func withStorageAccess(spec *InstanceSpec, hosts string) {
 	spec.ExtraNetworks = append(spec.ExtraNetworks, storageNetwork)
 	spec.ExtraHosts = append(slices.Clone(spec.ExtraHosts), hosts)
-	spec.Labels = append(spec.Labels, storageLabel)
-}
-
-// The nodes whose archiving databases are being moved onto their storage network, and
-// whether the API has started far enough (recovery done) to move them.
-var (
-	storageMoveLocks nodeLocks
-	storageMovesOn   atomic.Bool
-)
-
-// recreateForStorageNetwork moves, on every reachable node, the archiving databases
-// started before databases reached object storage through the storage network: the
-// node's policy keeps each from the address it archived to, so its archive would fall
-// behind. From then on, a node is seen to whenever it becomes reachable and each time
-// its policy is applied (runNetworkPolicy), so a move that failed is tried again.
-func (s *server) recreateForStorageNetwork() {
-	storageMovesOn.Store(true)
-	for _, n := range fleet.all() {
-		if n.up.Load() {
-			s.moveToStorageNetwork(n)
-		}
-	}
-}
-
-// moveToStorageNetwork restarts each of node n's archiving databases that isn't on its
-// storage network yet. It's idempotent: one that is is left alone, and a move already
-// underway on n isn't started twice. How many it couldn't move is kept for the node's
-// policy status (storagePendingOn).
-func (s *server) moveToStorageNetwork(n *node) {
-	if networkPolicyOff() || !storageMovesOn.Load() {
-		return
-	}
-	mu := storageMoveLocks.of(n.ID)
-	if !mu.TryLock() {
-		return
-	}
-	defer mu.Unlock()
-	ctx := context.Background()
-	list, err := runner.List(withNode(ctx, n), "tarmac.engine", false)
-	if err != nil {
-		slog.Warn("couldn't list a node's databases to move them onto its storage network", "node", n.ID, "err", lastLine(err.Error()))
-		return
-	}
-	pending := 0
-	for _, in := range list {
-		if in.Labels["tarmac.storage"] == "" && !s.recreateArchiving(ctx, in) {
-			pending++
-		}
-	}
-	storagePending.Store(n.ID, pending)
-	if pending > 0 {
-		slog.Warn("archiving databases aren't on their node's storage network yet; trying again with the next policy apply", "node", n.ID, "databases", pending)
-	}
-}
-
-// storagePending is, per node ID, how many archiving databases its last move left off
-// the storage network.
-var storagePending sync.Map
-
-// storagePendingOn is how many archiving databases node id's last move left off its
-// storage network.
-func storagePendingOn(id string) int {
-	n, _ := storagePending.Load(id)
-	pending, _ := n.(int)
-	return pending
-}
-
-// recreateArchiving restarts in's database if it archives and is ready. It says false
-// if it should have, and couldn't.
-func (s *server) recreateArchiving(ctx context.Context, in InstanceInfo) bool {
-	svc, err := s.serviceByID(ctx, in.Labels["tarmac.service"])
-	if err != nil {
-		return true // gone, or can't be told: not counted
-	}
-	if _, pit := pointInTime(svc); !pit || !svc.PITR || svc.Status != svcReady || in.Name != engineContainer(svc) {
-		return true
-	}
-	slog.Info("restarting an archiving database so it reaches object storage through its node's storage network", "service", svc.Name)
-	claimed, err := s.claimProvisioning(ctx, svc.ID, svcReady)
-	if err == nil && !claimed {
-		return true // an operation started on it meanwhile recreates it anyway
-	}
-	if err == nil {
-		err = s.restartEngine(ctx, svc.ID, "maintenance: a security update")
-	}
-	if err != nil {
-		slog.Error("restarting an archiving database for the storage network", "service", svc.Name, "err", err)
-		return false
-	}
-	s.auditSystem(svc.env.project.WorkspaceID, "maintenance.secure", svc.env.project.Name+"/"+svc.env.Name+"/"+svc.Name, nil)
-	return true
 }

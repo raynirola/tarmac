@@ -12,8 +12,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"regexp"
-	"strings"
 	"sync"
 	"time"
 
@@ -204,7 +202,6 @@ func scanOp(row pgx.Row) (ServiceOp, error) {
 	var o ServiceOp
 	err := row.Scan(&o.ID, &o.ServiceID, &o.Kind, &o.Reason, &o.Status, &o.Error, &o.StartedAt, &o.FinishedAt,
 		&o.Service, &o.Environment, &o.Project, &o.WorkspaceID)
-	o.Error = legacyOpText(o.Error)
 	return o, notFound(err)
 }
 
@@ -227,21 +224,7 @@ func (s *server) listOps(ctx context.Context, serviceID string, limit int) ([]Se
 }
 
 // opLogText is a piece of an operation's log as a user may see it.
-func opLogText(log string) string { return legacyOpText(redactLog(log)) }
-
-// legacyImage is the image a log line named before logs left it out.
-var legacyImage = regexp.MustCompile(` \(image [^)]*\)`)
-
-// legacyOpText rewrites what operations recorded before their wording became
-// user-safe: the image tarmac runs, its own restarts, and its machines.
-func legacyOpText(s string) string {
-	s = legacyImage.ReplaceAllString(s, "")
-	return strings.NewReplacer(
-		"lost touch with the server it runs on; waiting for it to come back", "waiting to start",
-		"interrupted: tarmac restarted while this was running", "interrupted before it finished",
-		"container started", "started",
-	).Replace(s)
-}
+func opLogText(log string) string { return redactLog(log) }
 
 // --- API
 

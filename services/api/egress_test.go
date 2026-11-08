@@ -864,8 +864,8 @@ func TestStorageAccessSpec(t *testing.T) {
 	if len(eps) != 2 || !slices.Equal(eps["tarmac-env"].Aliases, []string{"db"}) || len(eps[storageNetwork].Aliases) != 0 {
 		t.Errorf("endpoints = %+v", eps)
 	}
-	if !slices.Contains(c.HostConfig.ExtraHosts, "tarmac-storage:172.20.0.1") || c.Labels["tarmac.storage"] != "1" {
-		t.Errorf("hosts %v, labels %v", c.HostConfig.ExtraHosts, c.Labels)
+	if !slices.Contains(c.HostConfig.ExtraHosts, "tarmac-storage:172.20.0.1") {
+		t.Errorf("hosts %v", c.HostConfig.ExtraHosts)
 	}
 	args := strings.Join(spec.args(), " ")
 	if !strings.Contains(args, "--network tarmac-env") || !strings.Contains(args, "--network "+storageNetwork) {
@@ -928,22 +928,6 @@ func TestOnlyNotKept(t *testing.T) {
 	p.record("n", true, errTest(policyNotKept+" neither systemd nor OpenRC is here to restore it after a reboot; and "+policyNo6+": ip6tables isn't installed"))
 	if !p.onlyNotKept("n", errTest(unkept.Error()+", "+string(no6)[len("missing: "):])) {
 		t.Error("re-applies every minute on a node with neither a boot-time unit nor ip6tables")
-	}
-}
-
-// TestStoragePendingStatus shows archiving databases left off a node's storage network
-// in its policy status.
-func TestStoragePendingStatus(t *testing.T) {
-	p := &networkPolicies{state: map[string]policyState{}, kicks: make(chan string, 1)}
-	p.record("pending-node", true, nil)
-	storagePending.Store("pending-node", 2)
-	defer storagePending.Delete("pending-node")
-	if got := p.status("pending-node"); !strings.HasPrefix(got, "in place, but 2 archiving") {
-		t.Errorf("status = %q", got)
-	}
-	storagePending.Store("pending-node", 0)
-	if got := p.status("pending-node"); got != "ok" {
-		t.Errorf("status once moved = %q", got)
 	}
 }
 

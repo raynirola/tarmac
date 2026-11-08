@@ -98,9 +98,6 @@ func (p *networkPolicies) status(id string) string {
 	case st.ProbeErr != "":
 		return "in place, but it doesn't hold: " + st.ProbeErr
 	}
-	if n := storagePendingOn(id); n > 0 {
-		return fmt.Sprintf("in place, but %d archiving database(s) aren't on the storage network yet: their archives fall behind", n)
-	}
 	if networkProbeOff() {
 		return "ok, but unprobed (TARMAC_NETWORK_PROBE=off): only its rules are checked"
 	}
@@ -218,13 +215,7 @@ func (s *server) runNetworkPolicy() {
 			}
 		}
 	}
-	applyAll := func() {
-		each(func(n *node) {
-			nodePolicies.apply(n)
-			go s.moveToStorageNetwork(n)
-		})
-	}
-	each(nodePolicies.apply) // databases move once recovery is done (recreateForStorageNetwork)
+	each(nodePolicies.apply)
 	apply := time.NewTicker(networkPolicyEvery)
 	defer apply.Stop()
 	check := time.NewTicker(networkPolicyCheckEvery)
@@ -232,13 +223,12 @@ func (s *server) runNetworkPolicy() {
 	for {
 		select {
 		case <-apply.C:
-			applyAll()
+			each(nodePolicies.apply)
 		case <-check.C:
 			each(nodePolicies.check)
 		case id := <-nodePolicies.kicks:
 			if n := fleet.node(id); n.ID == id && n.up.Load() {
 				nodePolicies.apply(n)
-				go s.moveToStorageNetwork(n)
 			}
 		}
 	}

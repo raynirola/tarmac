@@ -10,11 +10,6 @@
 // point-in-time restore is turned off (a new one is made if it's turned on again). None
 // is made until the store has shown it keeps accounts to their prefix
 // (pitr_storage_check.go).
-//
-// Before this, every archive in a workspace shared one account that reached the whole
-// bucket. runArchiveAccounts restarts the databases still running with it and then
-// deletes it, per workspace; one whose database can't be moved off it (on a node that
-// can't be reached) is deleted anyway after PITR_SHARED_KEY_GRACE.
 
 package main
 
@@ -36,10 +31,6 @@ const (
 	roleArchive = "archive" // read, write and delete its own archive
 	roleRestore = "restore" // read another database's archive
 )
-
-// archiveAccountLabel marks a database container that reaches its archive with an
-// account of its own.
-const archiveAccountLabel = "tarmac.archive-account=own"
 
 // archiveAccounts serializes making and deleting archive accounts, so two starts of a
 // database never make two.
@@ -156,176 +147,18 @@ func (s *server) removeArchiveAccounts(ctx context.Context, svcID string) {
 }
 
 // runArchiveAccounts, every ten minutes: checks the store still keeps accounts to their
-// prefix (pitr_storage_check.go), moves archiving databases off their workspace's shared
-// account and deletes it (moveOffSharedAccounts), and deletes accounts left behind (a
-// deleted database's, a finished or failed restore's, an archive turned off). It never
-// returns.
+// prefix (pitr_storage_check.go), and deletes accounts left behind (a deleted
+// database's, a finished or failed restore's, an archive turned off). It never returns.
 func (s *server) runArchiveAccounts() {
 	time.Sleep(2 * time.Minute) // after start-up's own restarts and recoveries
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
-		// Don't move databases off the shared account onto ones the store can't honor.
-		if s.store.creds != nil && s.recheckScopedStorage(ctx) {
-			s.moveOffSharedAccounts(ctx)
+		if s.store.creds != nil {
+			s.recheckScopedStorage(ctx)
 		}
 		s.sweepArchiveAccounts(ctx)
 		cancel()
 		time.Sleep(10 * time.Minute)
-	}
-}
-
-// moveOffSharedAccounts restarts the archiving databases still running with their
-// workspace's shared account, then deletes each workspace's shared account unless one of
-// its databases may still run with it: one that couldn't be restarted, or one on a node
-// that couldn't be seen. A pass that runs out of time deletes none.
-func (s *server) moveOffSharedAccounts(ctx context.Context) {
-	pending, unseen, complete := s.rekeyArchives(ctx)
-	if !complete {
-		return
-	}
-	onUnseen, err := s.archivingWorkspacesOn(ctx, unseen)
-	if err != nil {
-		slog.Warn("finding the databases on unreachable nodes", "err", err)
-		return
-	}
-	for ws := range onUnseen {
-		pending[ws] = true
-	}
-	s.retireWorkspaceAccounts(ctx, pending)
-}
-
-// rekeyArchives restarts every running archiving database whose container predates its
-// own archive account, so it gets one. It returns the workspaces of those it couldn't
-// restart (or left for the storage network move), the nodes it couldn't see, and false
-// if ctx ran out before it was through.
-func (s *server) rekeyArchives(ctx context.Context) (pending map[string]bool, unseen []string, complete bool) {
-	pending = map[string]bool{}
-	for _, n := range fleet.all() {
-		if !n.up.Load() {
-			unseen = append(unseen, n.ID)
-			continue
-		}
-		list, err := runner.List(withNode(ctx, n), "tarmac.engine", false)
-		if err != nil {
-			unseen = append(unseen, n.ID)
-			continue
-		}
-		for _, in := range list {
-			if in.Labels["tarmac.archive-account"] != "" {
-				continue
-			}
-			if ctx.Err() != nil {
-				return pending, unseen, false // the next pass goes on
-			}
-			if ws, ok := s.rekeyArchive(ctx, in); !ok {
-				pending[ws] = true
-			}
-		}
-	}
-	return pending, unseen, ctx.Err() == nil
-}
-
-// rekeyArchive restarts in's database if it archives, is ready, and isn't waiting for
-// the storage network move (storage_relay.go), which restarts it anyway. It returns the
-// database's workspace, and false if the database keeps running with the shared account.
-func (s *server) rekeyArchive(ctx context.Context, in InstanceInfo) (string, bool) {
-	svc, err := s.serviceByID(ctx, in.Labels["tarmac.service"])
-	if err != nil {
-		return "", true
-	}
-	ws := svc.env.project.WorkspaceID
-	if _, pit := pointInTime(svc); !pit || !svc.PITR || in.Name != engineContainer(svc) || svc.Status != svcReady {
-		return ws, true // not archiving, or being replaced (or failed) anyway
-	}
-	if in.Labels["tarmac.storage"] == "" && !networkPolicyOff() {
-		return ws, false
-	}
-	// Only from ready: an operation that started meanwhile replaces the container anyway.
-	claimed, err := s.claimProvisioning(ctx, svc.ID, svcReady)
-	if err != nil || !claimed {
-		return ws, err == nil
-	}
-	slog.Info("restarting an archiving database so it reaches its archive with an account of its own", "service", svc.Name)
-	// Its own time, not what's left of the pass's: a restart cut off halfway leaves it
-	// with no container.
-	if err := s.restartEngine(context.WithoutCancel(ctx), svc.ID, "maintenance: a security update"); err != nil {
-		slog.Error("restarting an archiving database for its own archive account", "service", svc.Name, "err", err)
-		return ws, false
-	}
-	s.auditSystem(ws, "maintenance.secure", svc.env.project.Name+"/"+svc.env.Name+"/"+svc.Name, nil)
-	return ws, true
-}
-
-// archivingWorkspacesOn are the workspaces with an archiving database on one of nodes.
-func (s *server) archivingWorkspacesOn(ctx context.Context, nodes []string) (map[string]bool, error) {
-	ws := map[string]bool{}
-	if len(nodes) == 0 {
-		return ws, nil
-	}
-	rows, err := s.db.Query(ctx, `SELECT DISTINCT p.workspace_id FROM services s JOIN environments e ON e.id = s.environment_id
-		JOIN projects p ON p.id = e.project_id WHERE s.pitr AND s.engine <> '' AND s.node_id = ANY($1)`, nodes)
-	if err != nil {
-		return nil, err
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	for _, id := range ids {
-		ws[id] = true
-	}
-	return ws, err
-}
-
-// sharedKeyGrace is how long a workspace's shared archive account is kept for a database
-// that couldn't be moved off it (its node unreachable, say) before it's deleted anyway:
-// PITR_SHARED_KEY_GRACE, 72h by default. Such a database stops archiving until it's
-// restarted (rekeyArchives does once it can).
-func sharedKeyGrace() time.Duration {
-	return envDuration("PITR_SHARED_KEY_GRACE", 72*time.Hour)
-}
-
-// sharedKeyDue reports whether a workspace's shared archive account goes now: when none
-// of its databases may still use it (pending), or when one has for longer than grace
-// since (overdue).
-func sharedKeyDue(pending bool, since *time.Time, now time.Time, grace time.Duration) (retire, overdue bool) {
-	if !pending {
-		return true, false
-	}
-	overdue = since != nil && now.Sub(*since) >= grace
-	return overdue, overdue
-}
-
-// retireWorkspaceAccounts deletes each workspace's shared archive account, unless one of
-// its databases may still run with it (pending) and has for less than sharedKeyGrace.
-func (s *server) retireWorkspaceAccounts(ctx context.Context, pending map[string]bool) {
-	rows, err := s.db.Query(ctx, `SELECT workspace_id, bucket, shared_key_pending_since FROM workspace_storage WHERE access_key IS NOT NULL`)
-	if err != nil {
-		return
-	}
-	type account struct {
-		ws, bucket string
-		since      *time.Time
-	}
-	var accounts []account
-	for rows.Next() {
-		var a account
-		if rows.Scan(&a.ws, &a.bucket, &a.since) == nil {
-			accounts = append(accounts, a)
-		}
-	}
-	rows.Close()
-	grace := sharedKeyGrace()
-	for _, a := range accounts {
-		retire, overdue := sharedKeyDue(pending[a.ws], a.since, time.Now(), grace)
-		if !retire {
-			s.db.Exec(ctx, `UPDATE workspace_storage SET shared_key_pending_since = now() WHERE workspace_id = $1 AND shared_key_pending_since IS NULL`, a.ws)
-			continue
-		}
-		if overdue {
-			slog.Error("deleting a workspace's shared archive account although a database may still use it; it stops archiving until it's restarted",
-				"workspace", a.ws, "pending_since", a.since, "grace", grace)
-		}
-		if err := s.retireWorkspaceAccount(ctx, a.ws, a.bucket); err != nil {
-			slog.Warn("retiring a workspace's shared archive account", "workspace", a.ws, "err", err)
-		}
 	}
 }
 

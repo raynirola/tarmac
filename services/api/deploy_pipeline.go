@@ -107,6 +107,10 @@ func (s *server) startDeployment(ctx context.Context, svc Service, trigger, roll
 	return &d, nil
 }
 
+// triggerMaintenance redeploys what's live without a change (a restored workspace's
+// services, say).
+const triggerMaintenance = "maintenance"
+
 // skipsApproval reports whether deployments with trigger start without approval even
 // where they'd need it: maintenance restarts run what's live, unchanged (their plans
 // are Live), and secret clean-ups run it less some variables. Neither runs anything new.

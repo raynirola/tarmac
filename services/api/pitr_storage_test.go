@@ -71,9 +71,6 @@ func TestArchiveUsersDiffer(t *testing.T) {
 		archiveSecretKind("0a1b2c3d4e", roleArchive) == archiveSecretKind("ffffffffff", roleArchive) {
 		t.Error("archive secrets aren't bound to their database and role")
 	}
-	if strings.HasPrefix(archiveUser("0a1b2c3d4e", roleArchive), "tarmac-ws-") {
-		t.Error("an archive user can collide with a workspace's shared account")
-	}
 }
 
 func TestUpgradeNetworkIsInternal(t *testing.T) {

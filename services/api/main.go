@@ -38,9 +38,6 @@ func main() {
 	s.setupStorage(ctx)
 	s.stopOnSignal()
 	s.startFleet(ctx)
-	if err := s.convertLinks(ctx); err != nil { // once: links became variable references
-		fatal("convert links to references", err)
-	}
 	if err := s.recoverInterrupted(ctx); err != nil {
 		fatal("recover interrupted work", err)
 	}

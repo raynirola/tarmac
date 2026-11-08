@@ -125,20 +125,6 @@ func (s *server) workspaceBucket(ctx context.Context, wsID string) (string, erro
 	return bucket, nil
 }
 
-// retireWorkspaceAccount deletes the workspace-wide account that databases' archives
-// used before each got its own: it reached every archive in the bucket. Its user in the
-// store is named after the bucket.
-func (s *server) retireWorkspaceAccount(ctx context.Context, wsID, bucket string) error {
-	if err := deleteStorageUser(ctx, bucket); err != nil {
-		return err
-	}
-	_, err := s.db.Exec(ctx, `UPDATE workspace_storage SET access_key = NULL, secret_sealed = NULL WHERE workspace_id = $1`, wsID)
-	if err == nil {
-		slog.Info("retired a workspace's shared archive account", "workspace", wsID)
-	}
-	return err
-}
-
 // configureStorageUser makes (or adds to) user in the store, with one access key and the
 // given actions, each "Action" or "Action:bucket/path*".
 func configureStorageUser(ctx context.Context, user string, c s3Credentials, actions []string) error {

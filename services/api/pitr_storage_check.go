@@ -85,13 +85,12 @@ func scopedStorageStatus() string {
 	return "no point-in-time archive account is made: the store doesn't keep accounts to their prefix: " + scopedStorage.err.Error()
 }
 
-// recheckScopedStorage checks the store again (it may have been replaced by an older
-// release meanwhile) and reports whether it passed.
-func (s *server) recheckScopedStorage(ctx context.Context) bool {
+// recheckScopedStorage checks the store again: it may have been replaced by a release
+// that doesn't keep accounts to their prefix meanwhile.
+func (s *server) recheckScopedStorage(ctx context.Context) {
 	scopedStorage.Lock()
 	defer scopedStorage.Unlock()
 	s.recordScopeCheck(ctx)
-	return scopedStorage.ok
 }
 
 // recordScopeCheck runs checkScopedAccounts and records the result, logging a change;

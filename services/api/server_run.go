@@ -73,9 +73,6 @@ func (s *server) startBackgroundWork(ctx context.Context) {
 		fatal("wake-ups", err)
 	}
 	go s.listenChanges()
-	go s.rebindPorts()
-	go s.recreateArgvPasswords()
-	go s.recreateForStorageNetwork()
 }
 
 // listenAndServe registers the routes and serves them on API_ADDR until serving

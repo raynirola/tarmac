@@ -4,21 +4,16 @@
 // them; any service can also reference one in its own variables. A service "uses" an
 // engine when one of its variables, wherever set, references it. Those are the
 // services redeployed when the engine becomes ready or what it offers changes (its
-// password, replicas, pooling). Links, which used to inject an engine's variables
-// into one service, are converted to references once, at start-up.
+// password, replicas, pooling).
 
 package main
 
 import (
 	"cmp"
 	"context"
-	"fmt"
-	"log/slog"
 	"maps"
 	"slices"
 	"strings"
-
-	"tarmac/api/engines"
 )
 
 // engineRef is the reference to variable key of the engine-backed service name.
@@ -183,65 +178,5 @@ func (s *server) releaseUsersOfEngine(ctx context.Context, svc Service, reason s
 			return err
 		}
 	}
-	return nil
-}
-
-// convertLinks turns links left from before references into them: each linked
-// service gets its own variables referencing the engine's (prefixed as the link was),
-// except keys it sets itself already. Then the links table goes. It runs at start-up;
-// once the table is gone, it does nothing.
-func (s *server) convertLinks(ctx context.Context) error {
-	var exists bool
-	if err := s.db.QueryRow(ctx, `SELECT to_regclass('service_links') IS NOT NULL`).Scan(&exists); err != nil || !exists {
-		return err
-	}
-	rows, err := s.db.Query(ctx, `SELECT l.service_id, t.slug, t.engine, l.env_prefix FROM service_links l JOIN services t ON t.id = l.target_id ORDER BY l.created_at`)
-	if err != nil {
-		return err
-	}
-	type link struct{ service, target, engine, prefix string }
-	var links []link
-	for rows.Next() {
-		var l link
-		if err := rows.Scan(&l.service, &l.target, &l.engine, &l.prefix); err != nil {
-			rows.Close()
-			return err
-		}
-		links = append(links, l)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for _, l := range links {
-		e, ok := engines.Get(l.engine)
-		if !ok {
-			continue
-		}
-		have, err := s.variables(ctx, scopeService, l.service)
-		if err != nil {
-			return err
-		}
-		c := e.NewCredentials(l.target)
-		set := map[string]string{}
-		for k := range e.AppEnv(c, l.target, e.Container(e.Versions()[0], c).Port) {
-			key := k
-			if l.prefix != "" {
-				key = l.prefix + "_" + k
-			}
-			if _, ok := have[key]; !ok {
-				set[key] = engineRef(l.target, k)
-			}
-		}
-		if len(set) > 0 {
-			if err := s.updateVariables(ctx, scopeService, l.service, set, nil); err != nil {
-				return fmt.Errorf("converting a link of %s to references: %w", l.target, err)
-			}
-		}
-	}
-	if _, err := s.db.Exec(ctx, `DROP TABLE service_links`); err != nil {
-		return err
-	}
-	slog.Info("converted links to variable references", "links", len(links))
 	return nil
 }

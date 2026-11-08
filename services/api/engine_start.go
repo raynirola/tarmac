@@ -136,7 +136,6 @@ func (s *server) runEngineContainer(ctx context.Context, svc Service, l engineLa
 			CPU:     cpu, MemoryMB: mem, ExtraHosts: l.spec.ExtraHosts}
 		if storageHosts != "" {
 			withStorageAccess(&inst, storageHosts)
-			inst.Labels = append(inst.Labels, archiveAccountLabel) // its own archive account (pitr_storage.go)
 		}
 		var out bytes.Buffer
 		if runErr = runner.Start(ctx, inst, &out); runErr == nil {
