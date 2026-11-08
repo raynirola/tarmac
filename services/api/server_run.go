@@ -119,6 +119,10 @@ func (s *server) health(ctx context.Context) (checks map[string]string, healthy 
 	for _, n := range fleet.all() {
 		checks["network policy "+n.ID] = nodePolicies.status(n.ID)
 	}
+	// Whether archive accounts are kept to their own prefix (none is made if not).
+	if st := scopedStorageStatus(); st != "" {
+		checks[storageCheck] = st
+	}
 	if len(fleet.remoteNodes()) > 0 {
 		checks["tunnel"] = "ok"
 		if n := tunnelDropsSince(time.Hour); n > 0 {

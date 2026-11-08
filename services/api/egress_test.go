@@ -31,15 +31,16 @@ func testFleet() *nodeFleet {
 // TestEgressPolicyDenies keeps containers from metadata, every node and the relays,
 // and lets builders reach the mirrors only on the local node.
 func TestEgressPolicyDenies(t *testing.T) {
-	t.Setenv("TARMAC_EGRESS_DENY", "10.9.0.0/16, not-an-address, 1.2.3.4;reboot")
+	t.Setenv("TARMAC_EGRESS_DENY", "10.9.0.0/16, not-an-address, 1.2.3.4;reboot, 2001:DB8:64::/48, fd12:3456::1, ::1, ::, ::ffff:10.1.2.3")
 	f := testFleet()
 	remote := f.egressPolicyFor(f.nodes["node-1"])
-	for _, want := range []string{"169.254.0.0/16", "192.168.64.1", "192.168.64.2", "192.168.64.3", "10.9.0.0/16"} {
+	for _, want := range []string{"169.254.0.0/16", "192.168.64.1", "192.168.64.2", "192.168.64.3", "10.9.0.0/16",
+		"fe80::/10", "fd00:ec2::254", "2001:db8:64::/48", "fd12:3456::1", "10.1.2.3"} {
 		if !slices.Contains(remote.Deny, want) {
 			t.Errorf("deny list %v lacks %s", remote.Deny, want)
 		}
 	}
-	for _, bad := range []string{"not-an-address", "1.2.3.4;reboot", "127.0.0.1", ""} {
+	for _, bad := range []string{"not-an-address", "1.2.3.4;reboot", "127.0.0.1", "", "::1", "::", "2001:DB8:64::/48"} {
 		if slices.Contains(remote.Deny, bad) {
 			t.Errorf("deny list %v has %q", remote.Deny, bad)
 		}
@@ -65,7 +66,26 @@ func TestEgressScript(t *testing.T) {
 		`deny="169.254.0.0/16 192.168.64.1"`,
 		"-A TARMAC-FORWARD-CTR -m conntrack --ctdir REPLY -m connmark --mark " + policyConnMark + " -j RETURN",
 		"-A TARMAC-INPUT-CTR -m conntrack --ctdir REPLY -m connmark --mark " + policyConnMark + " -j RETURN",
-		"-A TARMAC-MARK -p tcp ! --syn -j RETURN",
+		"-A TARMAC-MARK-EXT -p tcp --syn -j CONNMARK --set-xmark " + policyConnMark,
+		"-A TARMAC-MARK-NAT -p udp -m conntrack --ctstate DNAT -j CONNMARK --set-xmark " + policyConnMark,
+		`iptables -w -t mangle -C POSTROUTING -j TARMAC-MARK-NAT 2>/dev/null || iptables -w -t mangle -I POSTROUTING 1 -j TARMAC-MARK-NAT`,
+		// IPv6: the same chains, jumps and anti-spoofing with ip6tables, neighbor
+		// discovery to the node, and the rules kept where they're in effect.
+		`deny6=""`,
+		"ip6tables-restore -w --noflush",
+		`ip6tables -w -t raw -C PREROUTING -j TARMAC-SPOOF 2>/dev/null || ip6tables -w -t raw -I PREROUTING 1 -j TARMAC-SPOOF`,
+		`ip6tables -w -C DOCKER-USER -j TARMAC-FORWARD 2>/dev/null || ip6tables -w -I DOCKER-USER 1 -j TARMAC-FORWARD`,
+		`ip6tables -w -t mangle -C POSTROUTING -j TARMAC-MARK-NAT 2>/dev/null || ip6tables -w -t mangle -I POSTROUTING 1 -j TARMAC-MARK-NAT`,
+		"-A TARMAC-INPUT-CTR -p ipv6-icmp -m icmp6 --icmpv6-type 135 -j RETURN",
+		"-A TARMAC-INPUT-CTR -d fe80::/10 -j REJECT",
+		"-A TARMAC-FORWARD-CTR -p ipv6-icmp -m conntrack --ctstate RELATED -j RETURN",
+		`for d in $deny6 $nets6 $gws6; do echo "-A TARMAC-FORWARD-CTR -d $d -j REJECT"; done`,
+		`for d in $dns6; do echo "-A TARMAC-FORWARD-CTR -d $d -p udp --dport 53 -j RETURN"`,
+		"> " + policyRules6,
+		`conntrack -D -f ipv6 -s "$1" --mask-src "$2" -d "$3" --mask-dst "$4" -q "$l"`,
+		// No ip6tables on a node with IPv6: the IPv4 policy, and a failure saying so.
+		`|| { echo "applied for IPv4, but ` + policyNo6 + `: $no6" >&2; exit 6; }`,
+		`no6="$t isn't installed"; have6=0;`,
 		"-A TARMAC-SPOOF -i br-+ -m rpfilter --invert -j DROP", // no forged sources
 		"-A TARMAC-SPOOF -i docker0 -m rpfilter --invert -j DROP",
 		`iptables -w -t raw -C PREROUTING -j TARMAC-SPOOF 2>/dev/null || iptables -w -t raw -I PREROUTING 1 -j TARMAC-SPOOF`,
@@ -80,10 +100,8 @@ func TestEgressScript(t *testing.T) {
 		`for d in $deny $nets $gws; do echo "-A TARMAC-FORWARD-CTR -d $d -j REJECT"; done`,
 		"-A TARMAC-INPUT-CTR -i br-tm-storage -p tcp --dport 18333 -j RETURN",
 		"-A TARMAC-INPUT-CTR -i br-tm-builds -p tcp --dport 5051 -j RETURN",
-		// The marking chains are jumped to before the rules are restored, and the
-		// connections already open to the node marked the first time.
-		"iptables -w -t mangle -N TARMAC-MARK 2>/dev/null || true",
-		`for l in $locals 127.0.0.1; do conntrack -U -d "$l" -m ` + policyConnMark,
+		// The marking chains are made and jumped to before the rules are restored.
+		"for c in TARMAC-MARK TARMAC-MARK-EXT TARMAC-MARK-NAT; do iptables -w -t mangle -N $c 2>/dev/null || true; done",
 		// Docker's own unit, whatever it's called, requires the boot-time unit.
 		`sed "s/docker\.service/$dunit/g" > ` + policyUnitFile + ".new",
 		"systemctl reenable --quiet " + policyUnit + ".service",
@@ -106,6 +124,16 @@ func TestEgressScript(t *testing.T) {
 		if !strings.Contains(s, want) {
 			t.Errorf("script lacks %q", want)
 		}
+	}
+	if !strings.Contains(egressPolicy{Deny: []string{"1.2.3.4", "fe80::/10", metadataIPv6}}.script(), `deny="1.2.3.4"`+"\n"+`deny6="fe80::/10 fd00:ec2::254"`) {
+		t.Error("the deny list isn't split by family")
+	}
+	// The IPv6 policy is put in place only where the node has IPv6 and ip6tables.
+	if i := strings.Index(s, `if [ "$have6" = 1 ]; then`); i < 0 || i > strings.Index(s, "ip6tables-restore -w --noflush") {
+		t.Error("ip6tables-restore runs on a node without IPv6 or ip6tables")
+	}
+	if strings.Contains(s, "-D FORWARD") || strings.Contains(s, "conntrack -U") {
+		t.Error("the script still carries an earlier version's clean-up")
 	}
 	// Nothing lets an established connection a container started through unchecked,
 	// nor a reply on a connection whatever began it.
@@ -161,6 +189,7 @@ func TestEgressScript(t *testing.T) {
 type packet struct {
 	in, out, dst, proto string
 	dport               int
+	icmpType            int      // an ICMPv6 packet's type
 	dir                 string   // conntrack direction: ORIGINAL or REPLY
 	states              []string // conntrack states: NEW, ESTABLISHED, DNAT...
 	syn                 bool     // a TCP SYN
@@ -170,13 +199,21 @@ type packet struct {
 
 // marked says whether TARMAC-MARK marks a connection whose first packet is began
 // (in is "" for one the node itself began, in OUTPUT).
+//
+// Its NAT is known only once nat has seen it: TARMAC-MARK (PREROUTING or OUTPUT) sees
+// it NEW, TARMAC-MARK-NAT (POSTROUTING) NEW and, if began's states have it, DNAT.
 func marked(t *testing.T, rules []string, began packet) bool {
 	t.Helper()
+	nat := slices.Contains(began.states, "DNAT")
 	began.states = []string{"NEW"}
 	if verdict(t, rules, "TARMAC-SPOOF", &began) == "DROP" { // raw, before conntrack: no entry at all
 		return false
 	}
 	verdict(t, rules, "TARMAC-MARK", &began)
+	if nat {
+		began.states = append(began.states, "DNAT")
+	}
+	verdict(t, rules, "TARMAC-MARK-NAT", &began)
 	return began.marked
 }
 
@@ -185,13 +222,25 @@ func marked(t *testing.T, rules []string, began packet) bool {
 // returns the rules they print.
 func policyRulesFor(t *testing.T, p egressPolicy, nets, gws, dns string) []string {
 	t.Helper()
+	return familyRulesFor(t, p, ipv4, nets, gws, dns)
+}
+
+// familyRulesFor is policyRulesFor for family f, whose deny list is p's entries of
+// that family.
+func familyRulesFor(t *testing.T, p egressPolicy, f family, nets, gws, dns string) []string {
+	t.Helper()
 	sh, err := exec.LookPath("sh")
 	if err != nil {
 		t.Skip("no sh")
 	}
+	deny4, deny6 := splitFamilies(p.Deny)
+	deny := deny4
+	if f.v6 {
+		deny = deny6
+	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "deny=%q; nets=%q; gws=%q; dns=%q; uplinks=br-lan\n", strings.Join(p.Deny, " "), nets, gws, dns)
-	p.rules(func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) })
+	fmt.Fprintf(&b, "%s=%q; %s=%q; %s=%q; %s=%q; uplinks=br-lan\n", f.deny[1:], strings.Join(deny, " "), f.nets[1:], nets, f.gws[1:], gws, f.dns[1:], dns)
+	p.rules(func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }, f)
 	out, err := exec.Command(sh, "-c", b.String()).CombinedOutput()
 	if err != nil {
 		t.Fatalf("rules: %v: %s", err, out)
@@ -241,6 +290,8 @@ func verdict(t *testing.T, rules []string, chain string, pkt *packet) string {
 				m = pkt.spoofed
 			case "--dport", "--ctorigdstport":
 				m = v == strconv.Itoa(pkt.dport)
+			case "--icmpv6-type":
+				m = pkt.proto == "ipv6-icmp" && v == strconv.Itoa(pkt.icmpType)
 			case "--ctdir":
 				m = v == pkt.dir
 			case "--mark":
@@ -283,7 +334,9 @@ func ifaceMatch(pattern, iface string) bool {
 
 // cidrContains says addr is in cidr (or is that address).
 func cidrContains(cidr, addr string) bool {
-	if !strings.Contains(cidr, "/") {
+	if !strings.Contains(cidr, "/") && strings.Contains(cidr, ":") {
+		cidr += "/128"
+	} else if !strings.Contains(cidr, "/") {
 		cidr += "/32"
 	}
 	_, n, err := net.ParseCIDR(cidr)
@@ -317,7 +370,19 @@ func TestEgressRules(t *testing.T) {
 		// shared bridge, to plant a marked entry the victim's replies would ride.
 		{"a reply on a connection forged from another host's address", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "192.168.64.1", proto: "udp", dport: 51000, dir: "REPLY", states: est}, "REJECT", &packet{in: "br-a1", proto: "udp", spoofed: true}},
 		{"a reply on a connection forged from the node's address", "TARMAC-INPUT", packet{in: "br-a1", dst: "192.168.5.15", proto: "tcp", dport: 51000, dir: "REPLY", states: est}, "REJECT", &packet{in: "br-a1", proto: "tcp", spoofed: true}},
-		{"a reply to the node's own UDP query", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "udp", dport: 41000, dir: "REPLY", states: est}, "", &packet{proto: "udp"}},
+		// UDP: replies pass only on exchanges with a published port (conntrack's DNAT),
+		// whoever began them; on nothing else the node or the outside begins.
+		{"a reply to the node's own UDP datagram", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "udp", dport: 41000, dir: "REPLY", states: est}, "REJECT", &packet{proto: "udp"}},
+		{"a reply to the node's UDP to its own published port", "TARMAC-INPUT", packet{in: "br-a1", dst: "192.168.5.15", proto: "udp", dport: 41000, dir: "REPLY", states: []string{"ESTABLISHED", "DNAT"}}, "", &packet{proto: "udp", states: []string{"DNAT"}}},
+		{"a published UDP port's reply to the edge through the host gateway", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "192.168.5.2", proto: "udp", dport: 41000, dir: "REPLY", states: []string{"ESTABLISHED", "DNAT"}}, "", &packet{in: "eth0", proto: "udp", states: []string{"DNAT"}}},
+		{"a reply to UDP from the host gateway, not to a published port", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "192.168.5.2", proto: "udp", dport: 41000, dir: "REPLY", states: est}, "REJECT", &packet{in: "eth0", proto: "udp"}},
+		{"a reply to UDP from the node's network on the uplink bridge", "TARMAC-FORWARD", packet{in: "br-a1", out: "br-lan", dst: "192.168.5.20", proto: "udp", dport: 41000, dir: "REPLY", states: est}, "REJECT", &packet{in: "br-lan", proto: "udp"}},
+		{"a published UDP port's reply on the uplink bridge", "TARMAC-FORWARD", packet{in: "br-a1", out: "br-lan", dst: "192.168.5.20", proto: "udp", dport: 41000, dir: "REPLY", states: []string{"ESTABLISHED", "DNAT"}}, "", &packet{in: "br-lan", proto: "udp", states: []string{"DNAT"}}},
+		{"a reply to the node's ping", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "icmp", dir: "REPLY", states: est}, "", &packet{proto: "icmp"}},
+		{"a reply on another protocol the node began", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "sctp", dport: 41000, dir: "REPLY", states: est}, "REJECT", &packet{proto: "sctp"}},
+		// A container's own DNS: its queries are checked, the answers come from outside.
+		{"a resolver's answer to a container", "TARMAC-FORWARD", packet{in: "eth0", out: "br-a1", dst: "172.18.0.5", proto: "udp", dport: 41000, dir: "REPLY", states: est}, "", nil},
+		{"a container's UDP to the relay host", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "192.168.64.1", proto: "udp", dport: 53000, dir: "ORIGINAL", states: nw}, "REJECT", nil},
 		{"a mirror's reply to a builder", "TARMAC-FORWARD", packet{in: "br-m1", out: "br-tm-builds", dst: "172.29.0.2", proto: "tcp", dport: 41000, dir: "REPLY", states: []string{"ESTABLISHED", "DNAT"}}, "", &packet{in: "br-tm-builds", proto: "tcp", syn: true}},
 		{"a container's own connection to the node, picked up", "TARMAC-INPUT", packet{in: "br-a1", dst: "172.18.0.1", proto: "tcp", dport: 22, dir: "ORIGINAL", states: est}, "REJECT", &packet{in: "br-a1", proto: "tcp"}},
 		{"an established connection to the relay host", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "192.168.64.1", proto: "tcp", dport: 15050, dir: "ORIGINAL", states: est}, "REJECT", nil},
@@ -370,6 +435,111 @@ func TestEgressRules(t *testing.T) {
 	late := packet{proto: "tcp", syn: true, states: est}
 	if verdict(t, rules, "TARMAC-MARK", &late); late.marked {
 		t.Error("an established connection was marked")
+	}
+	lateUDP := packet{proto: "udp", states: []string{"ESTABLISHED", "DNAT"}}
+	if verdict(t, rules, "TARMAC-MARK-NAT", &lateUDP); lateUDP.marked {
+		t.Error("an established UDP exchange was marked")
+	}
+}
+
+// TestEgressRules6 walks IPv6 packets through the IPv6 rules: the node's own addresses,
+// networks (a ULA one too) and gateways, link-local addresses beyond neighbor discovery,
+// metadata and the deny list are refused; DNS, the internet, replies to connections made
+// to containers and traffic inside their own networks pass.
+func TestEgressRules6(t *testing.T) {
+	p := egressPolicy{Deny: []string{"169.254.0.0/16", "2001:db8:64::1", "fe80::/10", metadataIPv6}, MirrorPorts: []int{5051}, StoragePort: storageRelayPort}
+	rules := familyRulesFor(t, p, ipv6, "2001:db8:5::/64 fd12:3456:789a::/64", "2001:db8:5::1", "2001:db8:5::53")
+	if slices.ContainsFunc(rules, func(r string) bool { return strings.Contains(r, "169.254.") || strings.Contains(r, "-p icmp ") }) {
+		t.Errorf("IPv4 in the IPv6 rules: %v", rules)
+	}
+	est, nw := []string{"ESTABLISHED"}, []string{"NEW"}
+	icmp := func(dst string, typ int) packet {
+		return packet{in: "br-a1", dst: dst, proto: "ipv6-icmp", icmpType: typ, dir: "ORIGINAL", states: []string{"INVALID"}}
+	}
+	for _, c := range []struct {
+		name, chain string
+		pkt         packet
+		want        string
+		began       *packet
+	}{
+		{"the node's global address", "TARMAC-INPUT", packet{in: "br-a1", dst: "2001:db8:5::15", proto: "tcp", dport: 22, dir: "ORIGINAL", states: nw}, "REJECT", nil},
+		{"the node's link-local address", "TARMAC-INPUT", packet{in: "br-a1", dst: "fe80::1", proto: "tcp", dport: 8080, dir: "ORIGINAL", states: nw}, "REJECT", nil},
+		{"DNS to the node's link-local address", "TARMAC-INPUT", packet{in: "br-a1", dst: "fe80::1", proto: "udp", dport: 53, dir: "ORIGINAL", states: nw}, "REJECT", nil},
+		{"DNS to the node", "TARMAC-INPUT", packet{in: "br-a1", dst: "fd00:1::1", proto: "udp", dport: 53, dir: "ORIGINAL", states: nw}, "", nil},
+		{"a neighbor solicitation to the node", "TARMAC-INPUT", icmp("ff02::1:ff00:1", 135), "", nil},
+		{"a neighbor advertisement to the node", "TARMAC-INPUT", icmp("fe80::1", 136), "", nil},
+		{"a router solicitation", "TARMAC-INPUT", icmp("ff02::2", 133), "", nil},
+		{"a router advertisement from a container", "TARMAC-INPUT", icmp("ff02::1", 134), "REJECT", nil},
+		{"a ping to the node's link-local address", "TARMAC-INPUT", icmp("fe80::1", 128), "REJECT", nil},
+		{"an ICMPv6 error about a connection", "TARMAC-INPUT", packet{in: "br-a1", dst: "fd00:1::1", proto: "ipv6-icmp", icmpType: 1, dir: "ORIGINAL", states: []string{"RELATED"}}, "", nil},
+		{"cloud metadata", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: metadataIPv6, proto: "tcp", dport: 80, dir: "ORIGINAL", states: nw}, "REJECT", nil},
+		{"another host on the node's network", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "2001:db8:5::20", proto: "tcp", dport: 22, dir: "ORIGINAL", states: est}, "REJECT", nil},
+		{"the node's ULA network", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth1", dst: "fd12:3456:789a::9", proto: "tcp", dport: 5432, dir: "ORIGINAL", states: nw}, "REJECT", nil},
+		{"the node's gateway", "TARMAC-FORWARD", packet{in: "docker0", out: "eth0", dst: "2001:db8:5::1", proto: "tcp", dport: 80, dir: "ORIGINAL", states: nw}, "REJECT", nil},
+		{"a deny list entry", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "2001:db8:64::1", proto: "tcp", dport: 15050, dir: "ORIGINAL", states: nw}, "REJECT", nil},
+		{"a link-local address beyond the node", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "fe80::2", proto: "tcp", dport: 22, dir: "ORIGINAL", states: nw}, "REJECT", nil},
+		{"another tenant's published port", "TARMAC-FORWARD", packet{in: "br-a1", out: "br-b2", dst: "fd00:2::4", proto: "tcp", dport: 3000, dir: "ORIGINAL", states: []string{"NEW", "DNAT"}}, "REJECT", nil},
+		{"the internet", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "2606:4700:4700::1111", proto: "tcp", dport: 443, dir: "ORIGINAL", states: nw}, "", nil},
+		{"DNS on the node's network", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "2001:db8:5::53", proto: "udp", dport: 53, dir: "ORIGINAL", states: nw}, "", nil},
+		{"inside a container network", "TARMAC-FORWARD", packet{in: "br-a1", out: "br-a1", dst: "fd00:1::5", proto: "tcp", dport: 5432, dir: "ORIGINAL", states: est}, "", nil},
+		{"a builder to the mirror", "TARMAC-FORWARD", packet{in: "br-tm-builds", out: "br-m1", dst: "fd00:9::9", proto: "tcp", dport: 5051, dir: "ORIGINAL", states: []string{"NEW", "DNAT"}}, "", nil},
+		{"a reply to the edge through the gateway", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "2001:db8:5::1", proto: "tcp", dport: 40000, dir: "REPLY", states: []string{"ESTABLISHED", "DNAT"}}, "", &packet{in: "eth0", proto: "tcp", syn: true}},
+		{"a reply on a connection to the gateway, picked up", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "2001:db8:5::1", proto: "tcp", dport: 40000, dir: "REPLY", states: est}, "REJECT", &packet{in: "eth0", proto: "tcp"}},
+		{"a reply to the node's UDP datagram", "TARMAC-INPUT", packet{in: "br-a1", dst: "fd00:1::1", proto: "udp", dport: 41000, dir: "REPLY", states: est}, "REJECT", &packet{proto: "udp"}},
+		{"a published UDP port's reply", "TARMAC-FORWARD", packet{in: "br-a1", out: "eth0", dst: "2001:db8:5::1", proto: "udp", dport: 41000, dir: "REPLY", states: []string{"ESTABLISHED", "DNAT"}}, "", &packet{in: "eth0", proto: "udp", states: []string{"DNAT"}}},
+		{"a reply forged from the node's address", "TARMAC-INPUT", packet{in: "br-a1", dst: "2001:db8:5::15", proto: "tcp", dport: 51000, dir: "REPLY", states: est}, "REJECT", &packet{in: "br-a1", proto: "tcp", spoofed: true}},
+		{"the storage relay from elsewhere", "TARMAC-INPUT", packet{in: "br-a1", dst: "fd00:1::1", proto: "tcp", dport: storageRelayPort, dir: "ORIGINAL", states: nw}, "REJECT", nil},
+		{"SSH to the node on the uplink bridge", "TARMAC-INPUT", packet{in: "br-lan", dst: "2001:db8:5::15", proto: "tcp", dport: 22, dir: "ORIGINAL", states: nw}, "", nil},
+		{"out the uplink bridge to the node's network", "TARMAC-FORWARD", packet{in: "br-a1", out: "br-lan", dst: "2001:db8:5::20", proto: "tcp", dport: 22, dir: "ORIGINAL", states: nw}, "REJECT", nil},
+	} {
+		began := packet{in: c.pkt.in, proto: c.pkt.proto, syn: true}
+		if c.began != nil {
+			began = *c.began
+		}
+		c.pkt.marked = marked(t, rules, began)
+		if got := verdict(t, rules, c.chain, &c.pkt); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+	forged := packet{in: "docker0", proto: "udp", spoofed: true, states: nw}
+	if got := verdict(t, rules, "TARMAC-SPOOF", &forged); got != "DROP" {
+		t.Errorf("a forged IPv6 packet: %q, want it dropped", got)
+	}
+}
+
+// TestDiscover6 finds the node's IPv6 networks (a ULA one, and one it only has an
+// address in), gateways, addresses and resolvers, as the script's awk does, leaving out
+// Docker's networks, link-local ones and routes through a gateway.
+func TestDiscover6(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	fake := `ip() {
+  case "$*" in
+  "-6 route show") printf '%s\n' "2001:db8:5::/64 dev eth0 proto ra metric 100 expires 86000sec pref medium" \
+    "fd12:3456:789a::/64 dev eth1 proto kernel metric 256 pref medium" "fe80::/64 dev eth0 proto kernel metric 256" \
+    "fd00:1::/64 dev br-0123456789ab proto kernel metric 256" "2001:db8:99::/48 via 2001:db8:5::1 dev eth0 metric 1024" \
+    "unreachable fd00::/8 dev lo metric 1024" "default via fe80::1 dev eth0 proto ra metric 100";;
+  "-6 route show default") echo "default via fe80::1 dev eth0 proto ra metric 100";;
+  "-6 -o addr show scope global") printf '%s\n' "2: eth0    inet6 2001:db8:5::15/64 scope global dynamic" \
+    "3: eth1    inet6 fd12:3456:789a::2/64 scope global" "4: wg0    inet6 2001:db8:77::3/128 scope global" \
+    "5: br-0123456789ab    inet6 fd00:1::1/64 scope global";;
+  *) ;;
+  esac
+}
+`
+	out, err := exec.Command(sh, "-c", fake+policyDiscover+`echo "nets6=$(echo $nets6)"; echo "ctrnets6=$(echo $ctrnets6)"; echo "gws6=$gws6"; echo "locals6=$(echo $locals6)"`).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	for _, want := range []string{
+		"nets6=2001:db8:5::/64 2001:db8:5::15/64 2001:db8:77::3/128 fd12:3456:789a::/64 fd12:3456:789a::2/64",
+		"ctrnets6=fd00:1::/64", "gws6=fe80::1", "locals6=2001:db8:5::15 fd12:3456:789a::2 2001:db8:77::3",
+	} {
+		if !strings.Contains(string(out), want+"\n") {
+			t.Errorf("found %q, want %q", out, want)
+		}
 	}
 }
 
@@ -430,6 +600,21 @@ func TestPolicyCIDR(t *testing.T) {
 	}
 }
 
+// TestPolicyCIDR6 turns IPv6 addresses and CIDRs into conntrack's address and mask.
+func TestPolicyCIDR6(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	for in, want := range map[string]string{"fe80::/10": "fe80:: ffc0:0:0:0:0:0:0:0", "fd00:ec2::254": "fd00:ec2::254 ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+		"2001:db8::/36": "2001:db8:: ffff:ffff:f000:0:0:0:0:0"} {
+		out, err := exec.Command(sh, "-c", policyCIDR6+`; cidr6 "$1"`, "sh", in).CombinedOutput()
+		if got := strings.TrimSpace(string(out)); err != nil || got != want {
+			t.Errorf("cidr6 %s = %q (%v), want %q", in, got, err, want)
+		}
+	}
+}
+
 // TestVerifyDigests runs the check's digest step on a node whose policy is saved, in
 // effect but not saved, and out of date.
 func TestVerifyDigests(t *testing.T) {
@@ -448,6 +633,9 @@ func TestVerifyDigests(t *testing.T) {
 		{"", p.digest(), ", " + policyUnsaved},
 		{"old", "old", ", the current policy"},
 		{"", "", ", the current policy"},
+		// Saved, but something else is in effect: not ok.
+		{p.digest(), "old", ", the current policy"},
+		{p.digest(), "", ", the current policy"},
 	} {
 		os.Remove(dir + "/sum")
 		os.Remove(dir + "/applied")
@@ -469,30 +657,6 @@ func TestVerifyDigests(t *testing.T) {
 	}
 }
 
-// TestFirstMark marks connections already open only while TARMAC-MARK marks nothing yet:
-// a chain an apply left empty still counts as new.
-func TestFirstMark(t *testing.T) {
-	sh, err := exec.LookPath("sh")
-	if err != nil {
-		t.Skip("no sh")
-	}
-	first, _, _ := strings.Cut(policyMarkFirst, "\n")
-	for listing, want := range map[string]string{
-		"":                 "1", // no chain
-		"-N TARMAC-MARK\n": "1", // left empty
-		"-N TARMAC-MARK\n-A TARMAC-MARK -j CONNMARK --set-xmark " + policyConnMark + "\n": "0",
-	} {
-		script := fmt.Sprintf("iptables() { printf %%s %q; }\n%s\necho $firstmark", listing, first)
-		out, err := exec.Command(sh, "-c", script).CombinedOutput()
-		if got := strings.TrimSpace(string(out)); err != nil || got != want {
-			t.Errorf("chain %q: firstmark %q (%v), want %s", listing, got, err, want)
-		}
-	}
-	if !strings.Contains(policyMarkExisting, `for g in $ctrgws; do conntrack -U -p tcp -s "$g" -m `+policyConnMark) {
-		t.Error("the userland proxy's connections to containers aren't marked")
-	}
-}
-
 // TestVerifyScript checks what the check looks for: the policy wanted now, every jump
 // and rule, and a boot-time unit (missing on a node with neither systemd nor OpenRC).
 func TestVerifyScript(t *testing.T) {
@@ -500,6 +664,12 @@ func TestVerifyScript(t *testing.T) {
 	v := p.verifyScript()
 	for _, want := range []string{"-C INPUT -j TARMAC-INPUT", "-C DOCKER-USER -j TARMAC-FORWARD", "-C FORWARD -j DOCKER-USER",
 		"-t mangle -C PREROUTING -j TARMAC-MARK", "-t mangle -C OUTPUT -j TARMAC-MARK", "iptables -w -t mangle -S",
+		"iptables -w -t mangle -C POSTROUTING -j TARMAC-MARK-NAT",
+		// IPv6 where the node has it, and its absence where there's no ip6tables.
+		`ip6tables -w -C INPUT -j TARMAC-INPUT 2>/dev/null || missing="$missing, the IPv6 INPUT jump"`,
+		`ip6tables -w -t raw -C PREROUTING -j TARMAC-SPOOF 2>/dev/null || missing="$missing, the IPv6 anti-spoofing jump"`,
+		"grep -c '^-A TARMAC-' " + policyRules6, `missing="$missing, ` + policyNo6Item + ` ($no6)"`,
+		policyTargets,
 		"grep -c '^-A TARMAC-' " + policyRules, "is-enabled --quiet " + policyUnit, "exit 5",
 		`[ "$(cat ` + policySum + ` 2>/dev/null)" = "` + p.digest() + `" ]`,
 		"else\n  missing=\"$missing, a boot-time unit",
@@ -516,6 +686,9 @@ func TestVerifyScript(t *testing.T) {
 	}
 	if !strings.Contains(policyBootScript, "iptables-restore -w --noflush < "+policyRules) || !strings.Contains(policyBootScript, policyJumps) {
 		t.Error("the boot script doesn't restore the saved rules and their jumps")
+	}
+	if !strings.Contains(policyBootScript, "ip6tables-restore -w --noflush < "+policyRules6) || !strings.Contains(policyBootScript, policyJumps6) {
+		t.Error("the boot script doesn't restore the saved IPv6 rules and their jumps")
 	}
 }
 
@@ -545,6 +718,10 @@ func TestPolicyChecksFor(t *testing.T) {
 	policyChecksFor(anon, false)
 	if want := map[string]string{"postgres": "ok", "network policy": "not ok"}; !maps.Equal(anon, want) {
 		t.Errorf("anonymous checks = %v, want %v", anon, want)
+	}
+	storage := map[string]string{storageCheck: "no point-in-time archive account is made: the store doesn't keep accounts to their prefix: x"}
+	if policyChecksFor(storage, false); storage[storageCheck] != "not ok" {
+		t.Errorf("the store check's reasons shown to anyone: %v", storage)
 	}
 	ok := map[string]string{"network policy local": "ok"}
 	if policyChecksFor(ok, false); ok["network policy"] != "ok" || len(ok) != 1 {
@@ -599,6 +776,21 @@ func TestPolicyStatus(t *testing.T) {
 	if got := p.status("n"); !strings.HasPrefix(got, "not in place: applied, but") {
 		t.Errorf("a check after an apply that couldn't install a boot-time unit: %q", got)
 	}
+	// The rules are there, but a container reached what they deny.
+	p.record("n", true, nil)
+	p.recordProbe("n", errTest("a container reached 192.168.5.2:22"))
+	if got := p.status("n"); got != "in place, but it doesn't hold: a container reached 192.168.5.2:22" {
+		t.Errorf("after a failed probe: %q", got)
+	}
+	p.recordProbe("n", nil)
+	if got := p.status("n"); got != "ok" {
+		t.Errorf("after a passing probe: %q", got)
+	}
+	t.Setenv("TARMAC_NETWORK_PROBE", "off")
+	if got := p.status("n"); !strings.HasPrefix(got, "ok, but unprobed") {
+		t.Errorf("probe turned off: %q", got)
+	}
+	t.Setenv("TARMAC_NETWORK_PROBE", "")
 	p.state["n"] = policyState{At: time.Now().Add(-networkPolicyStale - time.Minute)}
 	if got := p.status("n"); !strings.HasPrefix(got, "not checked for") {
 		t.Errorf("not seen in place for a while: %q", got)
@@ -723,6 +915,19 @@ func TestOnlyNotKept(t *testing.T) {
 	p.record("n", true, errTest("iptables-restore isn't installed"))
 	if p.onlyNotKept("n", unkept) {
 		t.Error("skipped re-applying after another failure")
+	}
+	// No ip6tables: re-applying can't put IPv6 filtering in place either.
+	no6 := errTest("missing: " + policyNo6Item + " (ip6tables isn't installed)")
+	p.record("n", true, errTest("applied for IPv4, but "+policyNo6+": ip6tables isn't installed"))
+	if !p.onlyNotKept("n", no6) {
+		t.Error("re-applies every minute on a node without ip6tables")
+	}
+	if p.onlyNotKept("n", unkept) {
+		t.Error("a missing boot-time unit is left alone after an apply that only lacked ip6tables")
+	}
+	p.record("n", true, errTest(policyNotKept+" neither systemd nor OpenRC is here to restore it after a reboot; and "+policyNo6+": ip6tables isn't installed"))
+	if !p.onlyNotKept("n", errTest(unkept.Error()+", "+string(no6)[len("missing: "):])) {
+		t.Error("re-applies every minute on a node with neither a boot-time unit nor ip6tables")
 	}
 }
 
