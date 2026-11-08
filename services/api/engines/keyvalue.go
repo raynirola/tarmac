@@ -97,6 +97,13 @@ func KeyValueClient(cli string, c Credentials) []string {
 	return append(keyValue{}.auth(c), cli, "--user", kvAdminUser)
 }
 
+// KeyValueAppClient is the command line client cli signed in as the app account (no
+// server administration) on a Redis or Valkey server with credentials c, its password
+// in the environment. Arguments follow.
+func KeyValueAppClient(cli string, c Credentials) []string {
+	return []string{ExecEnv("REDISCLI_AUTH", c.AppPassword()), ExecEnv("VALKEYCLI_AUTH", c.AppPassword()), cli, "--user", c.AppUser()}
+}
+
 // BuildHints add PHP's redis extension.
 func (keyValue) BuildHints() map[string]string {
 	return map[string]string{"RAILPACK_PHP_EXTENSIONS": "redis"}

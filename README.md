@@ -82,7 +82,7 @@ Workspace ─► Project ─► Environment ─► Service ─► Deployment
 - **API description**: [docs/openapi.json](docs/openapi.json) (also at `GET /v1/openapi.json`) is an OpenAPI 3.1 document of every endpoint, generated from the router, with the core resources' bodies; feed it to an SDK generator. CI fails if it's out of date.
 - **Audit log**: `tarmac audit` shows every change, and every refused one, by whom, via the CLI, dashboard or API, with the result.
 - **Usage**: `tarmac usage` reports CPU core-hours, memory GB-hours, egress, requests and backup storage per service, the basis for billing (phase 4d).
-- **Console**: `tarmac shell` opens an interactive shell in the live container (`--replica n`, or `-- <command>` for one command, also into databases), and the dashboard has a run-a-command console.
+- **Console**: `tarmac shell` opens an interactive shell in the live container (`--replica n`, or `-- <command>` for one command; databases have no shell, `tarmac db connect` reaches them), and the dashboard has a run-a-command console.
 - **Workers**: same codebase, different start command, e.g. `php artisan queue:work`.
 - **Environment management**: create (`tarmac env create qa`), clone (`tarmac env clone production qa` copies services and variables, with fresh, empty databases), rename (`tarmac env rename qa test`, which moves the URLs live without restarting anything), change the default (`tarmac env default test`), and delete. A project always keeps at least one environment; deleting the default promotes the oldest remaining one.
 - **Pre-deploy commands** (e.g. migrations) run in a one-off container before traffic switches, with the service's CPU and memory limits and a time limit (`PRE_DEPLOY_TIMEOUT`, default 30m).

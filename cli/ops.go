@@ -20,6 +20,7 @@ import (
 )
 
 // shell opens an interactive shell in the service, or runs `tarmac shell -- <command>`.
+// The API refuses databases, saying to use `tarmac db connect`.
 func shell(args []string) error {
 	var command []string
 	for i, a := range args {

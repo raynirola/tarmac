@@ -108,19 +108,32 @@ func keyValueCLI(svc Service) (string, error) {
 	return cli.CLI(), nil
 }
 
-// kvCommand runs one command and returns its raw output; args are passed as they are,
-// one argument each. An error reply is a bad request.
+// kvCommand runs one of the platform's own fixed commands (the stats') as the admin
+// user and returns its raw output; args are passed as they are, one argument each. An
+// error reply is a bad request.
 func kvCommand(ctx context.Context, svc Service, args ...string) (string, error) {
+	return runKV(ctx, svc, engines.KeyValueClient, args)
+}
+
+// kvDataCommand runs one command on the server's keys as the app account, which has no
+// server administration, and returns its raw output: everything carrying what a user
+// typed (key names, patterns, values) goes through here.
+func kvDataCommand(ctx context.Context, svc Service, args ...string) (string, error) {
+	return runKV(ctx, svc, engines.KeyValueAppClient, args)
+}
+
+// runKV runs args with the client that client signs in, in svc's container.
+func runKV(ctx context.Context, svc Service, client func(cli string, c engines.Credentials) []string, args []string) (string, error) {
 	cli, err := keyValueCLI(svc)
 	if err != nil {
 		return "", err
 	}
-	out, err := runner.ExecOutput(ctx, svc.Container, append(append(engines.KeyValueClient(cli, svc.Credentials), "--raw"), args...))
+	out, err := runner.ExecOutput(ctx, svc.Container, append(append(client(cli, svc.Credentials), "--raw"), args...))
 	if err != nil {
 		slog.Warn("running a key-value command", "service", svc.ID, "err", err)
 		return "", &apiError{http.StatusServiceUnavailable, svc.Name + " didn't answer; try again in a moment"}
 	}
-	if strings.HasPrefix(out, "ERR ") || strings.HasPrefix(out, "WRONGTYPE") || strings.HasPrefix(out, "NOSCRIPT") {
+	if strings.HasPrefix(out, "ERR ") || strings.HasPrefix(out, "WRONGTYPE") || strings.HasPrefix(out, "NOSCRIPT") || strings.HasPrefix(out, "NOPERM") {
 		return "", badRequestf("%s", out)
 	}
 	return out, nil
@@ -226,7 +239,7 @@ return cjson.encode({cursor = r[1], keys = keys})`
 func (s *server) scanKeys(ctx context.Context, svc Service, pattern, cursor string, count int) (KVPage, error) {
 	page := KVPage{Cursor: cmpOr(cursor, "0")}
 	for range 20 {
-		out, err := kvCommand(ctx, svc, "EVAL", kvScanScript, "0", page.Cursor, cmpOr(pattern, "*"), strconv.Itoa(count))
+		out, err := kvDataCommand(ctx, svc, "EVAL", kvScanScript, "0", page.Cursor, cmpOr(pattern, "*"), strconv.Itoa(count))
 		if err != nil {
 			return page, err
 		}
@@ -279,7 +292,7 @@ type KVValue struct {
 // readKey returns a key's value, or the first part of a large one.
 func (s *server) readKey(ctx context.Context, svc Service, key string) (KVValue, error) {
 	v := KVValue{Key: key}
-	out, err := kvCommand(ctx, svc, "EVAL", kvReadScript, "1", key)
+	out, err := kvDataCommand(ctx, svc, "EVAL", kvReadScript, "1", key)
 	if err != nil {
 		return v, err
 	}
@@ -319,13 +332,13 @@ func (s *server) setKey(ctx context.Context, svc Service, key, value string, ttl
 	if ttl > 0 {
 		args = append(args, "EX", strconv.Itoa(ttl))
 	}
-	_, err := kvCommand(ctx, svc, args...)
+	_, err := kvDataCommand(ctx, svc, args...)
 	return err
 }
 
 // deleteKey removes a key (UNLINK: its memory is freed in the background).
 func (s *server) deleteKey(ctx context.Context, svc Service, key string) error {
-	_, err := kvCommand(ctx, svc, "UNLINK", key)
+	_, err := kvDataCommand(ctx, svc, "UNLINK", key)
 	return err
 }
 

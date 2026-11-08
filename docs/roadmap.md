@@ -52,7 +52,7 @@ The product's spine. Everything later hangs off it.
 - **Network logs**: every request through the edge (host, path, status, duration, replica) is stored in ClickHouse for 7 days; `tarmac requests`, and on the dashboard.
 - **Metrics**: CPU, memory and network per container every 15s, plus requests, p95 latency and 5xx per minute; `tarmac metrics`, and sparkline tiles on the dashboard.
 - **Alerts**: threshold rules on cpu, memory, error_rate or latency_p95 over a window, checked every minute, with state history and an optional webhook (Slack-compatible `text`).
-- **Console**: `tarmac shell` (an interactive TTY, or one command, on any replica or a database), and a run-a-command console on the dashboard.
+- **Console**: `tarmac shell` (an interactive TTY, or one command, on any replica; not into managed databases), and a run-a-command console on the dashboard.
 - **Hardening** until auth lands: the API listens on 127.0.0.1 only, and refuses non-localhost Host headers (DNS rebinding) and cross-site writes (CSRF).
 
 ## Phase 3a: Environment workflows and data safety ✓

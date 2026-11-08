@@ -115,7 +115,7 @@ func TestRabbitAppAccount(t *testing.T) {
 	if cmd[len(cmd)-1] != "app" {
 		t.Errorf("command: %q", Redact(cmd))
 	}
-	for _, want := range []string{`set_user_tags "$1"` + "\n", `set_permissions -p / "$1" '.*' '.*' '.*'`, `add_user "$1" "$TARMAC_RABBIT_APP_PASSWORD"`} {
+	for _, want := range []string{`set_user_tags "$1"` + "\n", `set_permissions -p / "$1" '.*' '.*' '.*'`, `rabbitmqctl -q add_user "$1"` + "\n", `rabbitmqctl -q change_password "$1"` + "\n"} {
 		if !strings.Contains(rabbitAppAccount, want) {
 			t.Errorf("missing %q", want)
 		}

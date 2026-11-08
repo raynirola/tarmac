@@ -1,4 +1,5 @@
-// The console: a shell (or one command) inside a running service. `tarmac shell` upgrades
+// The console: a shell (or one command) inside a running app, worker or job (never a
+// managed database: noShell). `tarmac shell` upgrades
 // an HTTP request to a raw byte stream attached to `docker exec`; the dashboard runs
 // single commands and shows their output.
 
@@ -31,14 +32,11 @@ const (
 	shellUpgradeID = "tarmac-shell"
 )
 
-// serviceContainer is the container a console attaches to: an engine's, or the first
-// replica of the live deployment (?replica= picks another).
+// serviceContainer is the container a console attaches to: the first replica of the
+// live deployment (?replica= picks another). A managed database has none (noShell).
 func (s *server) serviceContainer(ctx context.Context, svc Service, replica int) (string, error) {
-	if svc.engineBacked() {
-		if svc.Container == "" {
-			return "", conflictf("%s isn't running yet", svc.Name)
-		}
-		return svc.Container, nil
+	if err := noShell(svc); err != nil {
+		return "", err
 	}
 	if svc.Type == typeCron {
 		return "", badRequestf("%s is a scheduled job; its runs exit when done. Use `tarmac run` to run it", svc.Name)
@@ -54,6 +52,17 @@ func (s *server) serviceContainer(ctx context.Context, svc Service, replica int)
 		return "", badRequestf("%s has %d replica(s); pick 0 to %d", svc.Name, len(live.Instances), len(live.Instances)-1)
 	}
 	return live.Instances[replica].Container, nil
+}
+
+// noShell refuses a managed database: inside its container, the engine's admin access
+// is a step away. Its data is reached as the app account, with `tarmac db connect`.
+// Shells, the dashboard's terminal and console commands all go through here; the
+// platform's own commands in engine containers don't.
+func noShell(svc Service) error {
+	if svc.engineBacked() {
+		return badRequestf("%s is a managed database and has no shell; use `tarmac db connect %s`", svc.Name, svc.Name)
+	}
+	return nil
 }
 
 // handleShell attaches to `docker exec` in the service. ?cmd= runs a command instead of a

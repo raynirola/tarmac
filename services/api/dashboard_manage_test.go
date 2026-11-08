@@ -99,6 +99,9 @@ func TestManagePagesRender(t *testing.T) {
 			if !edit && (strings.Contains(html, "/variables\"") || strings.Contains(html, "/settings\"") || strings.Contains(html, "/verify\"")) {
 				t.Errorf("%s: a viewer sees forms that change things", name)
 			}
+			if terminal := strings.Contains(html, `id="console"`) || strings.Contains(html, "/terminal\""); terminal != (name == "app") {
+				t.Errorf("%s: terminal shown %v", name, terminal)
+			}
 		}
 	}
 }

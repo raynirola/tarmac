@@ -1,4 +1,5 @@
-// The dashboard's terminal: an interactive shell inside a service, over a WebSocket.
+// The dashboard's terminal: an interactive shell inside an app, worker or job (never a
+// managed database: noShell), over a WebSocket.
 // Binary messages carry keystrokes in and terminal output out; a text message
 // {"cols": n, "rows": n} resizes the pseudo-terminal. (tarmac shell is the CLI's.)
 
