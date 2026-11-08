@@ -133,15 +133,15 @@ func TestBuilderNetworkRepaired(t *testing.T) {
 		t.Errorf("touched a network the platform didn't make:\n%s", calls())
 	}
 
-	// A builder from before markers named the network is made again, keeping its
-	// cache; one made with an older config loses it.
+	// A builder made on another network is made again, keeping its cache; one made with
+	// another config loses it.
 	os.Remove(netFile)
-	os.WriteFile(builderMarker(name), []byte(builderVersion), 0o644)
+	os.WriteFile(builderMarker(name), []byte(builderVersion+" a-gone-network"), 0o644)
 	if err := createBuilder(ctx, name); err != nil {
 		t.Fatal(err)
 	}
 	if created() != 4 || strings.Count(calls(), "--keep-state") != 3 {
-		t.Errorf("a builder from before wasn't made again keeping its cache:\n%s", calls())
+		t.Errorf("a builder on another network wasn't made again keeping its cache:\n%s", calls())
 	}
 	os.WriteFile(builderMarker(name), []byte("2"), 0o644)
 	if err := createBuilder(ctx, name); err != nil {

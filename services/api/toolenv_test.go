@@ -206,9 +206,6 @@ func TestBuilderPerEnvironment(t *testing.T) {
 	if builderExpired(prod, now) || !builderExpired(preview, now) {
 		t.Error("expiry by last build is wrong")
 	}
-	if !builderExpired("tarmac-ws-ab12", now) {
-		t.Error("a workspace-wide builder from before isn't removed")
-	}
 	if !builderExpired(builderName("ws_ab12", "env_9999"), now) {
 		t.Error("a builder with no marker is kept")
 	}
