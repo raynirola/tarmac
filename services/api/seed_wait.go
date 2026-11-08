@@ -117,6 +117,14 @@ func (sd *seeder) deploy(j deployJob) {
 		return
 	}
 	ok, why := deployDecision(svc, sd.opts.Redeploy)
+	if sd.opts.Redeploy && svc.Latest != nil && inProgress(svc.Latest.Status) {
+		// Most likely the redeploy of the current image that setting its variables just
+		// started: let it finish, then deploy the example as asked.
+		if _, err := sd.settle(j, *svc.Latest); err != nil {
+			return
+		}
+		ok = true
+	}
 	if !ok {
 		if svc.Latest != nil && inProgress(svc.Latest.Status) {
 			sd.follow(j, *svc.Latest)
@@ -145,15 +153,26 @@ func (sd *seeder) deploy(j deployJob) {
 	sd.follow(j, d)
 }
 
-// follow polls a deployment until it settles or the deploy wait runs out.
-func (sd *seeder) follow(j deployJob, d Deployment) {
+// settle polls a deployment until it settles or the deploy wait runs out, and returns
+// it as it was last seen (an error, already recorded, if it couldn't be read).
+func (sd *seeder) settle(j deployJob, d Deployment) (Deployment, error) {
 	deadline := time.Now().Add(sd.opts.DeployWait)
 	for inProgress(d.Status) && time.Now().Before(deadline) {
 		time.Sleep(seedPoll)
 		if err := j.c.call(http.MethodGet, "/v1/deployments/"+d.ID, nil, &d); err != nil {
 			sd.failf("%s: %s: deployment %s: %v", j.envRef, j.plan.Name, d.ID, err)
-			return
+			return d, err
 		}
+	}
+	return d, nil
+}
+
+// follow polls a deployment until it settles or the deploy wait runs out, and reports
+// how it ended.
+func (sd *seeder) follow(j deployJob, d Deployment) {
+	d, err := sd.settle(j, d)
+	if err != nil {
+		return
 	}
 	switch {
 	case d.Status == statusLive && d.URL != "" && j.plan.Type == typeApp:
