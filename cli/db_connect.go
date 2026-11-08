@@ -1,11 +1,12 @@
 // tarmac db connect: a local port that tunnels to a database through the API (POST .../tunnel),
 // so it's reachable from this machine wherever it runs, with no public port. It opens
-// the database's client (psql, mysql, redis-cli), or with --tunnel stays open for GUI
-// clients like TablePlus or DBeaver.
+// the database's client (psql, mysql, mongosh, redis-cli; never with the password on its
+// command line), or with --tunnel stays open for GUI clients like TablePlus or DBeaver.
 
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -14,7 +15,9 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"slices"
 	"strconv"
+	"strings"
 )
 
 // dbConnect opens a local port (port, or any free one for 0) that tunnels to
@@ -34,22 +37,59 @@ func dbConnect(t target, tunnelOnly bool, port int) error {
 	}
 	go serveTunnel(t, ln)
 
-	client := databaseClient(info.Engine, info.URL)
-	if tunnelOnly || client == nil {
+	client, ok := databaseClient(info.Engine, info.URL)
+	if tunnelOnly || !ok {
 		fmt.Printf("%s is reachable on 127.0.0.1:%d. Connect to:\n\n  %s\n\nCtrl-C closes it.\n", t.Service, port, info.URL)
 		stop := make(chan os.Signal, 1)
 		signal.Notify(stop, os.Interrupt)
 		<-stop
 		return nil
 	}
-	if _, err := exec.LookPath(client[0]); err != nil && info.Engine == "valkey" {
-		client[0] = "redis-cli" // speaks to Valkey just as well
+	if _, err := exec.LookPath(client.argv[0]); err != nil && info.Engine == "valkey" {
+		client.argv[0] = "redis-cli" // speaks to Valkey just as well
 	}
-	if _, err := exec.LookPath(client[0]); err != nil {
-		return fmt.Errorf("%s isn't installed; use --tunnel and connect to the URL it prints", client[0])
+	if _, err := exec.LookPath(client.argv[0]); err != nil {
+		return fmt.Errorf("%s isn't installed; use --tunnel and connect to the URL it prints", client.argv[0])
+	}
+	return client.run()
+}
+
+// localClient is how to open an engine's own client: its command, the environment it
+// adds, and the contents of a file only this user can read (file, its path standing in
+// for fileArg in argv, removed once the client exits). The password goes in one of the
+// last two, never in argv, which anyone on this machine can read in the process list.
+type localClient struct {
+	argv []string
+	env  []string
+	file string
+}
+
+// fileArg is where a client's private file's path goes in its argv.
+const fileArg = "\x00file"
+
+// run runs the client on this terminal, with its environment and private file.
+func (c localClient) run() error {
+	argv := slices.Clone(c.argv)
+	if c.file != "" {
+		f, err := os.CreateTemp("", "tarmac-db-*") // 0600
+		if err != nil {
+			return err
+		}
+		defer os.Remove(f.Name())
+		_, err = f.WriteString(c.file)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return err
+		}
+		for i, a := range argv {
+			argv[i] = strings.ReplaceAll(a, fileArg, f.Name())
+		}
 	}
 	signal.Ignore(os.Interrupt) // Ctrl-C is the client's, e.g. to cancel a query
-	cmd := exec.Command(client[0], client[1:]...)
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = append(os.Environ(), c.env...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd.Run()
 }
@@ -69,26 +109,39 @@ func serveTunnel(t target, ln net.Listener) {
 	}
 }
 
-// databaseClient is the command that opens an engine's own client on a URL, if it has one.
-func databaseClient(engine, raw string) []string {
+// databaseClient is how to open an engine's own client on a URL, if it has one: psql
+// with the password in PGPASSWORD, mysql with it in an option file, mongosh connecting
+// from a script file, redis-cli and valkey-cli with it in their AUTH variables.
+func databaseClient(engine, raw string) (localClient, bool) {
 	u, err := url.Parse(raw)
-	if err != nil {
-		return nil
+	if err != nil || u.User == nil {
+		return localClient{}, false
 	}
+	pass, _ := u.User.Password()
+	bare := *u
+	bare.User = url.User(u.User.Username())
 	switch engine {
 	case "postgres":
-		return []string{"psql", raw}
+		return localClient{argv: []string{"psql", bare.String()}, env: []string{"PGPASSWORD=" + pass}}, true
 	case "mysql":
-		pass, _ := u.User.Password()
-		return []string{"mysql", "--host", u.Hostname(), "--port", u.Port(), "--user", u.User.Username(), "--password=" + pass, u.Path[1:]}
+		return localClient{argv: []string{"mysql", "--defaults-extra-file=" + fileArg, "--host", u.Hostname(), "--port", u.Port(),
+			"--user", u.User.Username(), strings.TrimPrefix(u.Path, "/")}, file: "[client]\npassword=" + optionValue(pass) + "\n"}, true
 	case "mongodb":
-		return []string{"mongosh", raw}
-	case "valkey":
-		return []string{"valkey-cli", "-u", raw}
-	case "redis":
-		return []string{"redis-cli", "-u", raw}
+		uri, _ := json.Marshal(raw)
+		return localClient{argv: []string{"mongosh", "--nodb", "--shell", fileArg}, file: "db = connect(" + string(uri) + ");\n"}, true
+	case "valkey", "redis":
+		argv := []string{engine + "-cli", "-h", u.Hostname(), "-p", u.Port(), "--user", u.User.Username()}
+		if db := strings.TrimPrefix(u.Path, "/"); db != "" {
+			argv = append(argv, "-n", db)
+		}
+		return localClient{argv: argv, env: []string{"REDISCLI_AUTH=" + pass, "VALKEYCLI_AUTH=" + pass}}, true
 	}
-	return nil
+	return localClient{}, false
+}
+
+// optionValue is s quoted for a MySQL option file, where # would start a comment.
+func optionValue(s string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
 }
 
 // tunnelConn carries one local connection to the database.
