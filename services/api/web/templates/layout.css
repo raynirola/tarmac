@@ -197,14 +197,7 @@
   .rows > .row + .row { border-top: 1px solid var(--line); } .rows > p.row { display: block; }
   .row .what { flex: 1 1 16rem; min-width: 0; } .row .what strong { display: block; font-weight: 600; font-size: .92rem; }
   .row .what span { color: var(--muted); font-size: .85rem; }
-  .row .how { display: flex; gap: .5rem; align-items: center; }
-  .factors { flex-basis: 100%; list-style: none; margin: .15rem 0 0; padding: 0; border: 1px solid var(--line); border-radius: var(--r); background: var(--subtle); }
-  .factor { display: flex; align-items: center; gap: .7rem; padding: .55rem .8rem; }
-  .factor + .factor { border-top: 1px solid var(--line); }
-  .factor-ico { flex: none; color: var(--muted); }
-  .factor-what { flex: 1; min-width: 0; } .factor-what strong { display: block; font-weight: 500; font-size: .88rem; }
-  .factor-what span { color: var(--muted); font-size: .8rem; }
-  .factor form { margin: 0; } .factor button.link { font-size: .85rem; } .row .how input { width: 14rem; max-width: 100%; }
+  .row .how { display: flex; gap: .5rem; align-items: center; } .row .how input { width: 14rem; max-width: 100%; }
   .card.danger { border-color: color-mix(in srgb, var(--bad) 35%, var(--line)); }
   dialog.modal { border: 1px solid var(--line); border-radius: var(--r); padding: 0; width: min(30rem, calc(100vw - 2rem)); background: var(--card); color: var(--fg);
     box-shadow: 0 1px 0 rgb(0 0 0 / .04), 0 24px 64px rgb(15 20 30 / .22); }
@@ -222,7 +215,7 @@
   .section-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin: 2rem 0 .6rem; }
   .section-head > h2, .section-head > h3, .section-head > h1 { margin: 0; }
   .section-head:has(> h1) { margin: 0 0 1rem; } .section-head:has(> h3) { margin: 1.2rem 0 .5rem; }
-  .section-head button { height: 2rem; font-size: .85rem; }
+  .section-head button, .section-head a.button { height: 2rem; font-size: .85rem; } .section-head form { margin: 0; }
   form.title-edit { display: inline-flex; margin: 0; }
   form.title-edit input.title:not([type=hidden]) { font: inherit; letter-spacing: inherit; color: var(--fg); height: auto; padding: 0 .3rem; margin-left: -.3rem;
     border: 1px solid transparent; border-radius: 6px; background: transparent; field-sizing: content; box-sizing: content-box; min-width: 4ch; max-width: 100%; }

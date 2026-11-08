@@ -26,24 +26,28 @@
 {{else}}<div class="row"><div class="what"><strong>Not linked</strong><span>Sign in with GitHub while signed in here to link your GitHub account.</span></div>
   <form class="how" method="get" action="/login/github"><input type="hidden" name="next" value="/account"><button>Link GitHub</button></form></div>{{end}}
 </div>{{end}}
-<div class="section-head"><h2 id="2fa">Two-factor authentication</h2></div>
+<div class="section-head"><h2 id="2fa">Authenticator apps</h2><button type="button" data-modal="add-totp">Add app</button></div>
+<p class="lead">Every sign-in asks for a second step. A code from an app on your phone is one way.</p>
 {{with .NewCodes}}<div class="flash"><p>Your new recovery codes. Save them now: they aren't shown again, and any older ones stop working.</p>{{template "recovery-codes" .}}</div>{{end}}
 {{with .TOTPSetup}}<div class="card"><div class="pad"><p>Scan this with your authenticator app, then enter the code it shows.</p>{{template "totp-setup" .}}
   {{with $.TOTPErr}}<p class="err">{{.}}</p>{{end}}
   <form class="how" method="post" action="/account/2fa/totp/confirm"><input type="hidden" name="device" value="{{.ID}}">
   <input name="code" aria-label="Code" placeholder="123456" autocomplete="one-time-code" inputmode="numeric" required autofocus><button class="primary">Turn on</button></form></div></div>{{end}}
 <div class="card rows">
-<div class="row factor-group"><div class="what"><strong>Authenticator apps</strong><span>Codes from an app on your phone.{{if not .Factors.TOTP}} None added yet.{{end}}</span></div>
-  <div class="how"><button type="button" data-modal="add-totp">Add app</button></div>
-  {{with .Factors.TOTP}}<ul class="factors" aria-label="Your authenticator apps">{{range .}}<li class="factor">{{template "i-phone"}}<div class="factor-what"><strong>{{.Name}}</strong><span>Added {{ago .CreatedAt}}{{with .LastUsedAt}} · last used {{ago .}}{{end}}</span></div>
-    <form method="post" action="/account/2fa/totp/{{.ID}}/remove" onsubmit="return confirm('Remove ' + {{.Name}} + '? You\'re signed out everywhere else.')"><button class="link bad">Remove</button></form></li>{{end}}</ul>{{end}}</div>
-<div class="row factor-group"><div class="what"><strong>Passkeys</strong><span>Sign in with your fingerprint, face or device PIN, no password needed.{{if not .Factors.Passkeys}} None added yet.{{end}}</span></div>
-  <div class="how">{{if and .PasskeysHere .Recent}}<button type="button" data-modal="add-passkey">Add passkey</button>{{else if .PasskeysHere}}<a class="button" href="/account/confirm?next=%2Faccount%232fa">Add passkey</a>{{end}}</div>
-  {{with .Factors.Passkeys}}<ul class="factors" aria-label="Your passkeys">{{range .}}<li class="factor">{{template "i-key"}}<div class="factor-what"><strong>{{.Name}}</strong><span>For {{.RPID}} · added {{ago .CreatedAt}}{{with .LastUsedAt}} · last used {{ago .}}{{end}}</span></div>
-    <form method="post" action="/account/2fa/passkeys/{{.ID}}/remove" onsubmit="return confirm('Remove ' + {{.Name}} + '? You\'re signed out everywhere else.')"><button class="link bad">Remove</button></form></li>{{end}}</ul>{{end}}</div>
-<div class="row"><div class="what"><strong>Recovery codes</strong><span>{{.Factors.RecoveryLeft}} of 10 left. Each signs you in once if you lose your other ways.</span></div>
-  <form class="how" method="post" action="/account/2fa/recovery" onsubmit="return confirm('Make new recovery codes? The ones you have stop working.')"><button>Make new codes</button></form></div>
-</div>
+{{range .Factors.TOTP}}<div class="row"><div class="what"><strong>{{.Name}}</strong><span>Added {{ago .CreatedAt}}{{with .LastUsedAt}} · last used {{ago .}}{{end}}</span></div>
+  <form class="how" method="post" action="/account/2fa/totp/{{.ID}}/remove" onsubmit="return confirm('Remove ' + {{.Name}} + '? You\'re signed out everywhere else.')"><button class="link bad">Remove</button></form></div>
+{{else}}<p class="row muted">No authenticator apps yet.</p>{{end}}</div>
+
+<div class="section-head"><h2 id="passkeys">Passkeys</h2>{{if and .PasskeysHere .Recent}}<button type="button" data-modal="add-passkey">Add passkey</button>{{else if .PasskeysHere}}<a class="button" href="/account/confirm?next=%2Faccount%23passkeys">Add passkey</a>{{end}}</div>
+<p class="lead">Sign in with your fingerprint, face or device PIN. Each works on the address it was added on.</p>
+<div class="card rows">
+{{range .Factors.Passkeys}}<div class="row"><div class="what"><strong>{{.Name}}</strong><span>For {{.RPID}} · added {{ago .CreatedAt}}{{with .LastUsedAt}} · last used {{ago .}}{{end}}</span></div>
+  <form class="how" method="post" action="/account/2fa/passkeys/{{.ID}}/remove" onsubmit="return confirm('Remove ' + {{.Name}} + '? You\'re signed out everywhere else.')"><button class="link bad">Remove</button></form></div>
+{{else}}<p class="row muted">No passkeys yet.</p>{{end}}</div>
+
+<div class="section-head"><h2 id="recovery">Recovery codes</h2><form method="post" action="/account/2fa/recovery" onsubmit="return confirm('Make new recovery codes? The ones you have stop working.')"><button>Make new codes</button></form></div>
+<p class="lead">Each code signs you in once if you lose your other ways.</p>
+<div class="card rows"><div class="row"><div class="what"><strong>{{.Factors.RecoveryLeft}} of 10 left</strong><span>{{if lt .Factors.RecoveryLeft 3}}Running low: make new ones.{{else}}Keep them somewhere safe.{{end}}</span></div></div></div>
 <dialog class="modal" id="add-totp" aria-labelledby="add-totp-title"><form class="form" method="post" action="/account/2fa/totp">
   <h2 id="add-totp-title">Add an authenticator app</h2>
   <label>Name<input name="name" placeholder="e.g. Work phone"></label>
@@ -69,5 +73,3 @@
   <p class="hint">It's shown once, right after.</p>
   {{template "modal-actions" "Create token"}}</form></dialog>
 {{end}}
-{{define "i-phone"}}<svg class="factor-ico" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="4.5" y="1.5" width="7" height="13" rx="1.6"/><path d="M7 12.2h2"/></svg>{{end}}
-{{define "i-key"}}<svg class="factor-ico" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="5.5" cy="8" r="3"/><path d="M8.5 8h6M12.5 8v2.2M14.5 8v1.6"/></svg>{{end}}
