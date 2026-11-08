@@ -241,16 +241,6 @@ func (sd *seeder) operatorClient(c seedClient) bool {
 // applyEnv makes an environment's engines, sets its variables, makes its code services,
 // and queues them for waiting and deploying, and the environment for protecting.
 func (sd *seeder) applyEnv(ref envRef, e Environment, ep envPlan) {
-	if e.Protected && slices.ContainsFunc(ep.Engines, func(en enginePlan) bool { return engineFailed(e, en.Name) }) {
-		// Remaking a failed engine deletes it, which a protected environment refuses:
-		// lift the protection for this run (protectEnvs puts it back).
-		if err := ref.c.call(http.MethodPatch, envPath(ref.project, ref.env), updateEnvRequest{Protected: ptr(false)}, nil); err != nil {
-			sd.failf("%s: unprotecting to remake failed engines: %v", ref, err)
-		} else {
-			e.Protected = false
-			sd.logf("%s: unprotected for this run, to remake failed engines", ref)
-		}
-	}
 	for _, en := range ep.Engines {
 		if sd.ensureEngine(ref, e, en) {
 			sd.mu.Lock()
@@ -303,18 +293,19 @@ func (sd *seeder) ensureVariables(c seedClient, where, path, source string, want
 }
 
 // ensureEngine makes an engine unless it exists, at the dev preset's size; one that
-// failed to provision (it never held data) is deleted and made again. It reports
-// whether to wait for it: not when it couldn't be made.
+// failed is restarted, which provisions it again. It reports whether to wait for it:
+// not when it couldn't be made or restarted.
 func (sd *seeder) ensureEngine(ref envRef, e Environment, en enginePlan) bool {
 	if svc, ok := findService(e, en.Name); ok {
 		if svc.Status != svcFailed {
 			return true
 		}
-		if err := ref.c.call(http.MethodDelete, servicePath(ref.project, ref.env, en.Name), nil, nil); err != nil {
-			sd.failf("%s: %s (%s) failed earlier (%s), and deleting it to start again failed: %v", ref, en.Name, en.Engine, svc.Error, err)
+		if err := ref.c.call(http.MethodPost, servicePath(ref.project, ref.env, en.Name)+"/restart", nil, nil); err != nil {
+			sd.failf("%s: %s (%s) failed earlier (%s), and restarting it failed: %v", ref, en.Name, en.Engine, svc.Error, err)
 			return false
 		}
-		sd.logf("%s: %s (%s) failed earlier; making it again", ref, en.Name, en.Engine)
+		sd.logf("%s: %s (%s) failed earlier; restarting it", ref, en.Name, en.Engine)
+		return true
 	}
 	preset := enginePresetDev()
 	req := map[string]any{"name": en.Name, "engine": en.Engine, "cpu_limit": preset.CPU,

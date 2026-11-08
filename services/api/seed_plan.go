@@ -381,12 +381,6 @@ func deployDecision(svc Service) (deploy bool, why string) {
 	return true, ""
 }
 
-// engineFailed reports whether e has a service named name that failed.
-func engineFailed(e Environment, name string) bool {
-	svc, ok := findService(e, name)
-	return ok && svc.Status == svcFailed
-}
-
 // hasDomain reports whether svc already has host, served or pending.
 func hasDomain(svc Service, host string) bool {
 	if slices.Contains(svc.Domains, host) {
