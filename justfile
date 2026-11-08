@@ -33,6 +33,12 @@ dev: cli
 e2e *args:
     cd e2e && go test -tags e2e -count=1 -timeout 40m -v {{args}} ./...
 
+# Fill the running platform (just dev) with demo data: three accounts (credentials in
+# var/seed-accounts.env), workspaces with different roles, every engine and an app per
+# example runtime. Safe to run again. Flags: -builds 2 -deploy-wait 8m -engine-wait 4m
+seed *args:
+    go run ./services/api seed {{args}}
+
 # Build the tarmac CLI into .tools/bin (add it to PATH to run `tarmac` anywhere)
 cli:
     go build -o .tools/bin/tarmac ./cli
