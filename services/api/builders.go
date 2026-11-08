@@ -6,11 +6,13 @@
 // build then picks up.
 //
 // A builder runs only while it builds: it's stopped as its last build ends, with its
-// cache capped (BUILD_CACHE_MAX_PER_WORKSPACE, which applies per builder) and kept in its
+// cache capped (BUILD_CACHE_MAX_PER_BUILDER) and kept in its
 // state volume for the next build, which starts it again. A workspace keeps at most
 // BUILDERS_PER_WORKSPACE builders (default 4), the least recently used beyond that
 // removed with their cache, so its build cache in all is at most that many times the
-// per-builder cap however many environments it makes. A builder is also removed after a
+// per-builder cap however many environments it makes. Across all workspaces the platform
+// keeps at most BUILDERS_MAX builders (default 4) the same way, so the build cache on
+// the host is bounded however many workspaces build there. A builder is also removed after a
 // day without builds, or as soon as its environment is deleted (removeBuilder).
 //
 // A workspace runs at most BUILD_CONCURRENCY_PER_WORKSPACE builds at once (default 2);
@@ -109,7 +111,8 @@ func ensureBuilder(ctx context.Context, wsID, envID string) (name string, releas
 	unlock := builderLocks.lock(name) // first, so no other build evicts it meanwhile
 	defer unlock()
 	prefix := builderPrefix(wsID)
-	evictBuilders(ctx, withHeldBuilders(builderUses(prefix), prefix), name)
+	evictBuilders(ctx, withHeldBuilders(builderUses(prefix), prefix), name, buildersPerWorkspace())
+	evictBuilders(ctx, withHeldBuilders(builderUses(allBuilders), allBuilders), name, buildersMax())
 	if err := createBuilder(ctx, name); err != nil {
 		return "", nil, err
 	}
@@ -162,12 +165,12 @@ func idleBuilder(name string) {
 }
 
 // capBuilderCache drops the cache of the builder called name that's over a week old,
-// then what's beyond BUILD_CACHE_MAX_PER_WORKSPACE, within builderPruneTimeout. Its
-// lock must be held.
+// then what's beyond BUILD_CACHE_MAX_PER_BUILDER, within builderPruneTimeout. Its lock
+// must be held.
 func capBuilderCache(name string) {
 	ctx, cancel := context.WithTimeout(context.Background(), builderPruneTimeout)
 	defer cancel()
-	limit := env("BUILD_CACHE_MAX_PER_WORKSPACE", "5gb")
+	limit := env("BUILD_CACHE_MAX_PER_BUILDER", "5gb")
 	docker(ctx, io.Discard, "buildx", "prune", "--builder", name, "-f", "--filter", "until=168h")
 	docker(ctx, io.Discard, "buildx", "prune", "--builder", name, "-f", "--max-used-space", limit)
 }
@@ -277,14 +280,25 @@ func dropBuilder(ctx context.Context, name string) {
 
 // buildersPerWorkspace is how many builders, each with its own cache, a workspace keeps
 // across its environments: BUILDERS_PER_WORKSPACE, default 4. With each builder's cache
-// capped at BUILD_CACHE_MAX_PER_WORKSPACE, it caps the workspace's build cache in all.
-func buildersPerWorkspace() int {
-	n, err := strconv.Atoi(env("BUILDERS_PER_WORKSPACE", "4"))
+// capped at BUILD_CACHE_MAX_PER_BUILDER, it caps the workspace's build cache in all.
+func buildersPerWorkspace() int { return positiveEnv("BUILDERS_PER_WORKSPACE", 4) }
+
+// buildersMax is how many builders the platform keeps across every workspace:
+// BUILDERS_MAX, default 4, which caps the build cache on the host at that many times
+// BUILD_CACHE_MAX_PER_BUILDER.
+func buildersMax() int { return positiveEnv("BUILDERS_MAX", 4) }
+
+// positiveEnv is the environment variable key as a positive number, or def.
+func positiveEnv(key string, def int) int {
+	n, err := strconv.Atoi(env(key, strconv.Itoa(def)))
 	if err != nil || n < 1 {
-		return 4
+		return def
 	}
 	return n
 }
+
+// allBuilders is the prefix every environment builder's name has.
+const allBuilders = "tarmac-ws-"
 
 // builderUse is a builder and when it last started a build.
 type builderUse struct {
@@ -319,7 +333,7 @@ func withHeldBuilders(uses []builderUse, prefix string) []builderUse {
 	return uses
 }
 
-// buildersToEvict picks, of one workspace's builders, those beyond limit by last use,
+// buildersToEvict picks, of some builders (a workspace's, or all), those beyond limit by last use,
 // the least recently used; keep, the builder about to build, takes one of the places
 // whatever its last use.
 func buildersToEvict(uses []builderUse, keep string, limit int) []string {
@@ -339,17 +353,17 @@ func buildersToEvict(uses []builderUse, keep string, limit int) []string {
 	return evict
 }
 
-// evictBuilders removes, with their caches, one workspace's least recently used
-// builders beyond buildersPerWorkspace, keeping keep, and any builder a build runs on or
-// that's otherwise in use (its lock is held).
-func evictBuilders(ctx context.Context, uses []builderUse, keep string) {
-	for _, name := range buildersToEvict(uses, keep, buildersPerWorkspace()) {
+// evictBuilders removes, with their caches, the least recently used of uses beyond
+// limit, keeping keep, and any builder a build runs on or that's otherwise in use (its
+// lock is held).
+func evictBuilders(ctx context.Context, uses []builderUse, keep string, limit int) {
+	for _, name := range buildersToEvict(uses, keep, limit) {
 		unlock, ok := builderLocks.tryLock(name)
 		if !ok {
 			continue
 		}
 		if !builderBusy(name) {
-			slog.Info("removing a workspace's least recently used builder", "builder", name)
+			slog.Info("removing a least recently used builder", "builder", name, "limit", limit)
 			dropBuilder(ctx, name)
 		}
 		unlock()
@@ -586,18 +600,20 @@ func pruneBuilders(ctx context.Context) {
 		return
 	}
 	for _, name := range strings.Fields(out) {
-		if strings.HasPrefix(name, "tarmac-ws-") {
+		if strings.HasPrefix(name, allBuilders) {
 			pruneIdleBuilder(ctx, name, time.Now())
 		}
 	}
 	workspaces := map[string][]builderUse{}
-	for _, u := range builderUses("tarmac-ws-") {
+	all := builderUses(allBuilders)
+	for _, u := range all {
 		ws, _, _ := strings.Cut(u.name, "-env-")
 		workspaces[ws] = append(workspaces[ws], u)
 	}
 	for _, uses := range workspaces {
-		evictBuilders(ctx, uses, "")
+		evictBuilders(ctx, uses, "", buildersPerWorkspace())
 	}
+	evictBuilders(ctx, builderUses(allBuilders), "", buildersMax())
 }
 
 // pruneIdleBuilder removes the builder called name if it has expired, or else stops it,
