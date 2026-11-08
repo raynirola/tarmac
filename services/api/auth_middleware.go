@@ -31,7 +31,7 @@ var userRoutes = map[string]bool{
 	"POST /v1/invitations/accept": true, "GET /v1/tokens": true, "POST /v1/tokens": true, "DELETE /v1/tokens/{id}": true,
 	"POST /invite/{token}": true, "POST /logout": true, "GET /workspaces/new": true, "POST /workspaces/new": true,
 	"POST /workspace/switch": true, "POST /account/profile": true, "POST /account/password": true,
-	"POST /account/tokens": true, "POST /account/tokens/{id}/revoke": true,
+	"POST /account/tokens": true, "POST /account/tokens/{id}/revoke": true, "POST /account/github/{subject}/remove": true,
 	"POST /v1/me/verify": true, "GET /verify": true, "POST /account/verify": true,
 	// Operators' (needOperator), who needn't belong to a workspace.
 	"GET /v1/suspended-workspaces": true, "POST /v1/suspended-workspaces/{workspace}/restore": true, "DELETE /v1/suspended-workspaces/{workspace}": true,
@@ -140,13 +140,13 @@ func chooseWorkspace(r *http.Request, workspaces []Workspace) (ws Workspace, wan
 	return ws, want
 }
 
-// loginLimiter limits failed sign-ins: 10 failures per email and IP in 10 minutes.
+// loginLimiter limits failed sign-ins: 10 failures per email and client in 10 minutes.
 type loginLimiter struct {
 	mu    sync.Mutex
 	fails map[string][]time.Time
 }
 
-// key is what failures are counted by: the client's IP and the email, lowercased. It's
+// key is what failures are counted by: the client (clientKey) and the email, lowercased. It's
 // empty for loopback, which many clients can share (through a tunnel): blocking it would
 // let anyone lock anyone out before their password is even checked, so its failures are
 // counted per account after the check instead (authLimits.failed).
@@ -155,7 +155,7 @@ func (l *loginLimiter) key(r *http.Request, email string) string {
 	if sharedAddress(ip) {
 		return ""
 	}
-	return ip + "|" + strings.ToLower(email)
+	return clientKey(ip) + "|" + strings.ToLower(strings.TrimSpace(email))
 }
 
 // blocked reports whether key has failed 10 times in the last 10 minutes, forgetting

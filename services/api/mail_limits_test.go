@@ -9,22 +9,6 @@ import (
 	"testing"
 )
 
-// TestIPKey checks that IPv4 clients are counted by address and IPv6 ones by /64.
-func TestIPKey(t *testing.T) {
-	for in, want := range map[string]string{
-		"203.0.113.7":          "203.0.113.7",
-		"2001:db8:1:2:3:4:5:6": "2001:db8:1:2::/64",
-		"2001:db8:1:2:ffff::1": "2001:db8:1:2::/64",
-		"::ffff:203.0.113.7":   "::ffff:203.0.113.7",
-		"not an address":       "not an address",
-		"2001:db8:1:3::1":      "2001:db8:1:3::/64",
-	} {
-		if got := ipKey(in); got != want {
-			t.Errorf("ipKey(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 // TestInviteLimits checks that invitations over an inviter's or workspace's limit are
 // refused, and ones to an address that got several are made but not emailed.
 func TestInviteLimits(t *testing.T) {
@@ -149,18 +133,35 @@ func TestWorkspaceNames(t *testing.T) {
 	}
 }
 
-// TestMailboxKey checks that addresses reaching one inbox are counted as one.
+// TestMailboxKey checks that addresses reaching one inbox are counted as one: case,
+// +tags on any domain, Gmail's dots and googlemail.com, and Unicode or punycode domains.
 func TestMailboxKey(t *testing.T) {
 	for in, want := range map[string]string{
 		"victim@gmail.com":             "victim@gmail.com",
 		"Victim+1@Gmail.com":           "victim@gmail.com",
 		"v.i.c.t.i.m+x@googlemail.com": "victim@gmail.com",
+		"V.ictim@GoogleMail.COM":       "victim@gmail.com",
+		" victim@gmail.com. ":          "victim@gmail.com",
 		"a.b+news@example.com":         "a.b@example.com",
+		"A.B@Example.com":              "a.b@example.com",
 		"a+b+c@example.com":            "a@example.com",
+		"+tag@example.com":             "@example.com",
+		"jo@bücher.example":            "jo@xn--bcher-kva.example",
+		"jo+x@BÜCHER.example":          "jo@xn--bcher-kva.example",
+		"jo@xn--bcher-kva.example":     "jo@xn--bcher-kva.example",
+		"jo@XN--BCHER-KVA.example":     "jo@xn--bcher-kva.example",
+		"jo@ｇｍａｉｌ.com":                 "jo@gmail.com", // fullwidth letters map to ASCII
+		"\"x@y\"@example.com":          "\"x@y\"@example.com",
 		"plain":                        "plain@",
 	} {
 		if got := mailboxKey(in); got != want {
 			t.Errorf("mailboxKey(%q) = %q, want %q", in, got, want)
+		}
+	}
+	// Different inboxes stay apart.
+	for _, pair := range [][2]string{{"ab@example.com", "a.b@example.com"}, {"a@gmail.com", "a@gmail.co"}, {"a@bücher.example", "a@bucher.example"}} {
+		if mailboxKey(pair[0]) == mailboxKey(pair[1]) {
+			t.Errorf("%s and %s should be different mailboxes", pair[0], pair[1])
 		}
 	}
 }

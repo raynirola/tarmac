@@ -45,6 +45,7 @@ func (s *server) dashboardAuthRoutes(rt *router) {
 	rt.HandleFunc("POST /account/password", s.actionChangePassword)
 	rt.HandleFunc("POST /account/tokens", s.actionCreateToken)
 	rt.HandleFunc("POST /account/tokens/{id}/revoke", s.actionRevokeToken)
+	rt.HandleFunc("POST /account/github/{subject}/remove", s.actionRemoveIdentity)
 	rt.HandleFunc("GET /login/github", s.pageGitHubLogin)
 	rt.HandleFunc("GET /github/callback", s.pageGitHubCallback)
 	rt.HandleFunc("GET /github/install", s.pageGitHubInstall)
@@ -101,16 +102,19 @@ func setWorkspaceCookie(w http.ResponseWriter, r *http.Request, slug string) {
 
 // pageLogin shows the sign-in form; ?next= is where it goes after.
 func (s *server) pageLogin(w http.ResponseWriter, r *http.Request) {
-	render(w, loginPage, map[string]any{"Title": "Sign in", "Next": safeNext(r.URL.Query().Get("next")), "GitHub": s.github != nil})
+	render(w, loginPage, map[string]any{"Title": "Sign in", "Next": safeNext(r.URL.Query().Get("next")), "GitHub": s.github != nil,
+		"ConfirmGitHub": s.pendingIdentityLogin(r)})
 }
 
 // actionLogin signs in with an email and password, and goes on to the form's next
-// page. Wrong passwords answer 401 and, repeated, block the address for a while.
+// page. Wrong passwords answer 401 and, repeated, block the address for a while. A
+// GitHub link the page was asking the password for is confirmed (confirmPendingIdentity).
 func (s *server) actionLogin(w http.ResponseWriter, r *http.Request) {
 	email, next := r.FormValue("email"), safeNext(r.FormValue("next"))
 	fail := func(msg string) {
 		w.WriteHeader(http.StatusUnauthorized)
-		render(w, loginPage, map[string]any{"Title": "Sign in", "Next": next, "Email": email, "Err": msg, "GitHub": s.github != nil})
+		render(w, loginPage, map[string]any{"Title": "Sign in", "Next": next, "Email": email, "Err": msg, "GitHub": s.github != nil,
+			"ConfirmGitHub": s.pendingIdentityLogin(r)})
 	}
 	key := s.logins.key(r, email)
 	if s.logins.blocked(key) {
@@ -120,7 +124,8 @@ func (s *server) actionLogin(w http.ResponseWriter, r *http.Request) {
 	u, err := s.authenticateUser(r.Context(), email, r.FormValue("password"), clientIP(r))
 	if err != nil && err != errBadLogin { // limited or busy: not a failed sign-in
 		w.WriteHeader(errStatus(err))
-		render(w, loginPage, map[string]any{"Title": "Sign in", "Next": next, "Email": email, "Err": userMessage(err), "GitHub": s.github != nil})
+		render(w, loginPage, map[string]any{"Title": "Sign in", "Next": next, "Email": email, "Err": userMessage(err), "GitHub": s.github != nil,
+			"ConfirmGitHub": s.pendingIdentityLogin(r)})
 		return
 	}
 	if err != nil {
@@ -134,6 +139,7 @@ func (s *server) actionLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditAs(r, u, "", "account.login", u.Email, http.StatusOK, nil)
+	s.confirmPendingIdentity(w, r, u)
 	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 

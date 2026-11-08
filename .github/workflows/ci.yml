@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: [cli, services/api, services/edge]
+        module: [cli, services/api, services/edge, services/shared]
     steps:
       - uses: actions/checkout@v5
 

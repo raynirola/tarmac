@@ -1,7 +1,9 @@
 // Who a connection or request comes from, for the caps in caps.go and the addresses
 // passed on to apps and the dashboard. A client is counted by its IPv4 address or its
 // IPv6 /56 (a home or office usually has at least that much), and also with its
-// neighbours: the IPv4 /24 or IPv6 /48 around it.
+// neighbours: the IPv4 /24 or IPv6 /48 around it. The IPv6 prefixes are
+// CLIENT_IPV6_PREFIX and NETWORK_IPV6_PREFIX, read the same way by the API's limits
+// (tarmac/shared/clientaddr).
 //
 // A proxy in front of the edge on the same machine or network (a tunnel, a load
 // balancer) makes every client look like the proxy. Its addresses go in TRUSTED_PROXIES
@@ -19,6 +21,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"tarmac/shared/clientaddr"
 )
 
 // trustedProxies are the proxies whose X-Forwarded-For is believed (TRUSTED_PROXIES).
@@ -109,13 +113,6 @@ func setForwarded(r *httputil.ProxyRequest) {
 	}
 }
 
-// Prefix lengths clients are counted by.
-const (
-	ipv6ClientBits = 56 // one client
-	ipv4NetBits    = 24 // a client's neighbours
-	ipv6NetBits    = 48
-)
-
 // capKey is one count a connection or request goes under, and its cap.
 type capKey struct {
 	key string
@@ -146,21 +143,13 @@ func (c clientCaps) keys(ip net.IP) []capKey {
 	return []capKey{all, {"ip " + clientKey(ip), c.perClient}, {"net " + netKey(ip), c.perNet}}
 }
 
-// clientKey is the address a client is counted as: its IPv4 address or IPv6 /56.
-func clientKey(ip net.IP) string {
-	if ip4 := ip.To4(); ip4 != nil {
-		return ip4.String()
-	}
-	return ip.Mask(net.CIDRMask(ipv6ClientBits, 128)).String() + "/56"
-}
+// clientKey is the address a client is counted as: its IPv4 address or IPv6 prefix
+// (CLIENT_IPV6_PREFIX, default /56), the same as the API's limits count it.
+func clientKey(ip net.IP) string { return clientaddr.Default.Client(ip) }
 
-// netKey is the network a client's neighbours share: its IPv4 /24 or IPv6 /48.
-func netKey(ip net.IP) string {
-	if ip4 := ip.To4(); ip4 != nil {
-		return ip4.Mask(net.CIDRMask(ipv4NetBits, 32)).String() + "/24"
-	}
-	return ip.Mask(net.CIDRMask(ipv6NetBits, 128)).String() + "/48"
-}
+// netKey is the network a client's neighbours share: its IPv4 /24 or IPv6 prefix
+// (NETWORK_IPV6_PREFIX, default /48).
+func netKey(ip net.IP) string { return clientaddr.Default.Network(ip) }
 
 // counts is how many are open under each key.
 type counts map[string]int

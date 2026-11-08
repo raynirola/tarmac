@@ -1,6 +1,6 @@
 // Tests of the limits on email against Postgres: the counts and inserts made under
-// advisory locks hold when many requests arrive at once, and the SQL that finds a
-// mailbox agrees with mailboxKey. They run when TARMAC_TEST_DATABASE_URL names a
+// advisory locks hold when many requests arrive at once, every variant of a mailbox
+// counts together, and the SQL that filled in existing mailboxes agrees with mailboxKey. They run when TARMAC_TEST_DATABASE_URL names a
 // database to use (each run migrates a schema of its own and drops it afterwards).
 
 package main
@@ -60,7 +60,7 @@ func testAccount(t *testing.T, db *pgxpool.Pool, email string) (userID, wsID str
 	t.Helper()
 	userID, wsID = "usr_"+newID(), "ws_"+newID()
 	ctx := context.Background()
-	if _, err := db.Exec(ctx, `INSERT INTO users (id, email, password_hash) VALUES ($1, $2, '')`, userID, email); err != nil {
+	if _, err := db.Exec(ctx, `INSERT INTO users (id, email, password_hash, mailbox) VALUES ($1, $2, '', $3)`, userID, email, mailboxKey(email)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(ctx, `INSERT INTO workspaces (id, slug) VALUES ($1, $1)`, wsID); err != nil {
@@ -92,13 +92,14 @@ func count(t *testing.T, db *pgxpool.Pool, query string, args ...any) int {
 	return n
 }
 
-// TestMailboxSQL checks that mailboxSQL finds the same mailbox as mailboxKey.
+// TestMailboxSQL checks that ascii_mailbox, which filled in the mailboxes of existing
+// rows, finds the same mailbox as mailboxKey for plain-ASCII addresses.
 func TestMailboxSQL(t *testing.T) {
 	db := testDB(t)
 	for _, email := range []string{"Victim+1@Gmail.com", "v.i.c.t.i.m@googlemail.com", "a+b+c@example.com",
-		"a.b@example.com", "\"x@y\"@example.com", "plain", "+tag@example.com"} {
+		"a.b@example.com", "\"x@y\"@example.com", "plain", "+tag@example.com", "x@Example.COM.", "xn--bcher-kva.example"} {
 		var got string
-		if err := db.QueryRow(context.Background(), `SELECT `+mailboxSQL+` FROM (VALUES ($1::text)) v(email)`, email).Scan(&got); err != nil {
+		if err := db.QueryRow(context.Background(), `SELECT ascii_mailbox($1)`, email).Scan(&got); err != nil {
 			t.Fatal(err)
 		}
 		if want := mailboxKey(email); got != want {
@@ -122,7 +123,7 @@ func TestMailLimitsUnderLoad(t *testing.T) {
 		t.Errorf("%d confirmation links, want %d", n, verifiesPerHour)
 	}
 
-	parallel(20, func(i int) { s.recordReset(ctx, userID, fmt.Sprintf("r%d-%s", i, newID())) })
+	parallel(20, func(i int) { s.recordReset(ctx, userID, "owner@example.com", fmt.Sprintf("r%d-%s", i, newID())) })
 	if n := count(t, db, `SELECT count(*) FROM password_resets WHERE user_id = $1`, userID); n != resetsPerHour {
 		t.Errorf("%d reset links, want %d", n, resetsPerHour)
 	}
@@ -146,5 +147,44 @@ func TestMailLimitsUnderLoad(t *testing.T) {
 	}
 	if emailed != invitesToPerHour {
 		t.Errorf("%d invitations to one mailbox were emailed, want %d", emailed, invitesToPerHour)
+	}
+}
+
+// TestMailboxVariantsUnderLoad sends confirmation and reset emails, and signs up, with
+// many variants of one Gmail address at once: they count as one mailbox.
+func TestMailboxVariantsUnderLoad(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	s := &server{db: db, invites: inviteLimits{PerHour: 20, PerDay: 100}, mail: mailer{addr: "off"}}
+	variant := func(i int) string {
+		if i%2 == 1 {
+			return fmt.Sprintf("V.ictim+%d@googlemail.com", i)
+		}
+		return fmt.Sprintf("victim+%d@GMAIL.com", i)
+	}
+	var mu sync.Mutex
+	var users []string
+	parallel(10, func(i int) {
+		u, err := s.createUser(ctx, newAccount{Email: variant(i), Name: "v", Password: "a long enough password"})
+		if err == nil {
+			mu.Lock()
+			users = append(users, u.ID)
+			mu.Unlock()
+		}
+	})
+	if len(users) != signupsPerMailbox {
+		t.Fatalf("%d unconfirmed accounts for one mailbox, want %d", len(users), signupsPerMailbox)
+	}
+	parallel(20, func(i int) {
+		s.recordVerification(ctx, User{ID: users[i%len(users)], Email: variant(i)}, fmt.Sprintf("v%d-%s", i, newID()))
+	})
+	if n := count(t, db, `SELECT count(*) FROM email_verifications WHERE mailbox = 'victim@gmail.com'`); n != verifiesPerHour {
+		t.Errorf("%d confirmation links to one mailbox, want %d", n, verifiesPerHour)
+	}
+	parallel(20, func(i int) {
+		s.recordReset(ctx, users[i%len(users)], "victim@gmail.com", fmt.Sprintf("r%d-%s", i, newID()))
+	})
+	if n := count(t, db, `SELECT count(*) FROM password_resets`); n != resetsPerHour {
+		t.Errorf("%d reset links to one mailbox, want %d", n, resetsPerHour)
 	}
 }

@@ -23,7 +23,10 @@ type newAccount struct {
 	CreatesWorkspaces bool
 }
 
-// createUser makes an account. One without a password can get one through a password
+// createUser makes an account, stored with its mailbox (mailboxKey). An unconfirmed
+// password account is refused (errMailboxSignups) once its mailbox got signupsPerMailbox
+// of them in the last day: counted and inserted under the mailbox's lock, so parallel
+// sign-ups can't all slip under. One without a password can get one through a password
 // reset.
 func (s *server) createUser(ctx context.Context, a newAccount) (User, error) {
 	var hash *string
@@ -37,13 +40,33 @@ func (s *server) createUser(ctx context.Context, a newAccount) (User, error) {
 	u := User{ID: "usr_" + newID(), Email: a.Email, Name: a.Name, EmailVerified: a.Verified, CreatedAt: time.Now().UTC()}
 	// An unconfirmed password signup may not be its address's owner's (recoverAccount).
 	recoverable := !a.Verified && hash != nil
-	tag, err := s.db.Exec(ctx, `INSERT INTO users (id, email, name, password_hash, email_verified, creates_workspaces, created_at, recoverable)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING`, u.ID, a.Email, a.Name, hash, a.Verified, a.CreatesWorkspaces, u.CreatedAt, recoverable)
-	if err == nil && tag.RowsAffected() == 0 {
-		err = errExists
-	}
+	mailbox := mailboxKey(a.Email)
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if recoverable {
+			if err := lockMailKeys(ctx, tx, "signup:"+mailbox); err != nil {
+				return err
+			}
+			var n int
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM users WHERE mailbox = $1 AND NOT email_verified AND password_hash IS NOT NULL
+				AND created_at > now() - interval '1 day'`, mailbox).Scan(&n); err != nil {
+				return err
+			}
+			if n >= signupsPerMailbox {
+				return errMailboxSignups
+			}
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO users (id, email, name, password_hash, email_verified, creates_workspaces, created_at, recoverable, mailbox)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT DO NOTHING`, u.ID, a.Email, a.Name, hash, a.Verified, a.CreatesWorkspaces, u.CreatedAt, recoverable, mailbox)
+		if err == nil && tag.RowsAffected() == 0 {
+			err = errExists
+		}
+		return err
+	})
 	return u, err
 }
+
+// errMailboxSignups refuses another unconfirmed account for an inbox that has a few.
+var errMailboxSignups = &apiError{http.StatusTooManyRequests, "a few accounts were just made with this email; confirm one, or try again tomorrow"}
 
 // authenticateUser checks a password. Unknown emails, accounts without a password and
 // wrong passwords fail the same way (errBadLogin), after a bcrypt comparison either

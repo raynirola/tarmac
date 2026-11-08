@@ -1,23 +1,21 @@
 // Limits on the email the platform sends to addresses its users type in, so it can't be
-// used to mail strangers in bulk: per recipient, per client network (an IPv6 client's
-// /64, counted in memory), and for invitations per inviter and per workspace too.
-// Invitations are counted per mailbox (mailboxKey), not per address, since
-// a+1@gmail.com and a.b@gmail.com reach the same inbox as a@gmail.com and ab@gmail.com.
-// Counts come from the rows each email leaves (confirmation links, reset links,
-// invitations), read and written in one transaction that holds an advisory lock on
-// every key it counts by, so parallel requests can't all slip under a limit. Limits on
-// confirmation emails are in verify_limits.go.
+// used to mail strangers in bulk: per recipient mailbox (mailboxKey: a+1@gmail.com and
+// a.b@googlemail.com reach the inbox of ab@gmail.com, and count as it), per client
+// (clientKey, counted in memory), and for invitations per inviter and per workspace
+// too. Counts come from the rows each email leaves (confirmation links, reset links,
+// invitations), each stored with its mailbox, read and written in one transaction that
+// holds an advisory lock on every key it counts by, so parallel requests can't all slip
+// under a limit. Limits on confirmation emails are in verify_limits.go. No other email
+// goes to an address: notifications go to webhooks and Slack.
 
 package main
 
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -26,24 +24,14 @@ import (
 // The limits on reset and invitation emails that an operator can't change.
 const (
 	otherMailsPerIP  = 30 // reset and invitation emails asked for from one client network an hour
-	resetsPerDay     = 6  // per account; resetsPerHour is in password.go
-	invitesToPerHour = 3  // invitation emails to one address, from anyone
+	resetsPerDay     = 6  // per mailbox; resetsPerHour is in password.go
+	invitesToPerHour = 3  // invitation emails to one mailbox, from anyone
 	invitesToPerDay  = 5
 )
 
 // errMailIPThrottled refuses another email asked for from a client network that asked
 // for many.
 var errMailIPThrottled = &apiError{http.StatusTooManyRequests, "too many emails were asked for from your network; try again in an hour"}
-
-// ipKey is what a client's emails are counted by: its IPv4 address, or its IPv6
-// address's /64, which one client usually holds all of.
-func ipKey(ip string) string {
-	parsed := net.ParseIP(ip)
-	if parsed == nil || parsed.To4() != nil {
-		return ip
-	}
-	return parsed.Mask(net.CIDRMask(64, 128)).String() + "/64"
-}
 
 // lockMailKeys takes, until tx ends, an advisory lock on each key, in a fixed order so
 // two transactions can't deadlock. Whoever counts and records email by a key holds its
@@ -60,26 +48,6 @@ func lockMailKeys(ctx context.Context, tx querier, keys ...string) error {
 }
 
 // --- invitations
-
-// mailboxKey is the inbox an address reaches, for counting the email sent to it: in
-// lowercase, without a +tag, and for Gmail without the dots it ignores. It's the same
-// as mailboxSQL, part for part.
-func mailboxKey(email string) string {
-	parts := strings.Split(strings.ToLower(email), "@")
-	local, domain := strings.Split(parts[0], "+")[0], ""
-	if len(parts) > 1 {
-		domain = parts[1]
-	}
-	if domain == "gmail.com" || domain == "googlemail.com" {
-		local, domain = strings.ReplaceAll(local, ".", ""), "gmail.com"
-	}
-	return local + "@" + domain
-}
-
-// mailboxSQL is mailboxKey of the email column, in SQL.
-const mailboxSQL = `(CASE WHEN split_part(lower(email), '@', 2) IN ('gmail.com', 'googlemail.com')
-	THEN replace(split_part(split_part(lower(email), '@', 1), '+', 1), '.', '') || '@gmail.com'
-	ELSE split_part(split_part(lower(email), '@', 1), '+', 1) || '@' || split_part(lower(email), '@', 2) END)`
 
 // inviteLimits are how many invitations one inviter, and one workspace, may send an
 // hour and a day.
@@ -112,7 +80,7 @@ type inviteCounts struct {
 }
 
 // allow decides whether an invitation may be made after c, and whether it may be
-// emailed. One over the inviter's or workspace's limit is refused; one to an address
+// emailed. One over the inviter's or workspace's limit is refused; one to a mailbox
 // that got several is made but not emailed, so the inviter passes the link on another
 // way and nobody can fill a stranger's inbox.
 func (l inviteLimits) allow(c inviteCounts) (email bool, err error) {
@@ -129,7 +97,7 @@ func countInvites(ctx context.Context, tx querier, userID, wsID, mailbox string)
 		count(*) FILTER (WHERE invited_by = $1 AND created_at > now() - interval '1 hour'), count(*) FILTER (WHERE invited_by = $1),
 		count(*) FILTER (WHERE workspace_id = $2 AND created_at > now() - interval '1 hour'), count(*) FILTER (WHERE workspace_id = $2),
 		count(*) FILTER (WHERE to_mailbox AND created_at > now() - interval '1 hour'), count(*) FILTER (WHERE to_mailbox)
-		FROM (SELECT *, `+mailboxSQL+` = $3 AS to_mailbox FROM invitations WHERE created_at > now() - interval '1 day') i
+		FROM (SELECT *, mailbox IS NOT DISTINCT FROM $3 AS to_mailbox FROM invitations WHERE created_at > now() - interval '1 day') i
 		WHERE invited_by = $1 OR workspace_id = $2 OR to_mailbox`,
 		userID, wsID, mailbox).Scan(&c.ByHour, &c.ByDay, &c.InHour, &c.InDay, &c.ToHour, &c.ToDay)
 	return c, err
@@ -150,12 +118,12 @@ func (s *server) recordInvite(ctx context.Context, ip, userID, wsID, hash string
 		if email, err = s.invites.allow(c); err != nil {
 			return err
 		}
-		if email && s.mail.enabled() && !s.otherMails.take(ipKey(ip)) {
+		if email && s.mail.enabled() && !s.otherMails.take(clientKey(ip)) {
 			return errMailIPThrottled
 		}
 		_, err = tx.Exec(ctx,
-			`INSERT INTO invitations (id, workspace_id, email, role, token_hash, invited_by, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			inv.ID, wsID, inv.Email, inv.Role, hash, userID, inv.ExpiresAt)
+			`INSERT INTO invitations (id, workspace_id, email, role, token_hash, invited_by, expires_at, mailbox) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			inv.ID, wsID, inv.Email, inv.Role, hash, userID, inv.ExpiresAt, mailbox)
 		return err
 	})
 	return email && err == nil, err
@@ -163,22 +131,24 @@ func (s *server) recordInvite(ctx context.Context, ip, userID, wsID, hash string
 
 // --- password resets
 
-// mayReset says whether an account sent lastHour reset links in the last hour, and
-// lastDay in the last day, may get another.
+// mayReset says whether a mailbox that was sent lastHour reset links in the last hour,
+// and lastDay in the last day, may get another.
 func mayReset(lastHour, lastDay int) bool {
 	return lastHour < resetsPerHour && lastDay < resetsPerDay
 }
 
-// recordReset stores a reset link with token hash for userID, unless the account had
-// its share of them; it reports whether it did.
-func (s *server) recordReset(ctx context.Context, userID, hash string) (recorded bool, err error) {
+// recordReset stores a reset link with token hash for userID, whose address reaches
+// mailbox, unless the mailbox had its share of them, to this account or any other that
+// shares it; it reports whether it did.
+func (s *server) recordReset(ctx context.Context, userID, mailbox, hash string) (recorded bool, err error) {
 	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		if err := lockMailKeys(ctx, tx, "reset:"+userID); err != nil {
+		if err := lockMailKeys(ctx, tx, "reset:"+mailbox); err != nil {
 			return err
 		}
 		var lastHour, lastDay int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE created_at > now() - interval '1 hour'), count(*)
-			FROM password_resets WHERE user_id = $1 AND created_at > now() - interval '1 day'`, userID).Scan(&lastHour, &lastDay); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE r.created_at > now() - interval '1 hour'), count(*)
+			FROM password_resets r JOIN users u ON u.id = r.user_id
+			WHERE (r.user_id = $1 OR u.mailbox = $2) AND r.created_at > now() - interval '1 day'`, userID, mailbox).Scan(&lastHour, &lastDay); err != nil {
 			return err
 		}
 		if !mayReset(lastHour, lastDay) {

@@ -38,6 +38,7 @@ var auditActions = map[string]string{
 	"POST /v1/projects/{project}/environments/{env}/services/{service}/upgrade":         "service.upgrade",
 	"POST /account/password":                                                                 "account.password",
 	"POST /account/tokens":                                                                   "token.create",
+	"POST /account/github/{subject}/remove":                                                  "account.github_unlink",
 	"POST /v1/projects":                                                                      "project.create",
 	"DELETE /v1/projects/{project}":                                                          "project.delete",
 	"PATCH /v1/projects/{project}/variables":                                                 "variables.set_shared",

@@ -19,6 +19,13 @@
   <label>New password (10+ characters)<input name="password" type="password" autocomplete="new-password" minlength="10" required></label>
   <p class="hint">You're signed out everywhere else, and your API tokens are revoked.</p>
   {{template "modal-actions" "Save password"}}</form></dialog>
+{{if or .Identities .GitHub}}<h2 id="github">GitHub sign-in</h2>
+<div class="card rows">
+{{range .Identities}}<div class="row"><div class="what"><strong>{{.Login}}</strong><span>Linked {{ago .CreatedAt}}{{if not .Confirmed}} · needs your password the next time you sign in with it{{end}}</span></div>
+  <form class="how" method="post" action="/account/github/{{.Subject}}/remove" onsubmit="return confirm('Stop signing in with GitHub as ' + {{.Login}} + '?')"><button class="danger">Remove</button></form></div>
+{{else}}<div class="row"><div class="what"><strong>Not linked</strong><span>Sign in with GitHub while signed in here to link your GitHub account.</span></div>
+  <form class="how" method="get" action="/login/github"><input type="hidden" name="next" value="/account"><button>Link GitHub</button></form></div>{{end}}
+</div>{{end}}
 <div class="section-head"><h2 id="tokens">API tokens</h2><button type="button" data-modal="new-token">Create token</button></div>
 {{if .Tokens}}<div class="card"><table><tr><th>Token</th><th>Created</th><th>Last used</th><th>Expires</th><th></th></tr>
 {{range .Tokens}}<tr><td>{{.Name}} <code class="muted">{{.ID}}</code>{{if eq .Scope "read"}} <span class="muted">read-only</span>{{end}}</td><td class="muted">{{ago .CreatedAt}}</td><td class="muted">{{with .LastUsedAt}}{{ago .}}{{else}}never{{end}}</td><td class="muted">{{utc .ExpiresAt}}</td>

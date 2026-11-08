@@ -39,16 +39,48 @@ func TestTokenBuckets(t *testing.T) {
 	}
 }
 
-// TestAddressKey checks that IPv4 addresses stand alone and IPv6 ones group by /64.
-func TestAddressKey(t *testing.T) {
-	if addressKey("2001:db8:1:2::1") != addressKey("2001:db8:1:2:ffff::9") {
-		t.Error("one /64 should be one client")
+// TestClientKey checks that every per-address limit counts clients as the edge does:
+// IPv4 addresses alone (also written as IPv6), IPv6 by /56 by default.
+func TestClientKey(t *testing.T) {
+	if clientKey("2001:db8:1:2::1") != clientKey("2001:db8:1:ff:ffff::9") {
+		t.Error("one /56 should be one client")
 	}
-	if addressKey("2001:db8:1:2::1") == addressKey("2001:db8:1:3::1") {
-		t.Error("different /64s are different clients")
+	if clientKey("2001:db8:1:100::1") == clientKey("2001:db8:1:200::1") {
+		t.Error("different /56s are different clients")
 	}
-	if addressKey("192.0.2.1") != "192.0.2.1" || addressKey("192.0.2.1") == addressKey("192.0.2.2") {
+	if clientKey("192.0.2.1") != "192.0.2.1" || clientKey("192.0.2.1") == clientKey("192.0.2.2") || clientKey("::ffff:192.0.2.1") != "192.0.2.1" {
 		t.Error("IPv4 addresses stand alone")
+	}
+	if clientKey("not an address") != "not an address" {
+		t.Error("anything else stands for itself")
+	}
+}
+
+// TestLimitersShareClients checks that the sign-in, failed sign-in and mail limiters
+// all count two addresses of one IPv6 /56 as one client.
+func TestLimitersShareClients(t *testing.T) {
+	a, b := "2001:db8:5:10::1", "2001:db8:5:20::2"
+	l := &authLimits{perIP: newTokenBuckets(1, time.Hour), perAccount: newTokenBuckets(1, time.Hour), accountAll: newTokenBuckets(100, time.Hour)}
+	if !l.allowIP(a) || !l.allowIP(a) || !l.allowIP(a) || l.allowIP(b) {
+		t.Error("the sign-in limit should count both addresses as one client")
+	}
+	for range 3 {
+		l.login("x@example.com", a)
+	}
+	if l.login("x@example.com", b) == nil {
+		t.Error("the per-account sign-in limit should count both addresses as one client")
+	}
+	ll := &loginLimiter{fails: map[string][]time.Time{}}
+	ra := httptest.NewRequest("POST", "/login", nil)
+	ra.RemoteAddr = "[" + a + "]:1234"
+	rb := httptest.NewRequest("POST", "/login", nil)
+	rb.RemoteAddr = "[" + b + "]:1234"
+	if ll.key(ra, "X@example.com") != ll.key(rb, "x@example.com ") {
+		t.Error("failed sign-ins should count both addresses as one client")
+	}
+	w := newWindowLimiter(1, time.Hour)
+	if !w.take(clientKey(a)) || w.take(clientKey(b)) {
+		t.Error("the mail limits should count both addresses as one client")
 	}
 }
 

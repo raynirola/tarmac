@@ -1,6 +1,7 @@
 // Limits on confirmation emails, so signups and resends can't be used to mail arbitrary
-// addresses: each address gets at most verifiesPerHour links an hour and verifiesPerDay
-// a day (counted from the stored links), and each client IP may ask for at most
+// addresses: each mailbox (mailboxKey, every variant of an address together, from any
+// account) gets at most verifiesPerHour links an hour and verifiesPerDay a day (counted
+// from the stored links), and each client (clientKey) may ask for at most
 // verifyMailsPerIP an hour (counted in memory). A signup that would go over is refused
 // before the account exists.
 
@@ -9,7 +10,6 @@ package main
 import (
 	"context"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -18,9 +18,9 @@ import (
 
 // The limits on confirmation emails.
 const (
-	verifiesPerHour  = 3  // per address
-	verifiesPerDay   = 6  // per address: the cap on resends
-	verifyMailsPerIP = 20 // per client IP an hour, signups and resends together
+	verifiesPerHour  = 3  // per mailbox
+	verifiesPerDay   = 6  // per mailbox: the cap on resends
+	verifyMailsPerIP = 20 // per client an hour, signups and resends together
 )
 
 // errVerifyThrottled refuses another confirmation email to an address that had a few.
@@ -37,25 +37,25 @@ func mayResend(lastHour, lastDay int) bool {
 }
 
 // mayEmail checks the limits before a confirmation email goes to email, asked for from
-// ip, and counts it against ip's network (ipKey). One refused for the address doesn't
-// count against ip. The address's limit is checked again, atomically, when the link is
+// ip, and counts it against ip's client (clientKey). One refused for the mailbox doesn't
+// count against ip. The mailbox's limit is checked again, atomically, when the link is
 // stored (recordVerification).
 func (s *server) mayEmail(ctx context.Context, ip, email string) error {
 	if err := checkVerifyCount(ctx, s.db, email); err != nil {
 		return err
 	}
-	if !s.verifyMails.take(ipKey(ip)) {
+	if !s.verifyMails.take(clientKey(ip)) {
 		return errVerifyIPThrottled
 	}
 	return nil
 }
 
-// checkVerifyCount refuses another confirmation email to an address that had its share
-// in the last hour or day, counted through q.
+// checkVerifyCount refuses another confirmation email to email's mailbox if it had its
+// share in the last hour or day, counted through q.
 func checkVerifyCount(ctx context.Context, q querier, email string) error {
 	var lastHour, lastDay int
 	if err := q.QueryRow(ctx, `SELECT count(*) FILTER (WHERE created_at > now() - interval '1 hour'), count(*)
-		FROM email_verifications WHERE email = $1 AND created_at > now() - interval '1 day'`, email).Scan(&lastHour, &lastDay); err != nil {
+		FROM email_verifications WHERE mailbox = $1 AND created_at > now() - interval '1 day'`, mailboxKey(email)).Scan(&lastHour, &lastDay); err != nil {
 		return err
 	}
 	if !mayResend(lastHour, lastDay) {
@@ -65,18 +65,19 @@ func checkVerifyCount(ctx context.Context, q querier, email string) error {
 }
 
 // recordVerification stores a confirmation link with token hash for u's address,
-// unless the address had its share of them: the count and the insert hold the
-// address's lock, so parallel requests can't all get under the limit.
+// unless its mailbox had its share of them: the count and the insert hold the
+// mailbox's lock, so parallel requests can't all get under the limit.
 func (s *server) recordVerification(ctx context.Context, u User, hash string) error {
+	mailbox := mailboxKey(u.Email)
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		if err := lockMailKeys(ctx, tx, "verify:"+strings.ToLower(u.Email)); err != nil {
+		if err := lockMailKeys(ctx, tx, "verify:"+mailbox); err != nil {
 			return err
 		}
 		if err := checkVerifyCount(ctx, tx, u.Email); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO email_verifications (token_hash, user_id, email, expires_at) VALUES ($1, $2, $3, $4)`,
-			hash, u.ID, u.Email, time.Now().Add(verifyLifetime))
+		_, err := tx.Exec(ctx, `INSERT INTO email_verifications (token_hash, user_id, email, expires_at, mailbox) VALUES ($1, $2, $3, $4, $5)`,
+			hash, u.ID, u.Email, time.Now().Add(verifyLifetime), mailbox)
 		return err
 	})
 }

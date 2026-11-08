@@ -208,8 +208,9 @@ func (s *server) confirmEmail(ctx context.Context, token string, c confirmation)
 }
 
 // recoverAccount gives account u a new password (its bcrypt hash), in tx, and takes away
-// everything whoever made it kept: its reset links, GitHub sign-in, sessions and API
-// tokens, and its workspaces (leaveWorkspaces). It moves u's credentials epoch on, so a
+// everything whoever made it kept: its reset links, sessions and API tokens, and its
+// workspaces (leaveWorkspaces). Its GitHub sign-in links are deleted if whoever made it
+// may not own its address (recoverable), and otherwise marked unconfirmed. It moves u's credentials epoch on, so a
 // sign-in already under way can't add a credential after, and sets u.Epoch to the new one.
 func recoverAccount(ctx context.Context, tx querier, u *User, hash string) error {
 	// The name too, for an account whoever made it may have chosen it for (recoverable).
@@ -222,6 +223,9 @@ func recoverAccount(ctx context.Context, tx querier, u *User, hash string) error
 		return err
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM user_identities WHERE user_id = $1 AND (SELECT recoverable FROM users WHERE id = $1)`, u.ID); err != nil {
+		return err
+	}
+	if err := unconfirmIdentities(ctx, tx, u.ID); err != nil {
 		return err
 	}
 	if err := leaveWorkspaces(ctx, tx, *u); err != nil {

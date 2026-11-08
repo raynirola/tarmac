@@ -27,6 +27,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"tarmac/shared/clientaddr"
 )
 
 // route is a routes-bucket value (see services/api/routes.go).
@@ -265,6 +266,9 @@ func main() {
 	wk := newWaker(nc, envInt(os.Getenv, "EDGE_WAKE_WAITERS", 500))
 	lim := osLimits()
 	logLimits(lim)
+	if clientaddr.Err != nil {
+		slog.Warn("counting clients by the default prefixes", "err", clientaddr.Err)
+	}
 	conns := newConnCaps(lim.MaxConns, lim.MaxConnsPerIP) // one count for both listeners
 	conns.grace = lim.NewConnGrace
 	reqs := newRequestCaps(lim.MaxRequests, lim.MaxRequestsPerIP, lim.MaxRequestsApp, lim.MaxRequestsAppIP)

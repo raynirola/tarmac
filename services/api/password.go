@@ -20,7 +20,7 @@ import (
 // and what links and tokens look like.
 const (
 	resetLifetime  = time.Hour
-	resetsPerHour  = 3 // per account; more requests are quietly dropped
+	resetsPerHour  = 3 // per mailbox (mailboxKey); more requests are quietly dropped
 	resetLinkPath  = "/reset/"
 	resetTokenPref = "tmr_"
 )
@@ -31,7 +31,7 @@ const (
 // its own gets nothing, quietly.
 func (s *server) requestReset(ctx context.Context, ip, email string) error {
 	email = strings.ToLower(strings.TrimSpace(email))
-	if !s.otherMails.take(ipKey(ip)) {
+	if !s.otherMails.take(clientKey(ip)) {
 		return errMailIPThrottled
 	}
 	var userID string
@@ -43,7 +43,7 @@ func (s *server) requestReset(ctx context.Context, ip, email string) error {
 		return err
 	}
 	token, hash := newSecret(resetTokenPref)
-	if recorded, err := s.recordReset(ctx, userID, hash); err != nil || !recorded {
+	if recorded, err := s.recordReset(ctx, userID, mailboxKey(email), hash); err != nil || !recorded {
 		return err
 	}
 	subject, body := resetEmail(s.dashboardURL + resetLinkPath + token)
@@ -65,7 +65,8 @@ func (s *server) resetUser(ctx context.Context, token string) (User, error) {
 
 // resetPassword uses a reset token: it sets the password, retires every outstanding
 // reset link for the account, confirms its email, ends all its dashboard sessions,
-// revokes all its API tokens and unlinks its GitHub sign-in. For an account whose address wasn't confirmed, recovered
+// revokes all its API tokens and marks its GitHub sign-in links unconfirmed
+// (github_identities.go). For an account whose address wasn't confirmed, recovered
 // says it was recovered (recoverAccount): taken from whoever made it, along with the
 // workspaces it was in, which are stopped if that suspended them.
 func (s *server) resetPassword(ctx context.Context, token, password string) (u User, recovered bool, err error) {
@@ -114,8 +115,9 @@ func (s *server) resetPassword(ctx context.Context, token, password string) (u U
 			return err
 		}
 		// A GitHub account linked by whoever had the account is a way back in, like a
-		// token. Its owner's GitHub sign-in links again (by the matching email).
-		if _, err := tx.Exec(ctx, `DELETE FROM user_identities WHERE user_id = $1`, u.ID); err != nil {
+		// token: each link needs the new password, or GitHub vouching for the account's
+		// email, before it signs in again.
+		if err := unconfirmIdentities(ctx, tx, u.ID); err != nil {
 			return err
 		}
 		u.Epoch, err = signOutEverywhere(ctx, tx, u.ID, "", "")

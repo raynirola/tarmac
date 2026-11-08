@@ -1,5 +1,6 @@
 // Signing in with GitHub, in the browser. A GitHub account linked to a tarmac account
-// signs into it. Otherwise one whose verified primary email matches an account whose
+// signs into it, once the link is confirmed again if a password reset unconfirmed it
+// (github_identities.go). Otherwise one whose verified primary email matches an account whose
 // email is confirmed too is linked to it; an unconfirmed account with that email is
 // never linked (whoever made it may not own the address), and its owner is asked to sign
 // in with the password and confirm first. Failing both, a new account (without a
@@ -147,6 +148,10 @@ func (s *server) signedInBrowser(r *http.Request) *User {
 // signed in already, whose account it links instead) and sends them on to st.next.
 func (s *server) finishGitHubLogin(w http.ResponseWriter, r *http.Request, st oauthState, gu ghUser, current *User) {
 	u, err := s.githubSignIn(r.Context(), gu, current)
+	if errors.Is(err, errIdentityNeedsPassword) && current == nil {
+		s.askPasswordForIdentity(w, r, u, gu, st.next)
+		return
+	}
 	if err != nil {
 		s.auditAs(r, User{Email: gu.Email}, "", "account.login", "github:"+gu.Login, http.StatusForbidden, map[string]any{"error": err.Error()})
 		pageErr(w, err)
@@ -189,30 +194,30 @@ func (s *server) finishGitHubConnect(w http.ResponseWriter, r *http.Request, st 
 	s.awaitConfirmation(w, r, in, current.ID, st.workspaceID)
 }
 
-// linkIdentity links GitHub user gu to tarmac user userID, for signing in. It fails if
-// userID is linked to another GitHub account; if gu is linked to another user, that
-// link stays, without an error.
-func (s *server) linkIdentity(ctx context.Context, userID string, gu ghUser) error {
-	_, err := s.db.Exec(ctx, `INSERT INTO user_identities (provider, subject, user_id, login) VALUES ('github', $1, $2, $3)
-		ON CONFLICT (provider, subject) DO UPDATE SET login = EXCLUDED.login WHERE user_identities.user_id = EXCLUDED.user_id`,
-		strconv.FormatInt(gu.ID, 10), userID, gu.Login)
-	return err
-}
-
 // githubSignIn finds or makes the account for a GitHub user. current is who's already
 // signed in, if anyone: their account gets the GitHub account linked, if its email is
 // confirmed. Otherwise the account linked to it, or else the one with its verified
 // email (which gets it linked, if that account's email is confirmed too), signs in;
-// failing both, a new account is made.
+// failing both, a new account is made. A link a password reset unconfirmed signs in as
+// identityRule says: confirmed on the way, or refused with errIdentityNeedsPassword
+// (and the account it's linked to).
 func (s *server) githubSignIn(ctx context.Context, gu ghUser, current *User) (User, error) {
 	gu.Email = strings.ToLower(strings.TrimSpace(gu.Email)) // stored lowercase, like every account's
 	var u User
-	err := s.db.QueryRow(ctx, `SELECT `+userColumnsU+` FROM user_identities i JOIN users u ON u.id = i.user_id
-		WHERE i.provider = 'github' AND i.subject = $1`, strconv.FormatInt(gu.ID, 10)).Scan(scanUser(&u)...)
+	var confirmed bool
+	subject := strconv.FormatInt(gu.ID, 10)
+	err := s.db.QueryRow(ctx, `SELECT `+userColumnsU+`, i.confirmed FROM user_identities i JOIN users u ON u.id = i.user_id
+		WHERE i.provider = 'github' AND i.subject = $1`, subject).Scan(append(scanUser(&u), &confirmed)...)
 	switch {
 	case err == nil:
 		if current != nil && current.ID != u.ID {
 			return u, conflictf("GitHub account %s is linked to another tarmac account", gu.Login)
+		}
+		switch identityRule(confirmed, u, gu.Email, current) {
+		case identityConfirms:
+			return u, s.confirmIdentity(ctx, u.ID, subject)
+		case identityNeedsPassword:
+			return u, errIdentityNeedsPassword
 		}
 		return u, nil
 	case !errors.Is(err, pgx.ErrNoRows):
@@ -320,6 +325,8 @@ func (s *server) expireOAuthStates() {
 		case oauthState:
 			expires = x.expires
 		case deviceSession:
+			expires = x.expires
+		case identityConfirmation:
 			expires = x.expires
 		}
 		if time.Now().After(expires) {

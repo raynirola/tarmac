@@ -1,4 +1,5 @@
-// The signed-in user's own settings: their name and password. API tokens are theirs too,
+// The signed-in user's own settings: their name and password. API tokens and linked
+// GitHub accounts (github_identities.go) are theirs too,
 // and are listed with them on the dashboard's account page (web/account.html); their
 // API is in auth_handlers.go.
 
@@ -132,8 +133,8 @@ func (s *server) pageAccount(w http.ResponseWriter, r *http.Request) {
 	s.renderAccount(w, r, map[string]any{})
 }
 
-// renderAccount renders the account page with data, plus the user's API tokens and
-// whether they have a password.
+// renderAccount renders the account page with data, plus the user's API tokens, linked
+// GitHub accounts and whether they have a password.
 func (s *server) renderAccount(w http.ResponseWriter, r *http.Request, data map[string]any) {
 	ctx := r.Context()
 	p, _ := principalFrom(ctx)
@@ -146,6 +147,11 @@ func (s *server) renderAccount(w http.ResponseWriter, r *http.Request, data map[
 		pageErr(w, err)
 		return
 	}
+	if data["Identities"], err = s.identities(ctx, p.User.ID); err != nil {
+		pageErr(w, err)
+		return
+	}
+	data["GitHub"] = s.github != nil
 	def, most := tokenLifetimes()
 	data["Title"], data["HasPassword"] = "Account", has
 	data["TokenDays"], data["TokenMaxDays"] = int(def.Hours()/24), int(most.Hours()/24)

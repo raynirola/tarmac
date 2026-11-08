@@ -43,7 +43,7 @@ type server struct {
 	mail            mailer
 	keys            *keyring      // encryption at rest (crypto.go)
 	github          *githubApp    // nil unless the GitHub App is configured
-	oauthStates     sync.Map      // nonce → oauthState, for GitHub sign-in and connection flows
+	oauthStates     sync.Map      // nonce → oauthState, deviceSession or identityConfirmation, for GitHub flows
 	recoveries      sync.Map      // service ID → recovery: databases being restored to a point in time
 	hub             *streamHub    // WebSocket subscribers (realtime.go)
 	live            *liveRegistry // open streams, terminals, shells and tunnels (live.go)
@@ -73,6 +73,9 @@ func openPlatformDB(ctx context.Context) *pgxpool.Pool {
 	}
 	if err := migrate(ctx, db); err != nil {
 		fatal("migrate", err)
+	}
+	if err := backfillMailboxes(ctx, db); err != nil {
+		fatal("mailboxes", err)
 	}
 	return db
 }

@@ -1,6 +1,6 @@
 // Limits on the account endpoints anyone can call, so they can't be used to burn the
-// control plane's CPU on password hashing: each client address (an IPv4 address or an
-// IPv6 /64) and each account get token buckets, checked before any hashing, and all
+// control plane's CPU on password hashing: each client (clientKey: an IPv4 address or an
+// IPv6 /56, as the edge counts it) and each account get token buckets, checked before any hashing, and all
 // bcrypt work goes through a fixed number of slots. A request that would go over is
 // refused (429), and one that can't get a slot soon enough is told to come back (503).
 //
@@ -42,6 +42,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+	"tarmac/shared/clientaddr"
 )
 
 // throttledRoutes are the routes whose callers are limited per client address: the ones
@@ -68,7 +69,7 @@ type authLimits struct {
 	perIP      *tokenBuckets // per client address
 	perAccount *tokenBuckets // per account and client address (sign-ins), or per account (the rest)
 	accountAll *tokenBuckets // per account, sign-ins from every address together
-	signups    *tokenBuckets // per email signed up with
+	signups    *tokenBuckets // per mailbox signed up with (mailboxKey)
 	loopback   *tokenBuckets // every request from loopback together (one key)
 	failures   *tokenBuckets // failed sign-ins per account from loopback
 }
@@ -77,6 +78,9 @@ type authLimits struct {
 // will have to share their limits.
 func newAuthLimits() *authLimits {
 	perIP, perAccount := envPositive("AUTH_RATE_PER_IP", 10), envPositive("AUTH_RATE_PER_ACCOUNT", 5)
+	if clientaddr.Err != nil {
+		slog.Warn("counting clients by the default prefixes", "err", clientaddr.Err)
+	}
 	if len(trustedProxies) == 0 {
 		slog.Warn("TRUSTED_PROXIES is unset: requests from loopback (the CLI, or a tunnel or proxy on this machine in front of the API or edge) " +
 			"can't be told apart, so they share one sign-in limit and a capped share of password hashing; " +
@@ -109,7 +113,7 @@ func (l *authLimits) allowIP(ip string) bool {
 	if sharedAddress(ip) {
 		return l.loopback.take("loopback")
 	}
-	return l.perIP.take(addressKey(ip))
+	return l.perIP.take(clientKey(ip))
 }
 
 // account takes an attempt from the bucket of the account with user ID key, or refuses
@@ -130,7 +134,7 @@ func (l *authLimits) login(email, ip string) error {
 		return nil
 	}
 	key := accountKey(email)
-	if !sharedAddress(ip) && !l.perAccount.take(key+"|"+addressKey(ip)) || !l.accountAll.take(key) {
+	if !sharedAddress(ip) && !l.perAccount.take(key+"|"+clientKey(ip)) || !l.accountAll.take(key) {
 		return errTooManyAttempts
 	}
 	return nil
@@ -147,9 +151,10 @@ func (l *authLimits) failed(email, ip string, failure error) error {
 	return failure
 }
 
-// signup takes a sign-up attempt with email, or refuses it with errTooManyAttempts.
+// signup takes a sign-up attempt with email, counted by its mailbox (mailboxKey), or
+// refuses it with errTooManyAttempts.
 func (l *authLimits) signup(email string) error {
-	if l != nil && !l.signups.take(accountKey(email)) {
+	if l != nil && !l.signups.take(mailboxKey(email)) {
 		return errTooManyAttempts
 	}
 	return nil
@@ -198,15 +203,10 @@ func (s *server) throttle(pattern string, h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// addressKey is what a client address is limited by: an IPv4 address, or the /64 of an
-// IPv6 one (a single client usually has a whole /64 to pick addresses from).
-func addressKey(ip string) string {
-	parsed := net.ParseIP(ip)
-	if parsed == nil || parsed.To4() != nil {
-		return ip
-	}
-	return parsed.Mask(net.CIDRMask(64, 128)).String() + "/64"
-}
+// clientKey is the client every per-address limit counts ip as: its IPv4 address, or
+// its IPv6 prefix (CLIENT_IPV6_PREFIX, default /56), the same as the edge counts it
+// (tarmac/shared/clientaddr). Anything that isn't an address is itself.
+func clientKey(ip string) string { return clientaddr.Default.ClientOf(ip) }
 
 // tokenBuckets gives each key a bucket of burst attempts that refills at rate per
 // period. Full buckets are forgotten, so many keys don't add up.
