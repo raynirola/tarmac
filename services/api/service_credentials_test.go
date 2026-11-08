@@ -12,11 +12,10 @@ import (
 // generated ones pass.
 func TestServiceCredentialProblems(t *testing.T) {
 	good := map[string]string{
-		"DATABASE_URL":      "postgres://tarmac:9f8e7d@localhost:5432/tarmac",
-		"NATS_URL":          "nats://tarmac:a1b2c3@localhost:4222",
-		"CLICKHOUSE_URL":    "http://tarmac:d4e5f6@localhost:8123/?database=tarmac",
-		"VALKEY_URL":        "redis://:0a0b0c@localhost:6379",
-		"REGISTRY_PASSWORD": "1d2e3f",
+		"DATABASE_URL":   "postgres://tarmac:9f8e7d@localhost:5432/tarmac",
+		"NATS_URL":       "nats://tarmac:a1b2c3@localhost:4222",
+		"CLICKHOUSE_URL": "http://tarmac:d4e5f6@localhost:8123/?database=tarmac",
+		"VALKEY_URL":     "redis://:0a0b0c@localhost:6379",
 	}
 	getenv := func(over map[string]string) func(string) string {
 		return func(k string) string {
@@ -40,7 +39,6 @@ func TestServiceCredentialProblems(t *testing.T) {
 		{"CLICKHOUSE_URL", "http://tarmac:tarmac@localhost:8123/?database=tarmac"},
 		{"CLICKHOUSE_URL", ""},
 		{"VALKEY_URL", "redis://localhost:6379"},
-		{"REGISTRY_PASSWORD", ""},
 	} {
 		p := serviceCredentialProblems(getenv(map[string]string{c.key: c.value}))
 		if len(p) != 1 || !strings.Contains(p[0], c.key) {

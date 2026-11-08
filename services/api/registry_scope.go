@@ -132,25 +132,6 @@ func registryAllows(subject string, a registryAccess, action string) bool {
 	}
 }
 
-// registryGrant is the part of want that subject may have: each resource with only
-// the actions allowed on it, and resources with none left out (a token server grants
-// what it may of what's asked).
-func registryGrant(subject string, want []registryAccess) []registryAccess {
-	var out []registryAccess
-	for _, a := range want {
-		var actions []string
-		for _, act := range a.Actions {
-			if registryAllows(subject, a, act) && !slices.Contains(actions, act) {
-				actions = append(actions, act)
-			}
-		}
-		if len(actions) > 0 {
-			out = append(out, registryAccess{Type: a.Type, Name: a.Name, Actions: actions})
-		}
-	}
-	return out
-}
-
 // registryAllowsAll checks subject may have all of want: the platform asks only for
 // what it needs, so anything refused is a mistake, not something to drop quietly.
 func registryAllowsAll(subject string, want []registryAccess) error {

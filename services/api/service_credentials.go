@@ -91,9 +91,6 @@ func serviceCredentialProblems(getenv func(string) string) []string {
 	if v := getenv("VALKEY_URL"); v != "" && weakPassword(urlPassword(v)) {
 		problems = append(problems, "VALKEY_URL has no password")
 	}
-	if weakPassword(getenv("REGISTRY_PASSWORD")) {
-		problems = append(problems, "REGISTRY_PASSWORD isn't set")
-	}
 	return problems
 }
 

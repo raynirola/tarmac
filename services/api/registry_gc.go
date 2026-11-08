@@ -45,6 +45,33 @@ func registryRequest(ctx context.Context, method, path string, access registryAc
 	return req, nil
 }
 
+// registryTokenStatus is /healthz's check that the registry takes the platform's
+// tokens: a token with no access, presented to its API's base, is "ok"; refused, the
+// registry trusts another certificate (one made again here since it started, say).
+func registryTokenStatus(ctx context.Context) string {
+	token, err := issueRegistryToken(registryGC) // no access: enough for the API's base
+	if err != nil {
+		return "failing: " + err.Error()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, registryURL()+"/v2/", nil)
+	if err != nil {
+		return "failing: " + err.Error()
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := registryClient.Do(req)
+	if err != nil {
+		return "unreachable: the registry didn't answer"
+	}
+	resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return "ok"
+	case http.StatusUnauthorized:
+		return "failing: the registry refuses the platform's tokens; restart it (`just up`) if its certificate was made again"
+	}
+	return "failing: the registry answered " + resp.Status
+}
+
 // manifestTypes are the manifests a tag can point at; asking for all of them makes the
 // registry answer with the digest it stored, which is the one to delete.
 var manifestTypes = strings.Join([]string{

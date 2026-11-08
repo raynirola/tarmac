@@ -67,14 +67,15 @@ services:
   # repositories it needs, one workspace's at most for anything that leaves the control
   # plane (services/api/registry_token.go, registry_scope.go). It trusts the API's
   # certificate, in a directory of its own under the API's data dir (the key stays
-  # elsewhere); `just up` makes it first. The realm is the API's token endpoint on the
-  # Mac's loopback, reached through Lima's host gateway (containers are kept from it).
+  # elsewhere); `just up` makes it first. No token server exists (only the API mints
+  # tokens), so the realm, which the registry insists on, is a placeholder nobody
+  # reaches: .invalid never resolves.
   registry:
     image: registry:3
     environment:
       REGISTRY_STORAGE_DELETE_ENABLED: "true" # tarmac deletes images no deployment needs (registry_gc.go)
       REGISTRY_AUTH: token
-      REGISTRY_AUTH_TOKEN_REALM: ${REGISTRY_TOKEN_REALM:-http://host.lima.internal:5049/token}
+      REGISTRY_AUTH_TOKEN_REALM: https://unused.invalid/token
       REGISTRY_AUTH_TOKEN_SERVICE: tarmac-registry
       REGISTRY_AUTH_TOKEN_ISSUER: tarmac
       REGISTRY_AUTH_TOKEN_ROOTCERTBUNDLE: /etc/distribution/token/token.crt

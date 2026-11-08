@@ -41,7 +41,6 @@ func (s *server) startFleet(ctx context.Context) {
 	if err := setupRegistryAuth(s.dataDir); err != nil { // before any push or pull (registry_auth.go)
 		fatal("registry credentials", err)
 	}
-	go serveRegistryTokens()          // for clients that ask the registry's token protocol's way
 	fleet.onReturn = s.fenceReturning // before anything checks the nodes
 	go s.runNetworkPolicy()           // what containers on the nodes may reach (egress.go)
 	go s.runTunnel()
@@ -123,6 +122,10 @@ func (s *server) health(ctx context.Context) (checks map[string]string, healthy 
 	// Whether archive accounts are kept to their own prefix (none is made if not).
 	if st := scopedStorageStatus(); st != "" {
 		checks[storageCheck] = st
+	}
+	// Whether the registry takes the platform's tokens, where nodes fetch images through it.
+	if fleet.cfg.Relay.Registry != "" {
+		checks["registry tokens"] = registryTokenStatus(ctx)
 	}
 	if len(fleet.remoteNodes()) > 0 {
 		checks["tunnel"] = "ok"

@@ -8,8 +8,8 @@
 // The signing key is made at first start (or by `tarmac-api registry-key`, which
 // `just up` runs before starting the registry) under the data dir, readable by this
 // user only; its self-signed certificate sits in a directory of its own, the only part
-// the registry mounts. Who may be given which repositories is registry_scope.go; the
-// token endpoint for clients that ask the protocol's way is registry_token_server.go.
+// the registry mounts. Who may be given which repositories is registry_scope.go. There
+// is no token endpoint: only the API mints tokens, in-process.
 
 package main
 
@@ -30,6 +30,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 )
 
@@ -170,7 +171,15 @@ func registryAuthHeader(token string) string {
 // loadRegistrySigner reads the signing key and certificate under dataDir, making
 // either if it's missing (or the certificate no longer fits the key, or nears its
 // end). renewed reports a new certificate, which the registry reads only as it starts.
+// The API and `tarmac-api registry-key` may start at once: both hold the key
+// directory's lock (lockRegistryKeys) throughout, so the second reads what the first
+// made instead of making a key or certificate of its own over it.
 func loadRegistrySigner(dataDir string) (signer *registryTokenSigner, renewed bool, err error) {
+	unlock, err := lockRegistryKeys(filepath.Dir(registryKeyPath(dataDir)))
+	if err != nil {
+		return nil, false, fmt.Errorf("registry token key: %w", err)
+	}
+	defer unlock()
 	key, err := loadOrCreateRegistryKey(registryKeyPath(dataDir))
 	if err != nil {
 		return nil, false, fmt.Errorf("registry token key: %w", err)
@@ -180,6 +189,23 @@ func loadRegistrySigner(dataDir string) (signer *registryTokenSigner, renewed bo
 		return nil, false, fmt.Errorf("registry token certificate: %w", err)
 	}
 	return &registryTokenSigner{key: key, cert: cert, now: time.Now}, renewed, nil
+}
+
+// lockRegistryKeys makes the private directory dir, if need be, and takes an exclusive
+// lock on a file in it, waiting for whoever holds it; unlock lets it go.
+func lockRegistryKeys(dir string) (unlock func(), err error) {
+	if err := privateDir(dir); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Close() }, nil // closing releases the lock
 }
 
 // loadOrCreateRegistryKey reads the P-256 key at path, or makes one there, in a

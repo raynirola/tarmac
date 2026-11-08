@@ -1,9 +1,7 @@
-// Tests for registry tokens (registry_token.go, registry_scope.go,
-// registry_token_server.go), without Docker or a registry: tokens are verified here
-// the way the registry does (x5c chain to the mounted certificate, ES256 signature,
-// issuer, audience, lifetime, exact access); each subject gets only its own
-// repositories; images are named per workspace; the endpoint wants the platform's
-// credential and grants only what it may.
+// Tests for registry tokens (registry_token.go, registry_scope.go), without Docker or a
+// registry: tokens are verified here the way the registry does (x5c chain to the
+// mounted certificate, ES256 signature, issuer, audience, lifetime, exact access);
+// each subject gets only its own repositories; images are named per workspace.
 
 package main
 
@@ -17,12 +15,11 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -219,6 +216,35 @@ func TestRegistryKeyFiles(t *testing.T) {
 	}
 }
 
+// TestRegistryKeyFirstStartRace checks that processes starting at once on an empty
+// data dir all end up with one key and the one certificate on disk, which the
+// registry trusts, rather than each making its own over the others'.
+func TestRegistryKeyFirstStartRace(t *testing.T) {
+	dir := t.TempDir()
+	signers := make([]*registryTokenSigner, 8)
+	var wg sync.WaitGroup
+	for i := range signers {
+		wg.Go(func() {
+			s, _, err := loadRegistrySigner(dir)
+			if err != nil {
+				t.Error(err)
+			}
+			signers[i] = s
+		})
+	}
+	wg.Wait()
+	onDisk, err := os.ReadFile(registryCertPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(onDisk)
+	for i, s := range signers {
+		if s == nil || !s.key.Equal(signers[0].key) || !slices.Equal(s.cert, block.Bytes) {
+			t.Errorf("signer %d has a key or certificate of its own", i)
+		}
+	}
+}
+
 // TestRegistryScopes checks each subject gets only its own repositories: a workspace
 // its namespace (pull and push), the platform its shared images, GC reads and deletes
 // under tarmac/ and the catalog, never a push.
@@ -263,14 +289,6 @@ func TestRegistryScopes(t *testing.T) {
 	}
 	if _, err := issueRegistryToken(ws, repositoryAccess("tarmac/ws_ffffffffff/svc_1", "pull")); err == nil {
 		t.Error("a token was issued for another workspace's repository")
-	}
-	got := registryGrant(ws, []registryAccess{
-		repositoryAccess(own, "pull", "push", "delete", "pull"),
-		repositoryAccess("tarmac/ws_ffffffffff/svc_1", "pull"),
-		catalogAccess,
-	})
-	if len(got) != 1 || got[0].Name != own || !slices.Equal(got[0].Actions, []string{"pull", "push"}) {
-		t.Errorf("registryGrant = %+v; want pull,push on %s only", got, own)
 	}
 }
 
@@ -359,52 +377,5 @@ func TestImageProgress(t *testing.T) {
 	}
 	if name, tag := splitImageTag("127.0.0.1:5050/tarmac/x"); name != "127.0.0.1:5050/tarmac/x" || tag != "latest" {
 		t.Errorf("splitImageTag without a tag = %s, %s", name, tag)
-	}
-}
-
-// TestRegistryTokenEndpoint checks the endpoint refuses requests without the
-// platform's credential, and grants only what the GC subject may of what's
-// asked; scopes parse as the protocol writes them.
-func TestRegistryTokenEndpoint(t *testing.T) {
-	_, dir := newTestSigner(t)
-	t.Setenv("REGISTRY_USER", "")
-	t.Setenv("REGISTRY_PASSWORD", "s3cret")
-	ask := func(user, password, query string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodGet, "/token?"+query, nil)
-		if user != "" {
-			req.SetBasicAuth(user, password)
-		}
-		w := httptest.NewRecorder()
-		handleRegistryToken(w, req)
-		return w
-	}
-	q := "service=tarmac-registry&scope=repository:tarmac/ws_1/svc_1:pull,push&scope=repository:acme/web:pull+registry:catalog:*"
-	for _, c := range [][2]string{{"", ""}, {"tarmac", "wrong"}, {"other", "s3cret"}} {
-		if w := ask(c[0], c[1], q); w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") == "" {
-			t.Errorf("credential %q: %d", c, w.Code)
-		}
-	}
-	if w := ask("tarmac", "s3cret", "service=elsewhere"); w.Code != http.StatusBadRequest {
-		t.Errorf("another service: %d", w.Code)
-	}
-	w := ask("tarmac", "s3cret", q)
-	var resp struct {
-		Token     string `json:"token"`
-		ExpiresIn int    `json:"expires_in"`
-	}
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &resp) != nil || resp.ExpiresIn <= 0 {
-		t.Fatalf("token: %d %s", w.Code, w.Body)
-	}
-	claims, err := verifyAsRegistry(resp.Token, registryCertPath(dir), time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !grants(claims, "repository", "tarmac/ws_1/svc_1", "pull") || grants(claims, "repository", "tarmac/ws_1/svc_1", "push") || !grants(claims, "registry", "catalog", "*") ||
-		grants(claims, "repository", "acme/web", "pull") || len(claims.Access) != 2 {
-		t.Errorf("access = %+v", claims.Access)
-	}
-	t.Setenv("REGISTRY_PASSWORD", "")
-	if w := ask("tarmac", "", q); w.Code != http.StatusUnauthorized {
-		t.Errorf("without a password set: %d", w.Code)
 	}
 }

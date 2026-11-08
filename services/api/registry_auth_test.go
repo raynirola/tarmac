@@ -51,7 +51,6 @@ func TestSetupRegistryAuth(t *testing.T) {
 	os.WriteFile(filepath.Join(src, "config.json"), []byte(operator), 0o644)
 	os.MkdirAll(filepath.Join(src, "buildx"), 0o755)
 	t.Setenv("DOCKER_CONFIG", src)
-	t.Setenv("REGISTRY_PASSWORD", "s3cret")
 
 	if err := setupRegistryAuth(data); err != nil {
 		t.Fatal(err)

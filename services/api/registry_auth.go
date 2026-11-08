@@ -4,9 +4,9 @@
 // credential: the API mints a token for each push and pull and hands it to that
 // node's Docker daemon in the request's X-Registry-Auth (runtime_transfer.go), so a
 // node's daemon only ever sees a pull token for the one repository it's fetching,
-// valid for minutes. REGISTRY_USER and REGISTRY_PASSWORD are the platform's own
-// credential for the token endpoint (registry_token_server.go), which stays on the
-// control plane.
+// valid for minutes. No token endpoint is served: the registry's realm
+// (compose.yaml) is a placeholder nobody is sent to, and no client asks for tokens the
+// protocol's way.
 //
 // The platform's docker CLI runs with a docker config of its own, written at start-up
 // under the data dir, without any registry credentials, not even the operator's own
@@ -34,13 +34,6 @@ import (
 	"path/filepath"
 	"slices"
 )
-
-// registryCredentials are the platform's credential for the registry's token endpoint
-// from the environment; password is "" when it has none (the endpoint then isn't
-// served; insecure development setups only, see service_credentials.go).
-func registryCredentials() (user, password string) {
-	return env("REGISTRY_USER", "tarmac"), os.Getenv("REGISTRY_PASSWORD")
-}
 
 // toolDockerConfig is the platform's docker config dir, without any registry
 // credentials, for every tool (toolenv.go; setupRegistryAuth). Empty, the operator's

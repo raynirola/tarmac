@@ -1,6 +1,7 @@
 // Sending an image built here to a remote node (TransferImage): through the registry,
 // which the SSH tunnel relays to the nodes (tunnel.go), so a node fetches only the
 // layers it lacks; or, without it, as a whole-image copy, docker save into docker load.
+// Tokens the registry refuses fail the transfer and show in /healthz.
 // The registry's garbage collection is in registry_gc.go; deciding when an image needs
 // sending is ensureImage (nodes_images.go).
 //
@@ -32,17 +33,41 @@ import (
 
 // TransferImage sends an image built here to a node: through the registry when the tunnel
 // relays it (nodes.json relay.registry), so the node fetches only the layers it lacks,
-// usually just the app's own; otherwise, or if that fails, as a whole-image copy.
+// usually just the app's own; otherwise, or if the registry fails for another reason
+// than its tokens, as a whole-image copy. A token the registry refuses, or one that
+// can't be made, fails the transfer (errRegistryTokens): copying whole would hide that
+// every transfer is broken; /healthz says so too (registryTokenStatus).
 func (dockerRuntime) TransferImage(ctx context.Context, n *node, image string) error {
 	if fleet.cfg.Relay.Registry != "" {
 		err := transferViaRegistry(ctx, n, image)
-		if err == nil {
-			return nil
+		if err == nil || errors.Is(err, errRegistryTokens) {
+			return err
 		}
 		slog.Warn("sending an image through the registry failed; copying it whole", "image", image, "node", n.ID, "err", lastLine(err.Error()))
 	}
 	return copyImage(ctx, n, image)
 }
+
+// errRegistryTokens marks a transfer the registry refused the platform's token for, or
+// that no token could be made for.
+var errRegistryTokens = errors.New("the registry refused the platform's token")
+
+// registryTokenError is err, from making a token or from a push or pull, marked
+// errRegistryTokens if it's about the token.
+func registryTokenError(err error, minting bool) error {
+	if err == nil || !minting && !registryRefusedToken(err.Error()) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", errRegistryTokens, err)
+}
+
+// registryRefusedToken reports whether a push's or pull's error is the registry
+// refusing its token, as Docker words it.
+func registryRefusedToken(msg string) bool {
+	msg = strings.ToLower(msg)
+	return strings.Contains(msg, "unauthorized") || strings.Contains(msg, "authentication required") || strings.Contains(msg, "denied:")
+}
+
 
 // The registry as the nodes reach it, and the relay that reaches it.
 const (
@@ -64,7 +89,7 @@ const (
 func transferViaRegistry(ctx context.Context, n *node, image string) error {
 	subject, err := imageSubject(image)
 	if err != nil {
-		return err
+		return registryTokenError(err, true)
 	}
 	ref := registryHere + "/" + image
 	registryMu.RLock() // not while the registry collects garbage (registry_gc.go)
@@ -128,15 +153,15 @@ func registryImageCall(ctx context.Context, subject, name string, actions []stri
 	return onNode(ctx, nodeOrLocal(ctx), func(c *engineClient) error {
 		token, err := issueRegistryToken(subject, repositoryAccess(repo, actions...))
 		if err != nil {
-			return err
+			return registryTokenError(err, true)
 		}
 		header := http.Header{"X-Registry-Auth": {registryAuthHeader(token)}}
 		resp, err := c.RequestWithHeader(ctx, http.MethodPost, path, q, header, nil)
 		if err != nil {
-			return err
+			return registryTokenError(err, false)
 		}
 		defer resp.Body.Close()
-		return readImageProgress(resp.Body)
+		return registryTokenError(readImageProgress(resp.Body), false)
 	})
 }
 
