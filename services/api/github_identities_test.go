@@ -76,8 +76,74 @@ func TestPendingIdentityBrowser(t *testing.T) {
 	}
 	// Signing in as someone else uses it up without confirming anything.
 	w := httptest.NewRecorder()
-	s.confirmPendingIdentity(w, req("n1"), User{ID: "usr_2"})
+	if _, _, ok := s.pendingIdentityFor(w, req("n1"), User{ID: "usr_2"}); ok {
+		t.Error("someone else's sign-in may not confirm the link")
+	}
 	if _, ok := s.oauthStates.Load("n1"); ok {
 		t.Error("the pending confirmation should be used up")
+	}
+}
+
+// TestConfirmPendingIdentityAsks checks that signing in doesn't confirm the link by
+// itself: the confirmation page asks, and answering anything but "keep" leaves the link
+// unconfirmed (no database write) and uses the question up.
+func TestConfirmPendingIdentityAsks(t *testing.T) {
+	s := &server{}
+	s.oauthStates.Store("n1", identityConfirmation{userID: "usr_1", subject: "42", login: "ann", next: "/projects",
+		expires: time.Now().Add(time.Minute)})
+	signedIn := func(method, body string) *http.Request {
+		r := httptest.NewRequest(method, identityConfirmPath, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.AddCookie(&http.Cookie{Name: confirmIdentityCookie, Value: "n1"})
+		return r.WithContext(context.WithValue(r.Context(), principalKey, principal{User: User{ID: "usr_1"}}))
+	}
+	w := httptest.NewRecorder()
+	s.pageConfirmPendingIdentity(w, signedIn("GET", ""))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Keep signing in with GitHub as ann") {
+		t.Fatalf("page: %d %.200s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	s.actionConfirmPendingIdentity(w, signedIn("POST", "keep=no"))
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/projects" {
+		t.Errorf("not now: %d to %q", w.Code, w.Header().Get("Location"))
+	}
+	if _, ok := s.oauthStates.Load("n1"); ok {
+		t.Error("the question should be used up")
+	}
+}
+
+// TestCookiesHostOnly checks that every dashboard cookie, the GitHub ones too, is a
+// __Host- cookie for / over HTTPS.
+func TestCookiesHostOnly(t *testing.T) {
+	r := httptest.NewRequest("GET", "https://tarmac.example.com/github/callback", nil)
+	for _, name := range []string{oauthStateCookie, confirmIdentityCookie, sessionCookie, pendingCookie} {
+		w := httptest.NewRecorder()
+		setCookie(w, r, &http.Cookie{Name: name, Value: "v"})
+		c := w.Result().Cookies()[0]
+		if c.Name != "__Host-"+name || c.Path != "/" || !c.Secure || c.Domain != "" {
+			t.Errorf("%s: %+v", name, c)
+		}
+	}
+}
+
+// TestCookieIsolation checks that apps may not be served under the dashboard's
+// registrable domain, while names under a public suffix (localhost) are each their own.
+func TestCookieIsolation(t *testing.T) {
+	for _, c := range []struct {
+		apps      string
+		dashboard []string
+		ok        bool
+	}{
+		{"localhost", []string{"tarmac.localhost"}, true},
+		{"apps.example.net", []string{"tarmac.example.com"}, true},
+		{"example-apps.com", []string{"tarmac.example.com", "tarmac.local"}, true},
+		{"apps.example.com", []string{"tarmac.example.com"}, false},
+		{"example.com", []string{"dash.example.com"}, false},
+		{"apps.example.co.uk", []string{"tarmac.local", "tarmac.example.co.uk"}, false},
+		{"apps.example.com", []string{"127.0.0.1"}, true},
+	} {
+		if err := checkCookieIsolation(c.apps, c.dashboard); (err == nil) != c.ok {
+			t.Errorf("apps %s, dashboard %v: %v", c.apps, c.dashboard, err)
+		}
 	}
 }

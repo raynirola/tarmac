@@ -117,7 +117,7 @@ func (s *server) completePending(w http.ResponseWriter, r *http.Request, p pendi
 		pageErr(w, err)
 		return
 	}
-	clearCookie(w, r, pendingCookie, "/")
+	clearCookie(w, r, pendingCookie)
 	if err := s.startSession(w, r, p.User); err != nil {
 		pageErr(w, err)
 		return

@@ -52,7 +52,7 @@ func (s *server) startOAuth(w http.ResponseWriter, r *http.Request, st oauthStat
 	nonce, _ := newSecret("")
 	st.expires = time.Now().Add(10 * time.Minute)
 	s.oauthStates.Store(nonce, st)
-	setCookie(w, r, &http.Cookie{Name: oauthStateCookie, Value: nonce, Path: "/github", HttpOnly: true, SameSite: http.SameSiteLaxMode,
+	setCookie(w, r, &http.Cookie{Name: oauthStateCookie, Value: nonce, HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		MaxAge: 600})
 	http.Redirect(w, r, s.github.authorizeURL(s.githubRedirectURI(), nonce), http.StatusSeeOther)
 }
@@ -60,7 +60,7 @@ func (s *server) startOAuth(w http.ResponseWriter, r *http.Request, st oauthStat
 // takeOAuthState returns the flow a callback belongs to, once.
 func (s *server) takeOAuthState(r *http.Request) (oauthState, error) {
 	nonce := r.URL.Query().Get("state")
-	cookie, ok := requestCookie(r, oauthStateCookie, "/github")
+	cookie, ok := requestCookie(r, oauthStateCookie)
 	if nonce == "" || !ok || cookie != nonce {
 		return oauthState{}, badRequestf("this GitHub sign-in didn't start here, or took too long; try again")
 	}
@@ -106,7 +106,7 @@ func (s *server) pageGitHubCallback(w http.ResponseWriter, r *http.Request) {
 		pageErr(w, err)
 		return
 	}
-	clearCookie(w, r, oauthStateCookie, "/github")
+	clearCookie(w, r, oauthStateCookie)
 	if e := r.URL.Query().Get("error"); e != "" {
 		pageErr(w, badRequestf("GitHub didn't authorize: %s", strings.ReplaceAll(e, "_", " ")))
 		return
@@ -188,7 +188,7 @@ func (s *server) finishGitHubConnect(w http.ResponseWriter, r *http.Request, st 
 		return
 	}
 	if current.EmailVerified {
-		s.linkIdentity(ctx, current.ID, gu) // best effort: they can sign in with GitHub next time
+		s.linkIdentity(ctx, *current, gu) // best effort: they can sign in with GitHub next time
 	}
 	var slug string
 	s.db.QueryRow(ctx, `SELECT slug FROM workspaces WHERE id = $1`, st.workspaceID).Scan(&slug)
@@ -217,7 +217,11 @@ func (s *server) githubSignIn(ctx context.Context, gu ghUser, current *User) (Us
 		}
 		switch identityRule(confirmed, u, gu.Email, current) {
 		case identityConfirms:
-			return u, s.confirmIdentity(ctx, u.ID, subject)
+			by := u // the account as read just now, or the session of its owner signed in here
+			if current != nil {
+				by = *current
+			}
+			return u, s.confirmIdentity(ctx, by, subject)
 		case identityNeedsPassword:
 			return u, errIdentityNeedsPassword
 		}
@@ -228,7 +232,7 @@ func (s *server) githubSignIn(ctx context.Context, gu ghUser, current *User) (Us
 		if err := needVerified(*current); err != nil {
 			return u, err
 		}
-		if err := s.linkIdentity(ctx, current.ID, gu); err != nil {
+		if err := s.linkIdentity(ctx, *current, gu); err != nil {
 			if uniqueViolation(err, "user_identities_provider_user_id_key") {
 				return u, conflictf("your tarmac account is already linked to another GitHub account")
 			}
@@ -245,7 +249,7 @@ func (s *server) githubSignIn(ctx context.Context, gu ghUser, current *User) (Us
 		if err := linkableByEmail(u); err != nil {
 			return User{}, err
 		}
-		return u, s.linkIdentity(ctx, u.ID, gu)
+		return u, s.linkIdentity(ctx, u, gu)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return u, err
@@ -288,7 +292,7 @@ func (s *server) githubSignUp(ctx context.Context, gu ghUser) (User, error) {
 	if u, err = s.createUser(ctx, newAccount{Email: gu.Email, Name: name, Verified: true, CreatesWorkspaces: invites == 0}); err != nil {
 		return u, err
 	}
-	if err := s.linkIdentity(ctx, u.ID, gu); err != nil {
+	if err := s.linkIdentity(ctx, u, gu); err != nil {
 		return u, err
 	}
 	if invites > 0 {

@@ -183,8 +183,8 @@ func (s *server) onDashboardHost(next http.Handler) http.Handler {
 			}
 		}
 		for _, name := range []string{sessionCookie, workspaceCookie} {
-			if _, ok := requestCookie(r, name, "/"); ok {
-				clearCookie(w, r, name, "/")
+			if _, ok := requestCookie(r, name); ok {
+				clearCookie(w, r, name)
 			}
 		}
 		http.Redirect(w, r, to, status)

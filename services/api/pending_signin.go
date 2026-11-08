@@ -100,7 +100,7 @@ func (s *server) startPending(w http.ResponseWriter, r *http.Request, u User, fi
 	if err := insertPending(r.Context(), s.db, u, p, time.Now().Add(pendingLifetime)); err != nil {
 		return "", err
 	}
-	setCookie(w, r, &http.Cookie{Name: pendingCookie, Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
+	setCookie(w, r, &http.Cookie{Name: pendingCookie, Value: token, HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		MaxAge: int(pendingLifetime.Seconds())})
 	// A session the browser still had would win over the pending sign-in: it ends.
 	if old := requestSession(r); old != "" {
@@ -108,7 +108,7 @@ func (s *server) startPending(w http.ResponseWriter, r *http.Request, u User, fi
 		if s.db.QueryRow(r.Context(), `DELETE FROM sessions WHERE token_hash = $1 RETURNING user_id`, hashSecret(old)).Scan(&userID) == nil {
 			s.revoked(userID)
 		}
-		clearCookie(w, r, sessionCookie, "/")
+		clearCookie(w, r, sessionCookie)
 	}
 	return s.secondFactorPage(r.Context(), u.ID)
 }
@@ -162,7 +162,7 @@ var errChallengeGone = &apiError{http.StatusGone, "that sign-in expired or was u
 // requestPending is the hash of the pending sign-in in r's cookie, bound to where r was
 // sent, or "" if it has none where sessions are accepted.
 func requestPending(r *http.Request) string {
-	token, _ := requestCookie(r, pendingCookie, "/")
+	token, _ := requestCookie(r, pendingCookie)
 	scope, ok := sessionScope(r)
 	if token == "" || !ok {
 		return ""
@@ -231,7 +231,7 @@ func (s *server) endPending(w http.ResponseWriter, r *http.Request) {
 	if hash := requestPending(r); hash != "" {
 		s.db.Exec(r.Context(), `DELETE FROM pending_sign_ins WHERE token_hash = $1`, hash)
 	}
-	if _, ok := requestCookie(r, pendingCookie, "/"); ok {
-		clearCookie(w, r, pendingCookie, "/")
+	if _, ok := requestCookie(r, pendingCookie); ok {
+		clearCookie(w, r, pendingCookie)
 	}
 }

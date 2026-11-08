@@ -66,23 +66,22 @@ func TestNoEdgeSecretTrustsNothing(t *testing.T) {
 }
 
 // TestCookiesFollowTheScheme checks that cookies over HTTPS (direct, or forwarded by the
-// edge) are Secure with a __Host- or __Secure- prefix, and that those over plain HTTP,
+// edge) are Secure with a __Host- prefix and Path=/, and that those over plain HTTP,
 // or a forwarded scheme without the edge's secret, are not.
 func TestCookiesFollowTheScheme(t *testing.T) {
 	withLAN(t, "s3cret")
 	for _, c := range []struct {
-		name         string
-		tls          bool
-		proto, edge  string
-		path, cookie string
-		secure       bool
+		name        string
+		tls         bool
+		proto, edge string
+		cookie      string
+		secure      bool
 	}{
-		{"plain", false, "", "", "/", "tarmac_session", false},
-		{"direct https", true, "", "", "/", "__Host-tarmac_session", true},
-		{"edge https", false, "https", "s3cret", "/", "__Host-tarmac_session", true},
-		{"edge https below /", false, "https", "s3cret", "/github", "__Secure-tarmac_session", true},
-		{"edge http", false, "http", "s3cret", "/", "tarmac_session", false},
-		{"claimed https", false, "https", "guess", "/", "tarmac_session", false},
+		{"plain", false, "", "", "tarmac_session", false},
+		{"direct https", true, "", "", "__Host-tarmac_session", true},
+		{"edge https", false, "https", "s3cret", "__Host-tarmac_session", true},
+		{"edge http", false, "http", "s3cret", "tarmac_session", false},
+		{"claimed https", false, "https", "guess", "tarmac_session", false},
 	} {
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
 		if c.tls {
@@ -95,16 +94,16 @@ func TestCookiesFollowTheScheme(t *testing.T) {
 			r.Header.Set(edgeHeader, c.edge)
 		}
 		w := httptest.NewRecorder()
-		setCookie(w, r, &http.Cookie{Name: sessionCookie, Value: "v", Path: c.path})
+		setCookie(w, r, &http.Cookie{Name: sessionCookie, Value: "v", Path: "/github"})
 		got := w.Result().Cookies()
-		if len(got) != 1 || got[0].Name != c.cookie || got[0].Secure != c.secure || got[0].Domain != "" {
+		if len(got) != 1 || got[0].Name != c.cookie || got[0].Secure != c.secure || got[0].Domain != "" || got[0].Path != "/" {
 			t.Errorf("%s: set %+v, want %s secure=%v", c.name, got, c.cookie, c.secure)
 		}
 		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "plain"})
 		r.AddCookie(&http.Cookie{Name: "__Host-" + sessionCookie, Value: "host"})
 		r.AddCookie(&http.Cookie{Name: "__Secure-" + sessionCookie, Value: "secure"})
-		want := map[string]string{"tarmac_session": "plain", "__Host-tarmac_session": "host", "__Secure-tarmac_session": "secure"}[c.cookie]
-		if v, ok := requestCookie(r, sessionCookie, c.path); !ok || v != want {
+		want := map[string]string{"tarmac_session": "plain", "__Host-tarmac_session": "host"}[c.cookie]
+		if v, ok := requestCookie(r, sessionCookie); !ok || v != want {
 			t.Errorf("%s: read %q, want %q", c.name, v, want)
 		}
 	}
@@ -226,7 +225,7 @@ func TestSessionScope(t *testing.T) {
 		if scope != c.scope || ok != (c.scope != "") {
 			t.Errorf("%s%s (%q via %q): %q, %v; want %q", c.host, c.path, c.proto, c.edge, scope, ok, c.scope)
 		}
-		r.AddCookie(&http.Cookie{Name: cookieName(r, sessionCookie, "/"), Value: "tms_x"})
+		r.AddCookie(&http.Cookie{Name: cookieName(r, sessionCookie), Value: "tms_x"})
 		got, want := requestSession(r), ""
 		if c.scope != "" {
 			want = c.scope + " tms_x"

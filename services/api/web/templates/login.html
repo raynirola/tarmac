@@ -1,7 +1,7 @@
 {{define "content"}}<div class="auth">
 <h1>Sign in</h1>
 {{if .Err}}<p class="err">{{.Err}}</p>{{end}}
-{{with .ConfirmGitHub}}<p class="flash">Enter your password once to keep signing in with GitHub as {{.}}.</p>{{end}}
+{{with .ConfirmGitHub}}<p class="flash">Sign in with your password to keep signing in with GitHub as {{.}}.</p>{{end}}
 <form method="post" action="/login">
   <input type="hidden" name="next" value="{{.Next}}">
   <label>Email<input name="email" type="email" autocomplete="username webauthn" value="{{.Email}}" required autofocus></label>

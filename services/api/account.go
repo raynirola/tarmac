@@ -82,7 +82,7 @@ func (s *server) changePassword(ctx context.Context, u User, current, password, 
 // sent (boundSession), if it came with one where sessions are accepted. Its hash is the
 // session's stored one.
 func requestSession(r *http.Request) string {
-	token, _ := requestCookie(r, sessionCookie, "/")
+	token, _ := requestCookie(r, sessionCookie)
 	scope, ok := sessionScope(r)
 	if token == "" || !ok {
 		return ""

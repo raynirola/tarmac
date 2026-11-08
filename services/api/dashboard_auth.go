@@ -47,6 +47,8 @@ func (s *server) dashboardAuthRoutes(rt *router) {
 	rt.HandleFunc("POST /account/tokens", s.actionCreateToken)
 	rt.HandleFunc("POST /account/tokens/{id}/revoke", s.actionRevokeToken)
 	rt.HandleFunc("POST /account/github/{subject}/remove", s.actionRemoveIdentity)
+	rt.HandleFunc("GET /account/github/confirm", s.pageConfirmPendingIdentity)
+	rt.HandleFunc("POST /account/github/confirm", s.actionConfirmPendingIdentity)
 	rt.HandleFunc("GET /login/github", s.pageGitHubLogin)
 	rt.HandleFunc("GET /github/callback", s.pageGitHubCallback)
 	rt.HandleFunc("GET /github/install", s.pageGitHubInstall)
@@ -91,7 +93,7 @@ func (s *server) startSession(w http.ResponseWriter, r *http.Request, u User) er
 	if err != nil {
 		return err
 	}
-	setCookie(w, r, &http.Cookie{Name: sessionCookie, Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
+	setCookie(w, r, &http.Cookie{Name: sessionCookie, Value: token, HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		MaxAge: int(sessionLifetime.Seconds())})
 	return nil
 }
@@ -99,7 +101,7 @@ func (s *server) startSession(w http.ResponseWriter, r *http.Request, u User) er
 // setWorkspaceCookie makes the workspace with this slug the one the browser works in,
 // for a year.
 func setWorkspaceCookie(w http.ResponseWriter, r *http.Request, slug string) {
-	setCookie(w, r, &http.Cookie{Name: workspaceCookie, Value: slug, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 365 * 24 * 3600})
+	setCookie(w, r, &http.Cookie{Name: workspaceCookie, Value: slug, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 365 * 24 * 3600})
 }
 
 // pageLogin shows the sign-in form; ?next= is where it goes after.
@@ -117,8 +119,7 @@ func (s *server) loginData(r *http.Request, next, email, errMsg string) map[stri
 
 // actionLogin checks an email and password, the first factor, and sends the browser on
 // to its second (or to enrolling one), in a pending sign-in that remembers the form's
-// next page. Wrong passwords answer 401 and, repeated, block the address for a while. A
-// GitHub link the page was asking the password for is confirmed (confirmPendingIdentity).
+// next page. Wrong passwords answer 401 and, repeated, block the address for a while.
 func (s *server) actionLogin(w http.ResponseWriter, r *http.Request) {
 	email, next := r.FormValue("email"), safeNext(r.FormValue("next"))
 	fail := func(status int, msg string) {
@@ -147,7 +148,6 @@ func (s *server) actionLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditAs(r, u, "", "account.login", u.Email, http.StatusOK, map[string]any{"second_factor": "pending"})
-	s.confirmPendingIdentity(w, r, u)
 	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
@@ -199,7 +199,7 @@ func (s *server) actionLogout(w http.ResponseWriter, r *http.Request) {
 	if p, ok := principalFrom(r.Context()); ok {
 		s.revoked(p.User.ID)
 	}
-	clearCookie(w, r, sessionCookie, "/")
+	clearCookie(w, r, sessionCookie)
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
@@ -516,11 +516,12 @@ func (s *server) actionRevokeToken(w http.ResponseWriter, r *http.Request) {
 
 // The sign-in, sign-up and workspace pages, parsed at start.
 var (
-	loginPage        = page(dashboardFile("templates/login.html"))
-	signupPage       = page(dashboardFile("templates/signup.html"))
-	invitePage       = page(dashboardFile("templates/invite.html"))
-	forgotPage       = page(dashboardFile("templates/forgot.html"))
-	resetPage        = page(dashboardFile("templates/reset.html"))
-	newWorkspacePage = page(dashboardFile("templates/new_workspace.html"))
-	workspacePage    = page(dashboardFile("templates/workspace.html"))
+	loginPage         = page(dashboardFile("templates/login.html"))
+	signupPage        = page(dashboardFile("templates/signup.html"))
+	invitePage        = page(dashboardFile("templates/invite.html"))
+	forgotPage        = page(dashboardFile("templates/forgot.html"))
+	resetPage         = page(dashboardFile("templates/reset.html"))
+	newWorkspacePage  = page(dashboardFile("templates/new_workspace.html"))
+	workspacePage     = page(dashboardFile("templates/workspace.html"))
+	confirmGitHubPage = page(dashboardFile("templates/confirm_github.html"))
 )

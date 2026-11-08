@@ -343,6 +343,7 @@ func TestTwoFactorPagesRender(t *testing.T) {
 		{"confirm", confirmPage, map[string]any{"Email": "ann@example.com", "HasPassword": true, "PasskeysHere": true, "Next": "/account"}, "Confirm it"},
 		{"CLI approval", cliApprovePage, map[string]any{"Email": "ann@example.com", "Code": "BCDF-GHJK"}, "BCDF-GHJK"},
 		{"CLI approved", cliApprovePage, map[string]any{"Approved": true}, "Approved"},
+		{"keep GitHub", confirmGitHubPage, map[string]any{"Login": "ann"}, "Keep signing in with GitHub as ann"},
 		{"account", accountPage, map[string]any{"Me": me, "Factors": f, "PasskeysHere": true, "Recent": true, "TOTPSetup": setup,
 			"NewCodes": []string{"aaaa-bbbb-cccc-dddd"}}, "7 of 10 left"},
 	} {

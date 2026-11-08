@@ -36,6 +36,7 @@ var userRoutes = map[string]bool{
 	"POST /invite/{token}": true, "POST /logout": true, "GET /workspaces/new": true, "POST /workspaces/new": true,
 	"POST /workspace/switch": true, "POST /account/profile": true, "POST /account/password": true,
 	"POST /account/tokens": true, "POST /account/tokens/{id}/revoke": true, "POST /account/github/{subject}/remove": true,
+	"GET /account/github/confirm": true, "POST /account/github/confirm": true,
 	"POST /v1/me/verify": true, "GET /verify": true, "POST /account/verify": true,
 	"GET /cli/approve": true, "POST /cli/approve": true, "GET /account/confirm": true, "POST /account/confirm": true,
 	// Operators' (needOperator), who needn't belong to a workspace.
@@ -141,7 +142,7 @@ func (s *server) authorizeWorkspace(w http.ResponseWriter, r *http.Request, patt
 func chooseWorkspace(r *http.Request, workspaces []Workspace) (ws Workspace, want string) {
 	want = r.Header.Get("X-Tarmac-Workspace")
 	fromCookie := false
-	if slug, ok := requestCookie(r, workspaceCookie, "/"); want == "" && ok {
+	if slug, ok := requestCookie(r, workspaceCookie); want == "" && ok {
 		want, fromCookie = slug, true
 	}
 	for _, w := range workspaces {

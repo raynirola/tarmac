@@ -1,0 +1,8 @@
+{{define "content"}}<div class="auth">
+<h1>Keep signing in with GitHub?</h1>
+<p class="muted">Your password was reset since GitHub account <strong>{{.Login}}</strong> was linked to this account. Keep it only if it's yours.</p>
+<form method="post" action="/account/github/confirm">
+  <button class="primary" name="keep" value="yes">Keep signing in with GitHub as {{.Login}}</button>
+  <button name="keep" value="no">Not now</button>
+</form>
+</div>{{end}}
