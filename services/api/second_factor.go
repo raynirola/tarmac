@@ -2,16 +2,20 @@
 // GitHub, then an authenticator app's code (totp.go), a passkey (passkeys.go) or a
 // recovery code (recovery_codes.go). A passkey alone, with its user verification, is
 // both. Until the second factor is presented a sign-in stays pending (pending_signin.go);
-// an account with no factor yet enrolls one first, and gets its recovery codes.
+// an account with no factor yet enrolls one first, once it proved it has its confirmed
+// email address in that sign-in (email_codes.go), and gets its recovery codes.
 //
 // Changing what protects an account (adding or removing a factor, new recovery codes,
 // the password, making API tokens) takes a recent sign-in: both factors proved within
 // recentSignIn, on the session or token at hand. The last factor can't be removed, and
-// removing one signs the account out everywhere else. Operators can remove every factor
-// of an account that lost them all (handleResetSecondFactor), which then enrolls again.
+// removing one signs the account out everywhere else. Operators who signed in recently
+// can remove every factor of an account that lost them all (handleResetSecondFactor),
+// which then enrolls again. The owner is emailed of every factor added or removed,
+// recovery code used, operator reset and run of wrong codes (mail_account.go).
 //
-// Second-factor attempts are limited per account and per client (authLimits) and per
-// pending sign-in; failures are audited in summary (auditFailureNow).
+// Second-factor attempts are limited per account and per client (authLimits), per
+// pending sign-in, and by the account's own count of wrong codes, kept in the database
+// (second_factor_lockout.go); failures are audited in summary (auditFailureNow).
 
 package main
 
@@ -30,7 +34,7 @@ import (
 const recentSignIn = 10 * time.Minute
 
 // errNeedRecentSignIn refuses a change that takes a recent sign-in.
-var errNeedRecentSignIn = &apiError{http.StatusForbidden, "this needs a recent sign-in: sign in again (tarmac login, in a terminal), then retry within 10 minutes"}
+var errNeedRecentSignIn = &apiError{http.StatusForbidden, "this needs a recent sign-in: sign in again (tarmac login; with a passkey, tarmac login --browser), then retry within 10 minutes, or make the change in the dashboard"}
 
 // needRecent fails unless the caller signed in with both factors within recentSignIn
 // of now.
@@ -179,9 +183,11 @@ func (s *server) pendingTOTPSecret(ctx context.Context, u User, id string) ([]by
 }
 
 // confirmTOTP confirms u's unconfirmed authenticator app id with a code from it, which
-// then counts as used. If it's the account's first enrollment, it also makes the
-// account's recovery codes, returned to show once (otherwise codes is nil).
-func (s *server) confirmTOTP(ctx context.Context, u User, id, code string) (codes []string, err error) {
+// then counts as used, and emails the owner. enrolling is the pending sign-in enrolling
+// the account's first factor, or nil from the account page (mayAddFactor). If it's the
+// account's first enrollment, it also makes the account's recovery codes, returned to
+// show once (otherwise codes is nil).
+func (s *server) confirmTOTP(ctx context.Context, u User, id, code string, enrolling *pendingSignIn) (codes []string, err error) {
 	secret, err := s.pendingTOTPSecret(ctx, u, id)
 	if err != nil {
 		return nil, err
@@ -191,6 +197,9 @@ func (s *server) confirmTOTP(ctx context.Context, u User, id, code string) (code
 		return nil, errBadCode
 	}
 	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if err := mayAddFactor(ctx, tx, u, enrolling); err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx, `UPDATE totp_devices SET confirmed_at = now(), last_step = $3, last_used_at = now()
 			WHERE id = $1 AND user_id = $2 AND confirmed_at IS NULL`, id, u.ID, step)
 		if err == nil && tag.RowsAffected() == 0 {
@@ -202,7 +211,51 @@ func (s *server) confirmTOTP(ctx context.Context, u User, id, code string) (code
 		codes, err = firstRecoveryCodes(ctx, tx, u.ID)
 		return err
 	})
+	if err == nil {
+		s.notifyAccount(u, addedNotice(enrolling))
+	}
 	return codes, err
+}
+
+// addedNotice is the notice of a factor added: the first, while enrolling, or another.
+func addedNotice(enrolling *pendingSignIn) accountNotice {
+	if enrolling != nil {
+		return noticeFirstFactorAdded
+	}
+	return noticeFactorAdded
+}
+
+// mayAddFactor checks, in tx, that a factor may be added to u now, locking u's row until
+// tx ends so two additions can't both pass for a first factor: u must still be at the
+// credentials epoch it was read at (errCredentialsChanged). For a first factor,
+// enrolling (its pending sign-in) must still be there (errChallengeGone), have proved
+// the account's address (errProveEmailFirst), and the account must still have no factor
+// (errAlreadyEnabled).
+func mayAddFactor(ctx context.Context, tx querier, u User, enrolling *pendingSignIn) error {
+	tag, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 AND credentials_epoch = $2 FOR UPDATE`, u.ID, u.Epoch)
+	if err := credentialWritten(tag, err); err != nil || enrolling == nil {
+		return err
+	}
+	var proved bool
+	err = tx.QueryRow(ctx, `SELECT email_proved FROM pending_sign_ins WHERE token_hash = $1 AND user_id = $2 AND expires_at > now()`,
+		enrolling.Hash, u.ID).Scan(&proved)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errChallengeGone
+	}
+	if err != nil {
+		return err
+	}
+	if !proved {
+		return errProveEmailFirst
+	}
+	var has bool
+	if err := tx.QueryRow(ctx, hasFactorSQL, u.ID).Scan(&has); err != nil {
+		return err
+	}
+	if has {
+		return errAlreadyEnabled
+	}
+	return nil
 }
 
 // firstRecoveryCodes makes user userID's recovery codes, in tx, if it never had any:
@@ -247,26 +300,45 @@ func (s *server) checkTOTP(ctx context.Context, userID, code string, now time.Ti
 	return "", false, nil
 }
 
-// checkSecondFactor checks a code from user u, signing in from the client at ip: an
+// checkSecondFactor checks a code from user u, signing in from request r: an
 // authenticator code, or else a recovery code, which is spent. Attempts are limited
-// per account and client first. It returns which it was ("totp" or "recovery"), or
-// errBadCode. A recovery code's use is audited, with how many are left.
+// per account and client first, and refused while the account is locked after wrong
+// codes (second_factor_lockout.go); a wrong code counts against the account, a right
+// one clears its count. It returns which it was ("totp" or "recovery"), or errBadCode.
+// A recovery code's use is audited, with how many are left, and its owner emailed.
 func (s *server) checkSecondFactor(r *http.Request, u User, code string) (string, error) {
 	ctx := r.Context()
 	if err := s.authLimits.secondFactor(u.ID, clientIP(r)); err != nil {
 		return "", err
 	}
+	if err := s.secondFactorLocked(ctx, u.ID); err != nil {
+		return "", err
+	}
+	method, err := s.matchSecondFactor(ctx, u.ID, code)
+	if err == errBadCode {
+		s.failedCode(r, u)
+	}
+	if err == nil {
+		err = s.clearFailedCodes(ctx, u.ID)
+	}
+	if err == nil && method == "recovery" {
+		left, _ := s.recoveryCodesLeft(ctx, u.ID)
+		s.auditAs(r, u, "", "account.recovery_code_used", u.Email, http.StatusOK, map[string]any{"left": left})
+		s.notifyAccount(u, noticeRecoveryUsed)
+	}
+	return method, err
+}
+
+// matchSecondFactor checks code against user userID's authenticator apps if it looks
+// like one of their codes, and against its recovery codes otherwise (spending the one
+// it matches). It returns which it was, and errBadCode if it matched nothing.
+func (s *server) matchSecondFactor(ctx context.Context, userID, code string) (string, error) {
 	if isTOTPCode(code) {
-		_, ok, err := s.checkTOTP(ctx, u.ID, code, time.Now())
+		_, ok, err := s.checkTOTP(ctx, userID, code, time.Now())
 		return "totp", codeOutcome(ok, err)
 	}
-	ok, err := s.useRecoveryCode(ctx, u.ID, code)
-	if err := codeOutcome(ok, err); err != nil {
-		return "recovery", err
-	}
-	left, _ := s.recoveryCodesLeft(ctx, u.ID)
-	s.auditAs(r, u, "", "account.recovery_code_used", u.Email, http.StatusOK, map[string]any{"left": left})
-	return "recovery", nil
+	ok, err := s.useRecoveryCode(ctx, userID, code)
+	return "recovery", codeOutcome(ok, err)
 }
 
 // codeOutcome is a code check's error: err, else errBadCode unless the code matched.
@@ -312,25 +384,28 @@ func (s *server) removeFactor(ctx context.Context, u User, kind, id, keepSession
 	})
 	if err == nil {
 		s.revoked(u.ID)
+		s.notifyAccount(u, noticeFactorRemoved)
 	}
 	return err
 }
 
-// deleteFactors removes every second factor and recovery code of user userID, in db:
-// for an account recovered from whoever made it, or reset by an operator. It enrolls
-// afresh at its next sign-in.
+// deleteFactors removes every second factor and recovery code of user userID, in db,
+// and clears its count of wrong codes: for an account recovered from whoever made it,
+// or reset by an operator. It enrolls afresh at its next sign-in.
 func deleteFactors(ctx context.Context, db querier, userID string) error {
 	for _, table := range []string{"totp_devices", "passkeys", "recovery_codes"} {
 		if _, err := db.Exec(ctx, `DELETE FROM `+table+` WHERE user_id = $1`, userID); err != nil {
 			return err
 		}
 	}
-	return nil
+	_, err := db.Exec(ctx, `UPDATE users SET second_factor_failures = 0, second_factor_locked_until = NULL WHERE id = $1`, userID)
+	return err
 }
 
 // resetSecondFactor removes every factor and recovery code of the account with email,
-// for an operator, and signs it out everywhere. Its owner enrolls again at the next
-// sign-in.
+// for an operator, signs it out everywhere and emails its owner. Its owner enrolls
+// again at the next sign-in, once it proved its address again (email_codes.go), so the
+// reset doesn't leave the account to whoever has its password.
 func (s *server) resetSecondFactor(ctx context.Context, email string) (User, error) {
 	var u User
 	email = strings.ToLower(strings.TrimSpace(email))
@@ -350,15 +425,21 @@ func (s *server) resetSecondFactor(ctx context.Context, email string) (User, err
 	})
 	if err == nil {
 		s.revoked(u.ID)
+		s.notifyAccount(u, noticeOperatorReset)
 	}
 	return u, err
 }
 
-// handleResetSecondFactor takes {"email"}, for an operator: it removes every second
-// factor and recovery code of that account (resetSecondFactor).
+// handleResetSecondFactor takes {"email"}, for an operator who signed in recently
+// (needRecent): it removes every second factor and recovery code of that account
+// (resetSecondFactor).
 func (s *server) handleResetSecondFactor(w http.ResponseWriter, r *http.Request) {
 	var req struct{ Email string }
+	p, _ := principalFrom(r.Context())
 	err := s.needOperator(r.Context())
+	if err == nil {
+		err = needRecent(p, time.Now())
+	}
 	if err == nil {
 		err = decodeJSON(r, &req)
 	}
@@ -371,5 +452,6 @@ func (s *server) handleResetSecondFactor(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	auditNote(r.Context(), "account", u.Email)
-	writeJSON(w, http.StatusOK, map[string]string{"status": "removed every second factor of " + u.Email + "; they set up a new one at their next sign-in"})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "removed every second factor of " + u.Email +
+		"; they were emailed, and set up a new one at their next sign-in, with a code we email them"})
 }

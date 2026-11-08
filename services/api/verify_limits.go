@@ -4,6 +4,14 @@
 // from the stored links), and each client (clientKey) may ask for at most
 // verifyMailsPerIP an hour, and its network (networkKey) four times that (counted in
 // memory). A signup that would go over is refused before the account exists.
+//
+// Someone signing up look-alike addresses (a+1@, a.b@...) could use up a mailbox's
+// share and keep its owner's account from getting its link. So each account also has
+// a share of its own, the same size, which no other account uses up, and the mailbox's
+// oldest unconfirmed account may always use its own share, even once the mailbox's is
+// gone (verifyCounts.allow). An owner who signed up first is never kept waiting; one
+// who signed up after a look-alike gets that account's links, and opening one recovers
+// it for them (verify.go). At most twice the mailbox's share goes to it a day.
 
 package main
 
@@ -36,12 +44,34 @@ func mayResend(lastHour, lastDay int) bool {
 	return lastHour < verifiesPerHour && lastDay < verifiesPerDay
 }
 
-// mayEmail checks the limits before a confirmation email goes to email, asked for from
-// ip, and counts it against ip's client (clientKey). One refused for the mailbox doesn't
-// count against ip. The mailbox's limit is checked again, atomically, when the link is
-// stored (recordVerification).
+// verifyCounts are the confirmation emails of the last hour and day to a mailbox, and
+// to one account of it, and whether that account is the mailbox's oldest unconfirmed
+// one. For an address with no account yet, the account's are zero.
+type verifyCounts struct {
+	MailboxHour, MailboxDay int
+	OwnHour, OwnDay         int
+	Oldest                  bool
+}
+
+// allow says whether another confirmation email may go out after c: within the
+// account's own share, and within the mailbox's unless the account is its oldest
+// unconfirmed one.
+func (c verifyCounts) allow() bool {
+	return mayResend(c.OwnHour, c.OwnDay) && (mayResend(c.MailboxHour, c.MailboxDay) || c.Oldest)
+}
+
+// mayEmail checks the limits before a confirmation email goes to email, an address
+// with no account yet (a sign-up), asked for from ip, and counts it against ip's client
+// (clientKey). One refused for the mailbox doesn't count against ip.
 func (s *server) mayEmail(ctx context.Context, ip, email string) error {
-	if err := checkVerifyCount(ctx, s.db, email); err != nil {
+	return s.mayEmailAccount(ctx, ip, email, "")
+}
+
+// mayEmailAccount is mayEmail for email, the address of account userID ("" for none
+// yet). The limits are checked again, atomically, when the link is stored
+// (recordVerification).
+func (s *server) mayEmailAccount(ctx context.Context, ip, email, userID string) error {
+	if err := checkVerifyCount(ctx, s.db, email, userID); err != nil {
 		return err
 	}
 	if !s.verifyMails.take(ip) {
@@ -50,30 +80,35 @@ func (s *server) mayEmail(ctx context.Context, ip, email string) error {
 	return nil
 }
 
-// checkVerifyCount refuses another confirmation email to email's mailbox if it had its
-// share in the last hour or day, counted through q.
-func checkVerifyCount(ctx context.Context, q querier, email string) error {
-	var lastHour, lastDay int
-	if err := q.QueryRow(ctx, `SELECT count(*) FILTER (WHERE created_at > now() - interval '1 hour'), count(*)
-		FROM email_verifications WHERE mailbox = $1 AND created_at > now() - interval '1 day'`, mailboxKey(email)).Scan(&lastHour, &lastDay); err != nil {
+// checkVerifyCount refuses another confirmation email to email, the address of
+// account userID ("" for none yet), unless verifyCounts.allow, counted through q.
+func checkVerifyCount(ctx context.Context, q querier, email, userID string) error {
+	var c verifyCounts
+	mailbox := mailboxKey(email)
+	err := q.QueryRow(ctx, `SELECT count(*) FILTER (WHERE created_at > now() - interval '1 hour'), count(*),
+		count(*) FILTER (WHERE user_id = $2 AND created_at > now() - interval '1 hour'), count(*) FILTER (WHERE user_id = $2),
+		COALESCE((SELECT id = $2 FROM users WHERE mailbox = $1 AND NOT email_verified ORDER BY created_at, id LIMIT 1), false)
+		FROM email_verifications WHERE mailbox = $1 AND created_at > now() - interval '1 day'`, mailbox, userID).
+		Scan(&c.MailboxHour, &c.MailboxDay, &c.OwnHour, &c.OwnDay, &c.Oldest)
+	if err != nil {
 		return err
 	}
-	if !mayResend(lastHour, lastDay) {
+	if !c.allow() {
 		return errVerifyThrottled
 	}
 	return nil
 }
 
 // recordVerification stores a confirmation link with token hash for u's address,
-// unless its mailbox had its share of them: the count and the insert hold the
-// mailbox's lock, so parallel requests can't all get under the limit.
+// unless that's over the limits (checkVerifyCount): the count and the insert hold the
+// mailbox's lock, so parallel requests can't all get under them.
 func (s *server) recordVerification(ctx context.Context, u User, hash string) error {
 	mailbox := mailboxKey(u.Email)
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		if err := lockMailKeys(ctx, tx, "verify:"+mailbox); err != nil {
 			return err
 		}
-		if err := checkVerifyCount(ctx, tx, u.Email); err != nil {
+		if err := checkVerifyCount(ctx, tx, u.Email, u.ID); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO email_verifications (token_hash, user_id, email, expires_at, mailbox) VALUES ($1, $2, $3, $4, $5)`,

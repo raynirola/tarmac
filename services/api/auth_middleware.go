@@ -25,6 +25,7 @@ var publicRoutes = map[string]bool{
 	"POST /v1/auth/verify": true, "GET /verify/{token}": true, "POST /verify/{token}": true,
 	// Finishing a sign-in with its second factor (api_2fa.go, cli_approval.go, passkeys.go).
 	"POST /v1/auth/login/second-factor": true, "POST /v1/auth/login/enroll": true, "POST /v1/auth/login/enroll/confirm": true,
+	"POST /v1/auth/login/enroll/email": true, "POST /v1/auth/login/enroll/email/send": true,
 	"POST /v1/auth/cli": true, "POST /v1/auth/cli/poll": true,
 	"POST /login/passkey/options": true, "POST /login/passkey": true, "GET /assets/passkey.js": true,
 }

@@ -1,7 +1,7 @@
 // Tests of two-factor sign-in against a real Postgres, through the router, skipped
-// without one (see authz_db_test.go): enrolling an authenticator app through the API,
-// codes used once, recovery codes, the dashboard's pending sign-in, the last factor,
-// and an operator's reset.
+// without one (see authz_db_test.go): enrolling an authenticator app through the API
+// after the emailed code, codes used once, recovery codes, the dashboard's pending
+// sign-in, the last factor, and an operator's reset.
 
 package main
 
@@ -79,6 +79,7 @@ func (c *twoFactorClient) json(w *httptest.ResponseRecorder) map[string]any {
 func TestTwoFactorSignInDB(t *testing.T) {
 	s := testServer(t)
 	s.logins = &loginLimiter{fails: map[string][]time.Time{}}
+	mail := catchMail(s)
 	ctx := context.Background()
 	const pw = "correct horse battery"
 	ann, err := s.createUser(ctx, newAccount{Email: "ann@example.com", Name: "Ann", Password: pw, Verified: true})
@@ -88,13 +89,24 @@ func TestTwoFactorSignInDB(t *testing.T) {
 	c := newTwoFactorClient(t, s)
 	creds := map[string]string{"email": ann.Email, "password": pw}
 
-	// No factor yet: the password gets a challenge to enroll with, not a token.
+	// No factor yet: the password gets a challenge to enroll with, not a token, and a
+	// code goes to the address; enrolling takes it.
 	w := c.do("POST", "/v1/auth/login", creds, "")
 	step := c.json(w)
-	if w.Code != http.StatusForbidden || step["enrollment_required"] != true || step["token"] != nil {
+	if w.Code != http.StatusForbidden || step["enrollment_required"] != true || step["email_code_sent"] != true || step["token"] != nil {
 		t.Fatalf("login without a factor: %d %v", w.Code, step)
 	}
 	challenge := step["challenge"].(string)
+	if w := c.do("POST", "/v1/auth/login/enroll", map[string]string{"challenge": challenge}, ""); w.Code != http.StatusForbidden {
+		t.Fatalf("enrolled on the password alone: %d %s", w.Code, w.Body)
+	}
+	if w := c.do("POST", "/v1/auth/login/enroll/email", map[string]string{"challenge": challenge, "code": "0000 0000"}, ""); w.Code != http.StatusUnauthorized {
+		t.Errorf("a wrong emailed code: %d", w.Code)
+	}
+	emailed := mail.last(t, ann.Email, emailCodePattern)
+	if w := c.do("POST", "/v1/auth/login/enroll/email", map[string]string{"challenge": challenge, "code": emailed}, ""); w.Code != http.StatusOK {
+		t.Fatalf("the emailed code: %d %s", w.Code, w.Body)
+	}
 	setup := c.json(c.do("POST", "/v1/auth/login/enroll", map[string]string{"challenge": challenge}, ""))
 	secret, err := totpEncoding.DecodeString(setup["secret"].(string))
 	if err != nil {
@@ -111,6 +123,9 @@ func TestTwoFactorSignInDB(t *testing.T) {
 	codes, _ := done["recovery_codes"].([]any)
 	if token == "" || len(codes) != 10 {
 		t.Fatalf("enrolling: %v", done)
+	}
+	if !mail.got(ann.Email, "Two-factor authentication is on for your tarmac account") {
+		t.Errorf("the owner wasn't told: %v", mail.subjects(ann.Email))
 	}
 	if w := c.do("GET", "/v1/me", nil, token); w.Code != http.StatusOK {
 		t.Errorf("the new token: %d", w.Code)
@@ -142,6 +157,9 @@ func TestTwoFactorSignInDB(t *testing.T) {
 	finish = map[string]string{"challenge": step["challenge"].(string), "code": strings.ToUpper(codes[0].(string))}
 	if done := c.json(c.do("POST", "/v1/auth/login/second-factor", finish, "")); done["token"] == nil {
 		t.Errorf("a recovery code: %v", done)
+	}
+	if !mail.got(ann.Email, "A recovery code was used on your tarmac account") {
+		t.Errorf("the owner wasn't told of the recovery code: %v", mail.subjects(ann.Email))
 	}
 	step = c.json(c.do("POST", "/v1/auth/login", creds, ""))
 	finish["challenge"] = step["challenge"].(string)
@@ -179,14 +197,18 @@ func TestTwoFactorSignInDB(t *testing.T) {
 	if _, err := s.resetSecondFactor(ctx, "ANN@example.com"); err != nil {
 		t.Fatal(err)
 	}
+	if !mail.got(ann.Email, "Your tarmac two-factor authentication was reset") {
+		t.Errorf("the owner wasn't told of the reset: %v", mail.subjects(ann.Email))
+	}
 	if f, _ := s.factorsOf(ctx, ann.ID); f.count() != 0 || f.RecoveryLeft != 0 {
 		t.Errorf("after the reset: %+v", f)
 	}
 	if w := c.do("GET", "/v1/me", nil, token); w.Code != http.StatusUnauthorized {
 		t.Errorf("a token after the reset: %d", w.Code)
 	}
-	if w := c.do("POST", "/v1/auth/login", creds, ""); w.Code != http.StatusForbidden || c.json(w)["enrollment_required"] != true {
-		t.Errorf("signing in after the reset enrolls again: %d", w.Code)
+	w = c.do("POST", "/v1/auth/login", creds, "")
+	if step := c.json(w); w.Code != http.StatusForbidden || step["enrollment_required"] != true || step["email_code_sent"] != true {
+		t.Errorf("signing in after the reset enrolls again, after an emailed code: %d %v", w.Code, step)
 	}
 }
 
@@ -232,10 +254,10 @@ func TestPasskeyStorageDB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.savePasskey(ctx, ann, "tarmac.localhost", " Laptop ", cred); err != nil {
+	if err := s.savePasskey(ctx, ann, "tarmac.localhost", " Laptop ", cred, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.savePasskey(ctx, ann, "tarmac.localhost", "again", cred); statusOf(err) != http.StatusConflict {
+	if err := s.savePasskey(ctx, ann, "tarmac.localhost", "again", cred, nil); statusOf(err) != http.StatusConflict {
 		t.Errorf("the same passkey twice: %v", err)
 	}
 	signIn := func(rpID string) (passkeyUser, error) {
@@ -272,7 +294,7 @@ func TestPasskeyStorageDB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.confirmTOTP(ctx, ann, id, totpCode(secret, totpStep(time.Now()))); err != nil {
+	if _, err := s.confirmTOTP(ctx, ann, id, totpCode(secret, totpStep(time.Now())), nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.removeFactor(ctx, ann, "passkey", f.Passkeys[0].ID, ""); err != nil {
@@ -283,12 +305,14 @@ func TestPasskeyStorageDB(t *testing.T) {
 	}
 }
 
-// TestDashboardEnrollDB checks a new account's way in on the dashboard: signing up
-// leads to enrollment, the authenticator app's setup shows its QR code and key, a code
-// confirms it and shows the recovery codes, and only then does the browser get a
-// session.
+// TestDashboardEnrollDB checks a new account's way in on the dashboard: signing up (as
+// the install's first account, confirmed from the start) leads to enrollment, which
+// first takes the code emailed to the address; the authenticator app's setup shows its
+// QR code and key, a code confirms it and shows the recovery codes, and only then does
+// the browser get a session.
 func TestDashboardEnrollDB(t *testing.T) {
 	s := testServer(t)
+	mail := catchMail(s)
 	c := newTwoFactorClient(t, s)
 	w := c.do("POST", "/signup", map[string]string{"email": "ann@example.com", "password": "correct horse battery"}, "")
 	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/login/enroll" || c.cookies[sessionCookie] != "" {
@@ -299,6 +323,22 @@ func TestDashboardEnrollDB(t *testing.T) {
 	}
 	if w := c.do("POST", "/login/finish", nil, ""); w.Code == http.StatusSeeOther {
 		t.Error("finished signing in without enrolling")
+	}
+	if w := c.do("GET", "/login/enroll", nil, ""); !strings.Contains(w.Body.String(), "We emailed a code to ann@example.com") {
+		t.Fatalf("enrollment doesn't ask for the emailed code: %d", w.Code)
+	}
+	if w := c.do("POST", "/login/enroll/totp", nil, ""); w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/login/enroll" {
+		t.Fatalf("set up an app before the emailed code: %d to %q", w.Code, w.Header().Get("Location"))
+	}
+	if w := c.do("POST", "/login/enroll/passkey/options", nil, ""); w.Code != http.StatusForbidden {
+		t.Errorf("began a passkey before the emailed code: %d", w.Code)
+	}
+	if w := c.do("POST", "/login/enroll/email", map[string]string{"code": "0000 0000"}, ""); w.Code != http.StatusUnauthorized {
+		t.Errorf("a wrong emailed code: %d", w.Code)
+	}
+	w = c.do("POST", "/login/enroll/email", map[string]string{"code": mail.last(t, "ann@example.com", emailCodePattern)}, "")
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/login/enroll" {
+		t.Fatalf("the emailed code: %d to %q", w.Code, w.Header().Get("Location"))
 	}
 	w = c.do("POST", "/login/enroll/totp", nil, "")
 	body := w.Body.String()

@@ -57,8 +57,10 @@ var throttledRoutes = map[string]bool{
 	"POST /login": true, "POST /signup": true, "POST /forgot": true, "POST /reset/{token}": true,
 	"POST /verify/{token}": true, "POST /invite/{token}": true, "POST /account/password": true,
 	"POST /v1/auth/login/second-factor": true, "POST /v1/auth/login/enroll": true, "POST /v1/auth/login/enroll/confirm": true,
+	"POST /v1/auth/login/enroll/email": true, "POST /v1/auth/login/enroll/email/send": true,
 	"POST /v1/auth/cli": true, "POST /login/2fa": true, "POST /login/enroll/totp/confirm": true,
 	"POST /login/passkey/options": true, "POST /login/passkey": true, "POST /account/confirm": true,
+	"POST /login/enroll/email": true, "POST /login/enroll/resend": true, "POST /cli/approve": true,
 }
 
 // bcryptCost is the cost passwords are hashed at.

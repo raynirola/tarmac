@@ -4,11 +4,14 @@
 // session cookie) that reaches only the second-factor and enrollment pages and signing
 // out (pendingRoutes); for the API and CLI it's a challenge to answer with a code. Once
 // the second factor is presented (or a first one enrolled, and its recovery codes seen)
-// the pending sign-in is used up and a full session or token is made in its place.
+// the pending sign-in is used up and a full session or token is made in its place. An
+// account with no factor yet proves it has its address in the sign-in before it enrolls
+// one (email_codes.go): starting such a sign-in emails it a code.
 //
 // A pending sign-in lasts pendingLifetime and allows maxSecondFactorFailures wrong codes;
 // signing out everywhere ends it (signOutEverywhere), and it's only made while the
-// account is at the credentials epoch it was read at, like any credential.
+// account is at the credentials epoch it was read at, like any credential. Expired ones
+// are reaped (reapSignIns), with what's left of sign-ins that never finished.
 
 package main
 
@@ -46,6 +49,7 @@ var pendingRoutes = map[string]bool{
 	"POST /login/enroll/totp": true, "POST /login/enroll/totp/confirm": true,
 	"POST /login/enroll/passkey/options": true, "POST /login/enroll/passkey": true,
 	"POST /login/enroll/codes": true, "POST /login/finish": true, "POST /logout": true,
+	"POST /login/enroll/email": true, "POST /login/enroll/resend": true,
 }
 
 // pendingGate decides where a dashboard request for route pattern, signed in with c,
@@ -64,14 +68,15 @@ func pendingGate(pattern string, c credential) (to string, redirect bool) {
 
 // pendingSignIn is a sign-in waiting for its second factor: its stored hash, its user
 // (at the epoch read with it), its kind, the first factor it started with, where the
-// browser goes after, whether a first factor was just enrolled in it, and the wrong
-// codes so far.
+// browser goes after, whether it proved its account's address (for enrolling a first
+// factor), whether a first factor was just enrolled in it, and the wrong codes so far.
 type pendingSignIn struct {
 	Hash        string
 	User        User
 	Kind        string
 	FirstFactor string
 	Next        string
+	EmailProved bool
 	Enrolled    bool
 	Failures    int
 }
@@ -79,25 +84,30 @@ type pendingSignIn struct {
 // insertPending stores a pending sign-in for u, if u is still at the epoch it was read
 // at (credentials.go).
 func insertPending(ctx context.Context, db querier, u User, p pendingSignIn, expires time.Time) error {
-	tag, err := db.Exec(ctx, `INSERT INTO pending_sign_ins (token_hash, user_id, kind, first_factor, next, expires_at)
-		SELECT $1, id, $3, $4, $5, $6 FROM users WHERE id = $2 AND credentials_epoch = $7 FOR SHARE`,
-		p.Hash, u.ID, p.Kind, p.FirstFactor, p.Next, expires, u.Epoch)
+	tag, err := db.Exec(ctx, `INSERT INTO pending_sign_ins (token_hash, user_id, kind, first_factor, next, email_proved, expires_at)
+		SELECT $1, id, $3, $4, $5, $6, $7 FROM users WHERE id = $2 AND credentials_epoch = $8 FOR SHARE`,
+		p.Hash, u.ID, p.Kind, p.FirstFactor, p.Next, p.EmailProved, expires, u.Epoch)
 	return credentialWritten(tag, err)
 }
 
 // startPending starts a pending sign-in for u in the browser r came from, after first
-// factor first, and sets its cookie on w, ending any session the browser had. It
-// returns the page to send the browser to:
-// the second-factor page, or enrollment for an account with no factor yet. Nobody
-// signs in where sessions aren't accepted (sessionScope).
-func (s *server) startPending(w http.ResponseWriter, r *http.Request, u User, first, next string) (string, error) {
+// factor first, and sets its cookie on w, ending any session the browser had. proved
+// says the request itself proved u's address (it came with a link emailed there). It
+// returns the page to send the browser to: the second-factor page, or enrollment for an
+// account with no factor yet, which is emailed a code to prove its address with unless
+// proved. Nobody signs in where sessions aren't accepted (sessionScope).
+func (s *server) startPending(w http.ResponseWriter, r *http.Request, u User, first, next string, proved bool) (string, error) {
 	scope, ok := sessionScope(r)
 	if !ok {
 		return "", badRequestf("sign in at %s", s.dashboardURL)
 	}
 	token, _ := newSecret("tmp_")
-	p := pendingSignIn{Hash: hashSecret(boundSession(scope, token)), Kind: pendingSession, FirstFactor: first, Next: safeNext(next)}
+	p := pendingSignIn{Hash: hashSecret(boundSession(scope, token)), User: u, Kind: pendingSession, FirstFactor: first,
+		Next: safeNext(next), EmailProved: proved && u.EmailVerified}
 	if err := insertPending(r.Context(), s.db, u, p, time.Now().Add(pendingLifetime)); err != nil {
+		return "", err
+	}
+	if err := s.offerEmailCode(r.Context(), p); err != nil {
 		return "", err
 	}
 	setCookie(w, r, &http.Cookie{Name: pendingCookie, Value: token, HttpOnly: true, SameSite: http.SameSiteLaxMode,
@@ -124,16 +134,17 @@ func (s *server) secondFactorPage(ctx context.Context, userID string) (string, e
 }
 
 // newChallenge starts a pending API sign-in for u after first factor first, and
-// returns the challenge to answer and when it expires.
-func (s *server) newChallenge(ctx context.Context, u User, first string) (string, time.Time, error) {
+// returns it (its challenge is the secret, only returned here) and when it expires.
+func (s *server) newChallenge(ctx context.Context, u User, first string) (pendingSignIn, string, time.Time, error) {
 	token, hash := newSecret(signInChallengePrefix)
 	expires := time.Now().Add(pendingLifetime)
-	err := insertPending(ctx, s.db, u, pendingSignIn{Hash: hash, Kind: pendingAPI, FirstFactor: first, Next: "/"}, expires)
-	return token, expires, err
+	p := pendingSignIn{Hash: hash, User: u, Kind: pendingAPI, FirstFactor: first, Next: "/"}
+	err := insertPending(ctx, s.db, u, p, expires)
+	return p, token, expires, err
 }
 
 // pendingSQL finds an unexpired pending sign-in of a kind by its hash, with its user.
-const pendingSQL = `SELECT p.token_hash, p.kind, p.first_factor, p.next, p.enrolled, p.failures, ` + userColumnsU + `
+const pendingSQL = `SELECT p.token_hash, p.kind, p.first_factor, p.next, p.email_proved, p.enrolled, p.failures, ` + userColumnsU + `
 	FROM pending_sign_ins p JOIN users u ON u.id = p.user_id
 	WHERE p.token_hash = $1 AND p.kind = $2 AND p.expires_at > now()`
 
@@ -141,7 +152,7 @@ const pendingSQL = `SELECT p.token_hash, p.kind, p.first_factor, p.next, p.enrol
 func (s *server) pendingByHash(ctx context.Context, hash, kind string) (pendingSignIn, error) {
 	var p pendingSignIn
 	err := s.db.QueryRow(ctx, pendingSQL, hash, kind).
-		Scan(append([]any{&p.Hash, &p.Kind, &p.FirstFactor, &p.Next, &p.Enrolled, &p.Failures}, scanUser(&p.User)...)...)
+		Scan(append([]any{&p.Hash, &p.Kind, &p.FirstFactor, &p.Next, &p.EmailProved, &p.Enrolled, &p.Failures}, scanUser(&p.User)...)...)
 	return p, notFound(err)
 }
 
@@ -224,6 +235,24 @@ func (s *server) takePending(ctx context.Context, p pendingSignIn) error {
 		return errChallengeGone
 	}
 	return err
+}
+
+// reapSignIns deletes what sign-ins leave behind once it's no use: expired pending
+// sign-ins, emailed codes and authenticator apps never confirmed after a day, and
+// expired CLI approvals and passkey ceremonies.
+func reapSignIns(ctx context.Context, db querier) error {
+	for _, q := range []string{
+		`DELETE FROM pending_sign_ins WHERE expires_at < now()`,
+		`DELETE FROM email_codes WHERE created_at < now() - interval '1 day'`,
+		`DELETE FROM totp_devices WHERE confirmed_at IS NULL AND created_at < now() - interval '1 day'`,
+		`DELETE FROM cli_approvals WHERE expires_at < now()`,
+		`DELETE FROM passkey_ceremonies WHERE expires_at < now()`,
+	} {
+		if _, err := db.Exec(ctx, q); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // endPending removes the browser's pending sign-in, if any, and its cookie.

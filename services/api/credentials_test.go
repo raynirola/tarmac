@@ -194,7 +194,7 @@ func TestRecoverAccount(t *testing.T) {
 		// No workspace is made here, where a request already under way could reach it:
 		// the owner makes one when they next sign in.
 		want := []string{"UPDATE users SET password_hash", "UPDATE password_resets", "DELETE FROM user_identities", "UPDATE user_identities SET confirmed = false",
-			"DELETE FROM totp_devices", "DELETE FROM passkeys", "DELETE FROM recovery_codes", "WITH left_ws",
+			"DELETE FROM totp_devices", "DELETE FROM passkeys", "DELETE FROM recovery_codes", "UPDATE users SET second_factor_failures", "WITH left_ws",
 			"UPDATE users SET credentials_epoch", "DELETE FROM sessions", "DELETE FROM pending_sign_ins", "DELETE FROM api_tokens"}
 		if len(db.sql) != len(want) {
 			t.Errorf("%s: statements %q, want %q", c.name, db.sql, want)

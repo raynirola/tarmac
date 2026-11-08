@@ -4,7 +4,9 @@
 // E2E_PASSWORD are set: the password, then a code from the account's authenticator app,
 // generated here from E2E_TOTP_SECRET. An account with no second factor yet (one this
 // signs up on a fresh dev platform, say) enrolls an authenticator app through the API,
-// and the run logs its key, to set as E2E_TOTP_SECRET for the next run.
+// after proving its address with the code emailed to it, or with its confirmation link
+// if it isn't confirmed yet, both read from Mailpit (mailpit_test.go); the run logs the
+// app's key, to set as E2E_TOTP_SECRET for the next run.
 
 package e2e
 
@@ -58,11 +60,13 @@ func signInToken(t *testing.T) string {
 }
 
 // signInAnswer is what the sign-in endpoints answer, all in one: a challenge (with
-// whether the account must enroll first), or a token.
+// whether the account must enroll first, and how it proves its address), or a token.
 type signInAnswer struct {
 	Error              string `json:"error"`
 	Challenge          string `json:"challenge"`
 	EnrollmentRequired bool   `json:"enrollment_required"`
+	EmailCodeSent      bool   `json:"email_code_sent"`
+	EmailUnconfirmed   bool   `json:"email_unconfirmed"`
 	Token              string `json:"token"`
 }
 
@@ -88,6 +92,7 @@ func post(path string, body, out any) (int, error) {
 func signIn(t *testing.T) (string, error) {
 	creds := map[string]string{"email": os.Getenv("E2E_EMAIL"), "password": os.Getenv("E2E_PASSWORD")}
 	var a signInAnswer
+	started := time.Now().Add(-5 * time.Second) // Mailpit's clock may differ a little
 	status, err := post("/v1/auth/login", creds, &a)
 	if status == http.StatusUnauthorized {
 		status, err = post("/v1/auth/signup", creds, &a)
@@ -99,6 +104,9 @@ func signIn(t *testing.T) (string, error) {
 		return "", fmt.Errorf("sign-in refused (%d): %s", status, a.Error)
 	}
 	if a.EnrollmentRequired {
+		if err := proveAddress(a, creds["email"], started); err != nil {
+			return "", err
+		}
 		return enroll(t, a.Challenge)
 	}
 	key := os.Getenv("E2E_TOTP_SECRET")
@@ -110,6 +118,31 @@ func signIn(t *testing.T) (string, error) {
 		status, err := post("/v1/auth/login/second-factor", map[string]string{"challenge": a.Challenge, "code": code, "token_name": "e2e"}, &done)
 		return status, done, err
 	})
+}
+
+// proveAddress proves that the account signing in with a, which has no second factor
+// yet, has its address, email: with the confirmation link sent to it since since, if
+// it isn't confirmed yet, or with the code emailed for this sign-in.
+func proveAddress(a signInAnswer, email string, since time.Time) error {
+	var ok map[string]any
+	if a.EmailUnconfirmed {
+		link, err := fromMail(email, verifyLinkPattern, since)
+		if err == nil {
+			_, err = post("/v1/auth/verify", map[string]string{"token": link, "challenge": a.Challenge}, &ok)
+		}
+		return err
+	}
+	if !a.EmailCodeSent {
+		since = time.Now().Add(-5 * time.Second)
+		if _, err := post("/v1/auth/login/enroll/email/send", map[string]string{"challenge": a.Challenge}, &ok); err != nil {
+			return err
+		}
+	}
+	code, err := fromMail(email, emailCodePattern, since)
+	if err == nil {
+		_, err = post("/v1/auth/login/enroll/email", map[string]string{"challenge": a.Challenge, "code": code}, &ok)
+	}
+	return err
 }
 
 // enroll sets up an authenticator app for the account signing in with challenge,

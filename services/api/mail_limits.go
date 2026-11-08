@@ -6,8 +6,10 @@
 // rows each email leaves (confirmation links, reset links, invitations), each stored
 // with its mailbox, read and written in one transaction that holds an advisory lock on
 // every key it counts by, so parallel requests can't all slip under a limit. Limits on
-// confirmation emails are in verify_limits.go. No other email goes to an address:
-// notifications go to webhooks and Slack.
+// confirmation emails are in verify_limits.go. Otherwise email goes only to an
+// account's own confirmed address: codes that prove it (limited per mailbox,
+// email_codes.go) and security notices (limited per account, mail_account.go).
+// Workspace notifications go to webhooks and Slack.
 
 package main
 

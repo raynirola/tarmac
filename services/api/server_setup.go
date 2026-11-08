@@ -36,6 +36,7 @@ type server struct {
 	store           objectStore
 	logins          *loginLimiter
 	authLimits      *authLimits    // attempts per client address and per account (auth_limits.go)
+	notices         *tokenBuckets  // security notices emailed per account (mail_account.go)
 	verifyMails     *windowLimiter // confirmation emails asked for, per client network
 	otherMails      *windowLimiter // invitation and reset emails asked for, per client network
 	invites         inviteLimits   // invitation emails per inviter and per workspace
@@ -45,8 +46,6 @@ type server struct {
 	github          *githubApp    // nil unless the GitHub App is configured
 	oauthStates     sync.Map      // nonce → oauthState, deviceSession or identityConfirmation, for GitHub flows
 	relyingParties  sync.Map      // "rpID origin" → *webauthn.WebAuthn (passkeys.go)
-	ceremonies      ceremonyStore // passkey ceremonies between their two requests
-	cliApprovals    cliApprovals  // CLI sign-ins approved in the browser (cli_approval.go)
 	recoveries      sync.Map      // service ID → recovery: databases being restored to a point in time
 	hub             *streamHub    // WebSocket subscribers (realtime.go)
 	live            *liveRegistry // open streams, terminals, shells and tunnels (live.go)
@@ -115,6 +114,7 @@ func newServer(db *pgxpool.Pool, nc *nats.Conn, routes jetstream.KeyValue) *serv
 		logins:       &loginLimiter{fails: map[string][]time.Time{}},
 		verifyMails:  newWindowLimiter(verifyMailsPerIP, time.Hour),
 		authLimits:   newAuthLimits(),
+		notices:      newNoticeLimits(),
 		otherMails:   newWindowLimiter(otherMailsPerIP, time.Hour),
 		mail:         newMailer(),
 		hub:          &streamHub{topics: map[string]map[*streamClient]bool{}},

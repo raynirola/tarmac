@@ -257,7 +257,9 @@ CREATE TABLE alert_events (
 -- it's signed out everywhere; credentials are only made for the epoch read when the
 -- request was authenticated (credentials.go). Operators see and manage the nodes.
 -- recoverable marks an unconfirmed password sign-up, which a reset or confirmation link
--- may take back from whoever made it.
+-- may take back from whoever made it. second_factor_failures counts wrong second-factor
+-- codes in a row, from every sign-in, and second_factor_locked_until refuses codes for a
+-- while after many (second_factor_lockout.go); a right code clears both.
 CREATE TABLE users (
 	id                 text PRIMARY KEY,
 	email              text NOT NULL UNIQUE, -- stored lowercase
@@ -269,6 +271,8 @@ CREATE TABLE users (
 	creates_workspaces boolean NOT NULL DEFAULT false, -- may create workspaces when sign-ups are by invitation only
 	recoverable        boolean NOT NULL DEFAULT false,
 	credentials_epoch  bigint NOT NULL DEFAULT 0,
+	second_factor_failures     integer NOT NULL DEFAULT 0,
+	second_factor_locked_until timestamptz,
 	created_at         timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX users_mailbox_idx ON users (mailbox, created_at DESC);
@@ -291,27 +295,85 @@ CREATE TABLE api_tokens ( -- CLI, CI
 	token_hash   text NOT NULL UNIQUE,
 	scope        text NOT NULL DEFAULT 'full' CHECK (scope IN ('full', 'read')), -- read: a viewer's reads, no changes
 	expires_at   timestamptz NOT NULL,
-	verified_at  timestamptz, -- none for tokens made by other tokens, or by approving a CLI sign-in
+	verified_at  timestamptz, -- none for tokens made by other tokens; a CLI sign-in approved in the browser has its approver's
 	created_at   timestamptz NOT NULL DEFAULT now(),
 	last_used_at timestamptz
 );
 
 -- Sign-ins waiting for their second factor (or for a first one to be enrolled): a
 -- dashboard browser's (kind session, its cookie's hash bound to the host like a
--- session's) or an API challenge's (kind api). enrolled says a factor was just enrolled
--- in it, so it only waits for its recovery codes to be seen.
+-- session's) or an API challenge's (kind api). email_proved says its account proved it
+-- has its address (a code emailed to it, or a link from it) in this sign-in, which
+-- enrolling a first factor takes; enrolled says a factor was just enrolled in it, so it
+-- only waits for its recovery codes to be seen.
 CREATE TABLE pending_sign_ins (
 	token_hash   text PRIMARY KEY,
 	user_id      text NOT NULL REFERENCES users (id) ON DELETE CASCADE,
 	kind         text NOT NULL,
 	first_factor text NOT NULL, -- password or github
 	next         text NOT NULL DEFAULT '/',
+	email_proved boolean NOT NULL DEFAULT false,
 	enrolled     boolean NOT NULL DEFAULT false,
 	failures     integer NOT NULL DEFAULT 0,
 	created_at   timestamptz NOT NULL DEFAULT now(),
 	expires_at   timestamptz NOT NULL
 );
 CREATE INDEX pending_sign_ins_user ON pending_sign_ins (user_id);
+CREATE INDEX pending_sign_ins_expires ON pending_sign_ins (expires_at);
+
+-- Codes emailed to an account's confirmed address before it enrolls its first second
+-- factor (email_codes.go), as SHA-256 hashes. Each is for one pending sign-in
+-- (pending_hash), works once, until it expires, and allows a few wrong tries. Rows
+-- outlive their sign-in, so the limit on how many go to a mailbox counts them; they're
+-- reaped after a day.
+CREATE TABLE email_codes (
+	id           text PRIMARY KEY,
+	pending_hash text NOT NULL,
+	user_id      text NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+	mailbox      text NOT NULL,
+	code_hash    text NOT NULL,
+	failures     integer NOT NULL DEFAULT 0,
+	created_at   timestamptz NOT NULL DEFAULT now(),
+	expires_at   timestamptz NOT NULL,
+	used_at      timestamptz
+);
+CREATE INDEX email_codes_pending ON email_codes (pending_hash, created_at DESC);
+CREATE INDEX email_codes_mailbox ON email_codes (mailbox, created_at DESC);
+
+-- CLI sign-ins waiting for approval in the browser (cli_approval.go): the poll handle's
+-- hash, the short code to type, who asked (their client and network as the limits count
+-- them, their address and user agent, to show whoever approves), and, once approved,
+-- the account, its credentials epoch and when it last proved both factors.
+CREATE TABLE cli_approvals (
+	handle_hash  text PRIMARY KEY,
+	code         text NOT NULL UNIQUE,
+	client       text NOT NULL,
+	network      text NOT NULL,
+	ip           text NOT NULL,
+	user_agent   text NOT NULL DEFAULT '',
+	created_at   timestamptz NOT NULL DEFAULT now(),
+	expires_at   timestamptz NOT NULL,
+	next_poll_at timestamptz NOT NULL DEFAULT now(),
+	approved_by  text REFERENCES users (id) ON DELETE CASCADE,
+	approved_epoch       bigint,
+	approved_verified_at timestamptz
+);
+CREATE INDEX cli_approvals_client ON cli_approvals (client, expires_at);
+CREATE INDEX cli_approvals_network ON cli_approvals (network, expires_at);
+
+-- Passkey ceremonies between their two requests (passkeys.go): the ID's hash, what it's
+-- for, whose it is (a registration's account, or ''), the relying party, WebAuthn's
+-- session data, and the client that began it, which a limit counts by.
+CREATE TABLE passkey_ceremonies (
+	id_hash    text PRIMARY KEY,
+	purpose    text NOT NULL,
+	user_id    text NOT NULL DEFAULT '',
+	rp_id      text NOT NULL,
+	data       jsonb NOT NULL,
+	client     text NOT NULL,
+	expires_at timestamptz NOT NULL
+);
+CREATE INDEX passkey_ceremonies_client ON passkey_ceremonies (client, expires_at);
 
 -- Authenticator apps. One counts once its first code is entered (confirmed_at);
 -- last_step is the latest 30-second step a code was used for, so none is used twice.

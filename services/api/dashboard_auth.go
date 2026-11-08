@@ -142,7 +142,7 @@ func (s *server) actionLogin(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusUnauthorized, "Wrong email or password.")
 		return
 	}
-	to, err := s.startPending(w, r, u, viaPassword, next)
+	to, err := s.startPending(w, r, u, viaPassword, next, false)
 	if err != nil {
 		pageErr(w, err)
 		return
@@ -181,7 +181,7 @@ func (s *server) actionSignup(w http.ResponseWriter, r *http.Request) {
 	if invite != "" {
 		next = "/invite/" + url.PathEscape(invite)
 	}
-	to, err := s.startPending(w, r, u, viaPassword, next)
+	to, err := s.startPending(w, r, u, viaPassword, next, false)
 	if err != nil {
 		pageErr(w, err)
 		return
@@ -230,11 +230,11 @@ func (s *server) pageReset(w http.ResponseWriter, r *http.Request) {
 	render(w, resetPage, map[string]any{"Title": "Choose a new password", "Token": r.PathValue("token"), "Email": u.Email})
 }
 
-// actionReset sets a new password from a reset link and goes on to sign in: the reset
-// is only the first factor, so the browser goes to the second (or, for a recovered
-// account, whose factors went with it, to enrolling one). A password that's refused
-// shows the form again with the reason; a reset that recovered the account says what
-// that changed, as confirming does.
+// actionReset sets a new password from a reset link and goes on to sign in: only the
+// first factor, so the browser goes to the second (or to enrolling one, with no emailed
+// code: the link came from the address). A refused password shows the form again with
+// the reason; a reset that recovered the account says what that changed, as confirming
+// does.
 func (s *server) actionReset(w http.ResponseWriter, r *http.Request) {
 	token := r.PathValue("token")
 	u, recovered, err := s.resetPassword(r.Context(), token, r.FormValue("password"))
@@ -249,7 +249,7 @@ func (s *server) actionReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auditAs(r, u, "", "account.password_reset", u.Email, http.StatusOK, resetDetails(recovered))
-	to, err := s.startPending(w, r, u, viaPassword, "/")
+	to, err := s.startPending(w, r, u, viaPassword, "/", true)
 	if err != nil {
 		pageErr(w, err)
 		return

@@ -1,10 +1,20 @@
 {{define "content"}}<div class="auth">
 <h1>Sign in the CLI</h1>
 {{if .Approved}}<p class="flash">Approved. Go back to your terminal.</p>
-{{else}}<p class="muted">Enter the code your terminal shows. Only approve a code you just asked for yourself: the CLI gets full access as {{.Email}}.</p>
+{{else if .Request}}<p class="err"><strong>Only approve a code you started yourself on your own computer.</strong> If someone sent you this code or a link to this page, don't approve it: they would get full access to your account.</p>
+<dl>
+  <dt>Code</dt><dd><code>{{.Request.Code}}</code></dd>
+  <dt>Asked for from</dt><dd><code>{{.Request.IP}}</code></dd>
+  <dt>Program</dt><dd>{{if .Request.UserAgent}}<code>{{.Request.UserAgent}}</code>{{else}}unknown{{end}}</dd>
+  <dt>When</dt><dd>{{.Request.Age}}</dd>
+</dl>
+<form method="post" action="/cli/approve"><input type="hidden" name="code" value="{{.Request.Code}}"><input type="hidden" name="approve" value="yes">
+  <button class="primary">Approve for {{.Email}}</button></form>
+<p class="muted"><a href="/cli/approve">That's not mine</a></p>
+{{else}}<p class="muted">Type the code your terminal shows. Only approve a code you started yourself on your own computer: the CLI gets full access as {{.Email}}.</p>
 {{if .Err}}<p class="err">{{.Err}}</p>{{end}}
 <form method="post" action="/cli/approve">
-  <label>Code<input name="code" value="{{.Code}}" placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" required autofocus></label>
-  <button class="primary">Approve</button>
+  <label>Code<input name="code" placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" required autofocus></label>
+  <button class="primary">Continue</button>
 </form>{{end}}
 </div>{{end}}

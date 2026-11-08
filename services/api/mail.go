@@ -1,6 +1,8 @@
-// Email: invitations, password resets and address confirmations. Mail goes to an SMTP server (SMTP_ADDR); in
-// development that's Mailpit from compose.yaml, which catches everything and shows it at
-// http://localhost:8025. SMTP_ADDR=off logs messages instead of sending them.
+// Email: invitations, password resets and address confirmations; the codes and notices
+// that protect an account are in mail_account.go. Mail goes to an SMTP server
+// (SMTP_ADDR); in development that's Mailpit from compose.yaml, which catches everything
+// and shows it at http://localhost:8025. SMTP_ADDR=off logs each message's recipient and
+// subject instead of sending it, never its body, with the links and codes in it.
 
 package main
 
@@ -22,6 +24,8 @@ type mailer struct {
 	from     mail.Address
 	username string
 	password string
+	// outbox, when set (by tests), gets every message instead of SMTP or the log.
+	outbox func(to, subject, body string)
 }
 
 // newMailer configures mail from SMTP_ADDR, SMTP_USERNAME, SMTP_PASSWORD and MAIL_FROM;
@@ -46,6 +50,10 @@ func (m mailer) send(to, subject, body string) error {
 		return fmt.Errorf("recipient %q: %w", to, err)
 	}
 	subject = strings.NewReplacer("\r", " ", "\n", " ").Replace(subject)
+	if m.outbox != nil {
+		m.outbox(rcpt.Address, subject, body)
+		return nil
+	}
 	if !m.enabled() {
 		slog.Info("email (SMTP_ADDR=off, not sent)", "to", rcpt.Address, "subject", subject)
 		return nil
@@ -64,8 +72,13 @@ func (m mailer) send(to, subject, body string) error {
 	return smtp.SendMail(m.addr, auth, m.from.Address, []string{rcpt.Address}, msg.Bytes())
 }
 
-// sendAsync sends in the background, logging failures; requests don't wait on SMTP.
+// sendAsync sends in the background, logging failures; requests don't wait on SMTP. A
+// test's outbox gets the message before sendAsync returns.
 func (m mailer) sendAsync(to, subject, body string) {
+	if m.outbox != nil {
+		m.send(to, subject, body)
+		return
+	}
 	go func() {
 		if err := m.send(to, subject, body); err != nil {
 			slog.Warn("sending email", "to", to, "subject", subject, "err", err)

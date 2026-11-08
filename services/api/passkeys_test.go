@@ -278,44 +278,25 @@ func TestWebAuthnRP(t *testing.T) {
 	}
 }
 
-// TestCeremonyStore checks that a ceremony is finished once, only for its purpose,
-// account and relying party, and not after it expires; and that it caps how many are
-// in progress.
-func TestCeremonyStore(t *testing.T) {
-	var cs ceremonyStore
+// TestCeremonyFits checks that a ceremony is finished only for its purpose, account and
+// relying party, and not after it expires; and that clients that can't be told apart
+// share a larger cap.
+func TestCeremonyFits(t *testing.T) {
 	now := time.Now()
-	data := webauthn.SessionData{Challenge: "c"}
-	id, err := cs.put(ceremony{purpose: ceremonyRegister, userID: "usr_1", rpID: "h", data: data}, now)
-	if err != nil {
-		t.Fatal(err)
+	c := ceremony{purpose: ceremonyRegister, userID: "usr_1", rpID: "h", expires: now.Add(ceremonyLifetime)}
+	if !c.fits(ceremonyRegister, "usr_1", "h", now) {
+		t.Error("its own purpose, account and host")
 	}
-	if _, err := cs.take(id, ceremonyLogin, "usr_1", "h", now); err != errCeremonyGone {
-		t.Errorf("another purpose: %v", err)
-	}
-	id, _ = cs.put(ceremony{purpose: ceremonyRegister, userID: "usr_1", rpID: "h", data: data}, now)
-	for name, c := range map[string][3]string{"another account": {ceremonyRegister, "usr_2", "h"}, "another host": {ceremonyRegister, "usr_1", "x"}} {
-		if _, err := cs.take(id, c[0], c[1], c[2], now); err != errCeremonyGone {
-			t.Errorf("%s: %v", name, err)
+	for name, f := range map[string][3]string{"another purpose": {ceremonyLogin, "usr_1", "h"},
+		"another account": {ceremonyRegister, "usr_2", "h"}, "another host": {ceremonyRegister, "usr_1", "x"}} {
+		if c.fits(f[0], f[1], f[2], now) {
+			t.Errorf("%s fits", name)
 		}
-		id, _ = cs.put(ceremony{purpose: ceremonyRegister, userID: "usr_1", rpID: "h", data: data}, now)
 	}
-	if got, err := cs.take(id, ceremonyRegister, "usr_1", "h", now); err != nil || got.Challenge != "c" {
-		t.Errorf("take: %v, %v", got, err)
+	if c.fits(ceremonyRegister, "usr_1", "h", now.Add(ceremonyLifetime+time.Second)) {
+		t.Error("an expired ceremony fits")
 	}
-	if _, err := cs.take(id, ceremonyRegister, "usr_1", "h", now); err != errCeremonyGone {
-		t.Errorf("taken twice: %v", err)
-	}
-	id, _ = cs.put(ceremony{purpose: ceremonyLogin, rpID: "h", data: data}, now)
-	if _, err := cs.take(id, ceremonyLogin, "", "h", now.Add(ceremonyLifetime+time.Second)); err != errCeremonyGone {
-		t.Errorf("expired: %v", err)
-	}
-	for range maxCeremonies {
-		cs.put(ceremony{purpose: ceremonyLogin}, now)
-	}
-	if _, err := cs.put(ceremony{purpose: ceremonyLogin}, now); err != errCeremoniesFull {
-		t.Errorf("over the cap: %v", err)
-	}
-	if _, err := cs.put(ceremony{purpose: ceremonyLogin}, now.Add(ceremonyLifetime+time.Second)); err != nil {
-		t.Errorf("expired ones should make room: %v", err)
+	if perClientCap("192.0.2.1", 5) != 5 || perClientCap("127.0.0.1", 5) != 50 {
+		t.Error("loopback shares ten clients' worth")
 	}
 }

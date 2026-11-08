@@ -143,6 +143,8 @@ func (s *server) apiAccountRoutes(rt *router) {
 	rt.HandleFunc("POST /v1/auth/login/second-factor", s.handleSecondFactor)
 	rt.HandleFunc("POST /v1/auth/login/enroll", s.handleEnrollTOTP)
 	rt.HandleFunc("POST /v1/auth/login/enroll/confirm", s.handleConfirmEnrollTOTP)
+	rt.HandleFunc("POST /v1/auth/login/enroll/email", s.handleEnrollEmail)
+	rt.HandleFunc("POST /v1/auth/login/enroll/email/send", s.handleSendEnrollEmail)
 	rt.HandleFunc("POST /v1/auth/cli", s.handleStartCLIApproval)
 	rt.HandleFunc("POST /v1/auth/cli/poll", s.handlePollCLIApproval)
 	rt.HandleFunc("POST /v1/operator/reset-2fa", s.handleResetSecondFactor)

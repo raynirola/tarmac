@@ -162,8 +162,13 @@ func TestMailboxVariantsUnderLoad(t *testing.T) {
 	parallel(20, func(i int) {
 		s.recordVerification(ctx, User{ID: users[i%len(users)], Email: variant(i)}, fmt.Sprintf("v%d-%s", i, newID()))
 	})
-	if n := count(t, db, `SELECT count(*) FROM email_verifications WHERE mailbox = 'victim@gmail.com'`); n != verifiesPerHour {
-		t.Errorf("%d confirmation links to one mailbox, want %d", n, verifiesPerHour)
+	// The mailbox's share, and its oldest unconfirmed account's own (verifyCounts.allow).
+	if n := count(t, db, `SELECT count(*) FROM email_verifications WHERE mailbox = 'victim@gmail.com'`); n < verifiesPerHour || n > 2*verifiesPerHour {
+		t.Errorf("%d confirmation links to one mailbox, want %d to %d", n, verifiesPerHour, 2*verifiesPerHour)
+	}
+	if n := count(t, db, `SELECT count(*) FROM email_verifications WHERE mailbox = 'victim@gmail.com'
+		AND user_id <> (SELECT id FROM users WHERE mailbox = 'victim@gmail.com' ORDER BY created_at, id LIMIT 1)`); n > verifiesPerHour {
+		t.Errorf("%d confirmation links to the mailbox's newer accounts, want at most %d", n, verifiesPerHour)
 	}
 	parallel(20, func(i int) {
 		s.recordReset(ctx, users[i%len(users)], "victim@gmail.com", fmt.Sprintf("r%d-%s", i, newID()))

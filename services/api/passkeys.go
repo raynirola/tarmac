@@ -7,8 +7,10 @@
 // one host only works there.
 //
 // A ceremony (making or using a passkey) is two requests: its options, then the
-// browser's answer. Between them its state is kept in memory, once, for
-// ceremonyLifetime. Each passkey's signature counter is kept; a counter that goes
+// browser's answer. Between them its state is kept in the database (so any API
+// process can finish it, and a restart doesn't lose it), once, for ceremonyLifetime;
+// each client may have maxCeremoniesPerClient in progress (ten times that for clients
+// that can't be told apart). Each passkey's signature counter is kept; a counter that goes
 // backwards means the passkey may have been copied, and its sign-in is refused.
 // WEBAUTHN_RP_NAME is the name browsers show (default "tarmac").
 
@@ -16,11 +18,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -28,10 +30,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Passkey ceremony settings: how long one may take, and the most in progress at once.
+// Passkey ceremony settings: how long one may take, and the most one client may have
+// in progress at once.
 const (
-	ceremonyLifetime = 5 * time.Minute
-	maxCeremonies    = 10000
+	ceremonyLifetime       = 5 * time.Minute
+	maxCeremoniesPerClient = 20
 )
 
 // The ceremonies' purposes, which a ceremony is only finished for.
@@ -45,7 +48,7 @@ var (
 	errPasskeyFailed  = &apiError{http.StatusUnauthorized, "that passkey didn't work; try again, or use another way to sign in"}
 	errPasskeyCloned  = &apiError{http.StatusUnauthorized, "that passkey may have been copied, so it can't sign in; use another way to sign in, then remove it"}
 	errCeremonyGone   = &apiError{http.StatusBadRequest, "that took too long; try again"}
-	errCeremoniesFull = &apiError{http.StatusServiceUnavailable, "we're busy right now; try again in a moment"}
+	errCeremoniesFull = &apiError{http.StatusTooManyRequests, "too many passkey attempts at once; try again in a few minutes"}
 )
 
 // webauthnRP is the relying party a request is for: its RP ID (the host it was sent
@@ -204,47 +207,58 @@ type ceremony struct {
 	expires time.Time
 }
 
-// ceremonyStore holds ceremonies by a random ID. It's safe for concurrent use; the zero
-// value is empty and ready.
-type ceremonyStore struct {
-	mu sync.Mutex
-	m  map[string]ceremony
+// fits says whether c may finish as a ceremony for purpose, user userID ("" for a
+// sign-in) and relying party rpID at now: it's for all three and hasn't expired.
+func (c ceremony) fits(purpose, userID, rpID string, now time.Time) bool {
+	return c.purpose == purpose && c.userID == userID && c.rpID == rpID && now.Before(c.expires)
 }
 
-// put stores c, forgetting expired ones first, and returns its ID; it refuses with
-// errCeremoniesFull when maxCeremonies are in progress.
-func (cs *ceremonyStore) put(c ceremony, now time.Time) (string, error) {
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-	if cs.m == nil {
-		cs.m = map[string]ceremony{}
+// perClientCap is how many of something one client at ip may hold at once, given what
+// one client that can be told apart may: ten times that for the shared address of
+// clients that can't (sharedAddress).
+func perClientCap(ip string, one int) int {
+	if sharedAddress(ip) {
+		return 10 * one
 	}
-	for id, old := range cs.m {
-		if now.After(old.expires) {
-			delete(cs.m, id)
-		}
+	return one
+}
+
+// putCeremony stores c, begun by the client at ip, until it expires, and returns its ID
+// (a secret only its browser gets; its hash is stored). It refuses with
+// errCeremoniesFull when that client has its share in progress (perClientCap).
+func (s *server) putCeremony(ctx context.Context, c ceremony, ip string) (string, error) {
+	data, err := json.Marshal(c.data)
+	if err != nil {
+		return "", err
 	}
-	if len(cs.m) >= maxCeremonies {
+	id, hash := newSecret("cer_")
+	client := clientKey(ip)
+	tag, err := s.db.Exec(ctx, `INSERT INTO passkey_ceremonies (id_hash, purpose, user_id, rp_id, data, client, expires_at)
+		SELECT $1, $2, $3, $4, $5, $6, $7
+		WHERE (SELECT count(*) FROM passkey_ceremonies WHERE client = $6 AND expires_at > now()) < $8`,
+		hash, c.purpose, c.userID, c.rpID, data, client, time.Now().Add(ceremonyLifetime), perClientCap(ip, maxCeremoniesPerClient))
+	if err == nil && tag.RowsAffected() == 0 {
 		return "", errCeremoniesFull
 	}
-	id, _ := newSecret("cer_")
-	c.expires = now.Add(ceremonyLifetime)
-	cs.m[id] = c
-	return id, nil
+	return id, err
 }
 
-// take returns the ceremony with this ID, once, if it's for purpose, user userID (""
-// for a sign-in) and relying party rpID, and hasn't expired; otherwise errCeremonyGone.
-// It's gone after either way.
-func (cs *ceremonyStore) take(id, purpose, userID, rpID string, now time.Time) (webauthn.SessionData, error) {
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-	c, ok := cs.m[id]
-	delete(cs.m, id)
-	if !ok || c.purpose != purpose || c.userID != userID || c.rpID != rpID || now.After(c.expires) {
+// takeCeremony returns the ceremony with this ID, once, if it fits purpose, user userID
+// ("" for a sign-in) and relying party rpID; otherwise errCeremonyGone. It's gone after
+// either way.
+func (s *server) takeCeremony(ctx context.Context, id, purpose, userID, rpID string) (webauthn.SessionData, error) {
+	var c ceremony
+	var data []byte
+	err := s.db.QueryRow(ctx, `DELETE FROM passkey_ceremonies WHERE id_hash = $1 RETURNING purpose, user_id, rp_id, data, expires_at`,
+		hashSecret(id)).Scan(&c.purpose, &c.userID, &c.rpID, &data, &c.expires)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !c.fits(purpose, userID, rpID, time.Now()) {
 		return webauthn.SessionData{}, errCeremonyGone
 	}
-	return c.data, nil
+	if err != nil {
+		return webauthn.SessionData{}, err
+	}
+	err = json.Unmarshal(data, &c.data)
+	return c.data, err
 }
 
 // passkeyColumns are the columns a webauthn.Credential is read from (scanPasskey).
@@ -274,18 +288,29 @@ func (s *server) passkeysFor(ctx context.Context, u User, rpID string) (passkeyU
 	return passkeyUser{user: u, creds: creds}, err
 }
 
-// savePasskey stores a new passkey for u at relying party rpID, named name.
-func (s *server) savePasskey(ctx context.Context, u User, rpID, name string, c *webauthn.Credential) error {
+// savePasskey stores a new passkey for u at relying party rpID, named name, if a factor
+// may be added to u now (mayAddFactor: enrolling is the pending sign-in enrolling the
+// account's first factor, or nil from the account page), and emails the owner.
+func (s *server) savePasskey(ctx context.Context, u User, rpID, name string, c *webauthn.Credential, enrolling *pendingSignIn) error {
 	transports := make([]string, 0, len(c.Transport))
 	for _, t := range c.Transport {
 		transports = append(transports, string(t))
 	}
-	_, err := s.db.Exec(ctx, `INSERT INTO passkeys (id, user_id, name, rp_id, credential_id, public_key, sign_count, transports, aaguid,
-		backup_eligible, backup_state, attestation_type) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-		"pk_"+newID(), u.ID, factorName(name, "Passkey"), rpID, c.ID, c.PublicKey, int64(c.Authenticator.SignCount), transports,
-		c.Authenticator.AAGUID, c.Flags.BackupEligible, c.Flags.BackupState, c.AttestationType)
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if err := mayAddFactor(ctx, tx, u, enrolling); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO passkeys (id, user_id, name, rp_id, credential_id, public_key, sign_count, transports, aaguid,
+			backup_eligible, backup_state, attestation_type) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+			"pk_"+newID(), u.ID, factorName(name, "Passkey"), rpID, c.ID, c.PublicKey, int64(c.Authenticator.SignCount), transports,
+			c.Authenticator.AAGUID, c.Flags.BackupEligible, c.Flags.BackupState, c.AttestationType)
+		return err
+	})
 	if uniqueViolation(err, "passkeys_credential_id_key") {
 		return conflictf("that passkey is already registered")
+	}
+	if err == nil {
+		s.notifyAccount(u, addedNotice(enrolling))
 	}
 	return err
 }

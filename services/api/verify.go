@@ -10,7 +10,10 @@
 //
 // Whoever made an account isn't necessarily who owns its address: someone can sign up
 // with another person's email before they do. So a link confirms plainly only for
-// someone signed in as its account. Anyone else who opens it (the address's owner) must
+// someone signed in as its account, or partway signed in: a pending sign-in of its
+// account in the same browser (or, through the API, with its challenge), which had the
+// password and now the link, and so has proved the address for enrolling a first
+// second factor (email_codes.go). Anyone else who opens it (the address's owner) must
 // choose a new password, and confirming then signs the account out everywhere, so a
 // stranger who made it loses it (confirmRule). It also takes the account out of every
 // workspace it's in, since whoever made it built or joined them, and gives the owner an
@@ -121,7 +124,7 @@ func (s *server) resendVerification(r *http.Request, u User) error {
 	if u.EmailVerified {
 		return nil
 	}
-	if err := s.mayEmail(r.Context(), clientIP(r), u.Email); err != nil {
+	if err := s.mayEmailAccount(r.Context(), clientIP(r), u.Email, u.ID); err != nil {
 		return err
 	}
 	return s.sendVerification(r.Context(), u)
@@ -306,16 +309,62 @@ func (s *server) signedInAs(r *http.Request, dashboard bool) string {
 	return ""
 }
 
-// handleVerifyEmail takes {"token", "password"?} (the token or the link) and confirms
-// its account's address. Without the account's API token, it takes a new password and
-// signs the account out everywhere (confirmRule).
+// confirmer is who uses a confirmation link from request r: the account it's signed in
+// as (signedInAs), or else the account of the pending sign-in it carries (the
+// browser's cookie on a dashboard route, challenge on an API one), with that sign-in's
+// hash; or nobody.
+func (s *server) confirmer(r *http.Request, dashboard bool, challenge string) (userID, pending string) {
+	if id := s.signedInAs(r, dashboard); id != "" {
+		return id, ""
+	}
+	if dashboard {
+		if c, err := s.pendingCredential(r); err == nil {
+			return c.User.ID, c.PendingHash
+		}
+		return "", ""
+	}
+	if p, err := s.pendingChallenge(r.Context(), challenge); challenge != "" && err == nil {
+		return p.User.ID, p.Hash
+	}
+	return "", ""
+}
+
+// provedByLink records that pending sign-in pending (a hash, or "" for none) proved its
+// account's address by using a confirmation link that didn't recover the account. A
+// sign-in that ended meanwhile is no error: the address is confirmed all the same.
+func (s *server) provedByLink(r *http.Request, pending string, recovered bool) error {
+	if pending == "" || recovered {
+		return nil
+	}
+	if err := proveEmail(r.Context(), s.db, pending); err != errChallengeGone {
+		return err
+	}
+	return nil
+}
+
+// verifyRequest confirms an address: the link's token (or the whole link), a new
+// password when confirming without being its account (confirmRule), and the challenge
+// of the account's pending sign-in, if any, which confirming proves the address for.
+type verifyRequest struct {
+	Token     string `json:"token"`
+	Password  string `json:"password,omitempty"`
+	Challenge string `json:"challenge,omitempty"`
+}
+
+// handleVerifyEmail takes a verifyRequest and confirms the link's account's address.
+// Without the account's API token or the challenge of its pending sign-in, it takes a
+// new password and signs the account out everywhere (confirmRule).
 func (s *server) handleVerifyEmail(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Token, Password string }
+	var req verifyRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, err)
 		return
 	}
-	u, recovered, err := s.confirmEmail(r.Context(), req.Token, confirmation{SignedInAs: s.signedInAs(r, false), NewPassword: req.Password})
+	me, pending := s.confirmer(r, false, req.Challenge)
+	u, recovered, err := s.confirmEmail(r.Context(), req.Token, confirmation{SignedInAs: me, NewPassword: req.Password})
+	if err == nil {
+		err = s.provedByLink(r, pending, recovered)
+	}
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -358,7 +407,8 @@ func (s *server) pageVerify(w http.ResponseWriter, r *http.Request) {
 		pageErr(w, err)
 		return
 	}
-	s.renderVerify(w, r.PathValue("token"), u, s.signedInAs(r, true) == u.ID, "")
+	me, _ := s.confirmer(r, true, "")
+	s.renderVerify(w, r.PathValue("token"), u, me == u.ID, "")
 }
 
 // renderVerify draws a confirmation link's page for account u; mine says the browser
@@ -368,13 +418,19 @@ func (s *server) renderVerify(w http.ResponseWriter, token string, u User, mine 
 		"Err": errMsg, "SignIn": "/login?" + url.Values{"next": {verifyLinkPath + token}}.Encode()})
 }
 
-// actionVerify uses a confirmation link from its page. Someone not signed in as its
-// account chooses a new password, goes on to sign in with it (enrolling a second factor:
-// recovering the account removed its old ones), and the account's other sessions and
-// tokens end; a refused password shows the form again.
+// actionVerify uses a confirmation link from its page. A browser partway signed in to
+// its account goes on to enroll its first second factor. Someone not signed in as its
+// account chooses a new password, goes on to sign in with it (enrolling a second factor,
+// with no emailed code since the link came from the address: recovering the account
+// removed its old ones), and the account's other sessions and tokens end; a refused
+// password shows the form again.
 func (s *server) actionVerify(w http.ResponseWriter, r *http.Request) {
-	token, me := r.PathValue("token"), s.signedInAs(r, true)
+	token := r.PathValue("token")
+	me, pending := s.confirmer(r, true, "")
 	u, recovered, err := s.confirmEmail(r.Context(), token, confirmation{SignedInAs: me, NewPassword: r.FormValue("password")})
+	if err == nil {
+		err = s.provedByLink(r, pending, recovered)
+	}
 	var ae *apiError
 	if errors.As(err, &ae) && (ae == errConfirmNeedsPassword || ae.status == http.StatusBadRequest) {
 		if u, lerr := s.linkAccount(r.Context(), token); lerr == nil {
@@ -389,8 +445,11 @@ func (s *server) actionVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	s.auditAs(r, u, "", "account.email_verified", u.Email, http.StatusOK, map[string]any{"recovered": recovered})
 	to := "/"
+	if pending != "" {
+		to = "/login/enroll"
+	}
 	if recovered {
-		if to, err = s.startPending(w, r, u, viaPassword, "/"); err != nil {
+		if to, err = s.startPending(w, r, u, viaPassword, "/", true); err != nil {
 			pageErr(w, err)
 			return
 		}

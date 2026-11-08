@@ -18,7 +18,8 @@
 // (createUser), and its confirmation emails are counted together, so the variants can't
 // be used to make accounts, or send confirmation emails, in bulk. The window is short so
 // that someone making unconfirmed variants of an address can't keep its owner from
-// signing up for long.
+// signing up for long, and each account keeps a share of confirmation emails of its own
+// that the variants can't use up (verify_limits.go).
 
 package main
 

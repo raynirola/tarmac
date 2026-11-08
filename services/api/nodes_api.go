@@ -58,10 +58,11 @@ func (s *server) needOperator(ctx context.Context) error {
 }
 
 // operatorRequest says r, on a public route, is signed in as one of the platform's
-// operators. Any credential counts, a read-only token too: it only lets them read more.
+// operators. Any full credential counts, a read-only token too (it only lets them read
+// more), but not a sign-in still waiting for its second factor.
 func (s *server) operatorRequest(r *http.Request) bool {
 	c, err := s.credentialFor(r)
-	if err != nil {
+	if err != nil || c.Pending {
 		return false
 	}
 	return s.needOperator(context.WithValue(r.Context(), principalKey, principal{User: c.User})) == nil

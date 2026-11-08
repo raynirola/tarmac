@@ -24,11 +24,23 @@ type router struct {
 }
 
 // HandleFunc registers h for pattern, wrapped with rate limiting, authentication and auditing, and
-// records the pattern for the OpenAPI document.
+// records the pattern for the OpenAPI document. Responses aren't stored by browsers or
+// proxies (noStore) unless h says otherwise.
 func (rt *router) HandleFunc(pattern string, h http.HandlerFunc) {
 	rt.patterns = append(rt.patterns, pattern)
 	rt.s.apiPatterns = rt.patterns
-	rt.mux.HandleFunc(pattern, rt.s.throttle(pattern, rt.s.protect(pattern, rt.s.audited(pattern, h))))
+	rt.mux.HandleFunc(pattern, noStore(rt.s.throttle(pattern, rt.s.protect(pattern, rt.s.audited(pattern, h)))))
+}
+
+// noStore marks h's responses Cache-Control: no-store before h runs, so even one that
+// writes its status first carries it: pages and answers show API tokens,
+// authenticators' secrets, recovery codes and what one account sees. A handler serving
+// something cacheable (an icon, a script) sets its own.
+func noStore(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		h(w, r)
+	}
 }
 
 // auditActions are readable names for changes, by route; anything missing is logged by

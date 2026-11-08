@@ -1,7 +1,7 @@
 // Tests of two-factor authentication without a database: TOTP against RFC 6238's test
 // vectors, its drift window and replay protection, recovery codes, the pending sign-in's
-// gate (which routes it reaches), challenge and approval expiry, the second-factor
-// limits, the recent sign-in window, and what can be removed.
+// gate (which routes it reaches), challenge expiry, the second-factor limits, the recent
+// sign-in window, what can be removed, and the pages in each of their states.
 
 package main
 
@@ -195,46 +195,6 @@ func TestPendingSignInsExpire(t *testing.T) {
 	}
 }
 
-// TestCLIApprovals checks the browser approval flow: a code approves once, the CLI's
-// poll gets the account once, polls too close together wait, and requests expire.
-func TestCLIApprovals(t *testing.T) {
-	var a cliApprovals
-	now := time.Now()
-	handle, code, err := a.start(now)
-	if err != nil || !regexp.MustCompile(`^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$`).MatchString(code) {
-		t.Fatalf("start: %q, %v", code, err)
-	}
-	if u, err := a.poll(handle, now); u != nil || err != nil {
-		t.Errorf("before approval: %v, %v", u, err)
-	}
-	if err := a.approve("WRNG-CODE", User{ID: "usr_1"}, now); err != errApprovalCode {
-		t.Errorf("a wrong code: %v", err)
-	}
-	if err := a.approve(strings.ToLower(strings.ReplaceAll(code, "-", " ")), User{ID: "usr_1"}, now); err != nil {
-		t.Errorf("approving as typed: %v", err)
-	}
-	if err := a.approve(code, User{ID: "usr_2"}, now); err != errApprovalCode {
-		t.Errorf("approved twice: %v", err)
-	}
-	if u, _ := a.poll(handle, now.Add(time.Second)); u != nil {
-		t.Error("a poll too soon after the last got the token")
-	}
-	if u, err := a.poll(handle, now.Add(cliPollInterval+time.Second)); err != nil || u == nil || u.ID != "usr_1" {
-		t.Errorf("after approval: %v, %v", u, err)
-	}
-	if _, err := a.poll(handle, now.Add(2*cliPollInterval+time.Second)); err != errApprovalGone {
-		t.Errorf("polled again after the token: %v", err)
-	}
-	handle, code, _ = a.start(now)
-	late := now.Add(cliApprovalLifetime + time.Second)
-	if err := a.approve(code, User{ID: "usr_1"}, late); err != errApprovalCode {
-		t.Errorf("approving an expired request: %v", err)
-	}
-	if _, err := a.poll(handle, late); err != errApprovalGone {
-		t.Errorf("polling an expired request: %v", err)
-	}
-}
-
 // TestSecondFactorLimits checks that second-factor attempts are limited per account and
 // client, and per account from everywhere, apart from password attempts; loopback only
 // by the account's ceiling.
@@ -341,7 +301,11 @@ func TestTwoFactorPagesRender(t *testing.T) {
 		{"enroll codes", enrollPage, map[string]any{"Finish": true, "Codes": []string{"aaaa-bbbb-cccc-dddd"}}, "aaaa-bbbb-cccc-dddd"},
 		{"enroll codes shown", enrollPage, map[string]any{"Finish": true}, "shown already"},
 		{"confirm", confirmPage, map[string]any{"Email": "ann@example.com", "HasPassword": true, "PasskeysHere": true, "Next": "/account"}, "Confirm it"},
-		{"CLI approval", cliApprovePage, map[string]any{"Email": "ann@example.com", "Code": "BCDF-GHJK"}, "BCDF-GHJK"},
+		{"enroll code", enrollPage, map[string]any{"Email": "ann@example.com", "NeedCode": true, "Sent": "Sent."}, "We emailed a code to ann@example.com"},
+		{"enroll unconfirmed", enrollPage, map[string]any{"Email": "ann@example.com", "Unconfirmed": true}, "Confirm your email first"},
+		{"CLI approval", cliApprovePage, map[string]any{"Email": "ann@example.com"}, "Type the code"},
+		{"CLI request", cliApprovePage, map[string]any{"Email": "ann@example.com", "Request": map[string]any{"Code": "BCDF-GHJK",
+			"IP": "192.0.2.1", "UserAgent": "tarmac-cli/1", "Age": "just now"}}, "Only approve a code you started yourself"},
 		{"CLI approved", cliApprovePage, map[string]any{"Approved": true}, "Approved"},
 		{"keep GitHub", confirmGitHubPage, map[string]any{"Login": "ann"}, "Keep signing in with GitHub as ann"},
 		{"account", accountPage, map[string]any{"Me": me, "Factors": f, "PasskeysHere": true, "Recent": true, "TOTPSetup": setup,

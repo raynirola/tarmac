@@ -62,7 +62,7 @@ func testServer(t *testing.T) *server {
 	t.Cleanup(func() { vault = prev })
 	return &server{db: db, dataDir: t.TempDir(), appsDomain: "apps.test", dashboardURL: "http://dash.test",
 		keys: keys, mail: mailer{addr: "off"},
-		invites: inviteLimits{PerHour: 20, PerDay: 100}, otherMails: newWindowLimiter(otherMailsPerIP, time.Hour),
+		invites: inviteLimits{PerHour: 20, PerDay: 100}, otherMails: newWindowLimiter(otherMailsPerIP, time.Hour), verifyMails: newWindowLimiter(verifyMailsPerIP, time.Hour),
 		live: newLiveRegistry(), hub: &streamHub{topics: map[string]map[*streamClient]bool{}}}
 }
 

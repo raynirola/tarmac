@@ -160,7 +160,7 @@ func (s *server) finishGitHubLogin(w http.ResponseWriter, r *http.Request, st oa
 	}
 	to := st.next
 	if current == nil {
-		if to, err = s.startPending(w, r, u, viaGitHub, st.next); err != nil {
+		if to, err = s.startPending(w, r, u, viaGitHub, st.next, false); err != nil {
 			pageErr(w, err)
 			return
 		}

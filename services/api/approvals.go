@@ -238,14 +238,18 @@ func cutSuffixInt(s, suffix string) (int, bool) {
 }
 
 // runReaper deletes expired preview environments, old source archives, used or expired
-// password reset links, month-old notification deliveries, week-old GitHub delivery IDs
-// and unfinished GitHub sign-ins, and expires invitations whose sender may no longer
-// send them, every minute. Protected environments are kept.
+// password reset links, what unfinished sign-ins left (reapSignIns), month-old
+// notification deliveries, week-old GitHub delivery IDs and unfinished GitHub sign-ins,
+// and expires invitations whose sender may no longer send them, every minute. Protected
+// environments are kept.
 func (s *server) runReaper() {
 	for range time.Tick(time.Minute) {
 		ctx := context.Background()
 		s.expireSources(ctx)
 		s.db.Exec(ctx, `DELETE FROM password_resets WHERE expires_at < now() - interval '1 day'`)
+		if err := reapSignIns(ctx, s.db); err != nil {
+			slog.Error("reaping sign-ins", "err", err)
+		}
 		s.db.Exec(ctx, `DELETE FROM notification_deliveries WHERE at < now() - interval '30 days'`)
 		s.db.Exec(ctx, `DELETE FROM github_deliveries WHERE received_at < now() - interval '7 days'`)
 		s.expireOAuthStates()

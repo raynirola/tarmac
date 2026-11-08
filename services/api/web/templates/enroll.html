@@ -11,6 +11,17 @@
 <form method="post" action="/login/enroll/totp/confirm"><input type="hidden" name="device" value="{{.Setup.ID}}">
   <label>Code<input name="code" autocomplete="one-time-code" inputmode="numeric" required autofocus></label>
   <button class="primary">Turn on</button></form>
+{{else if .Unconfirmed}}<h1>Confirm your email first</h1>
+<p>Before you set up two-factor authentication, confirm that {{.Email}} is yours: open the link we emailed there in this browser, then come back.</p>
+{{if .Sent}}<p class="flash">{{.Sent}}</p>{{end}}{{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+<form method="post" action="/login/enroll/resend"><button>Send a new link</button></form>
+{{else if .NeedCode}}<h1>Check your email</h1>
+<p>We emailed a code to {{.Email}}. Enter it to set up two-factor authentication: it shows the account is yours, not only its password.</p>
+{{if .Sent}}<p class="flash">{{.Sent}}</p>{{end}}{{if .Err}}<p class="err">{{.Err}}</p>{{end}}
+<form method="post" action="/login/enroll/email">
+  <label>Code<input name="code" autocomplete="one-time-code" inputmode="numeric" required autofocus></label>
+  <button class="primary">Continue</button></form>
+<form method="post" action="/login/enroll/resend"><p class="muted">No email? <button class="link">Send a new code</button></p></form>
 {{else}}<h1>Set up two-factor authentication</h1>
 <p>Every tarmac account signs in with a second step. Choose one for {{.Email}}; you can add more later.</p>
 {{if .Err}}<p class="err">{{.Err}}</p>{{end}}
