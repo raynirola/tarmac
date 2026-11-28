@@ -65,8 +65,11 @@ func (r *shellRun) wait(t *testing.T, d time.Duration) {
 }
 
 // TestShellClientGoes checks a session ends when its client closes the connection.
+// The command execs sleep so that, like docker exec, it is one process: a sh that forks
+// it (dash, on Linux) leaves sleep holding the output when sh is killed, and the
+// session then waits out WaitDelay (shellNoteTimeout) instead of ending.
 func TestShellClientGoes(t *testing.T) {
-	r := startShell(t, "sleep 30", false)
+	r := startShell(t, "exec sleep 30", false)
 	time.Sleep(100 * time.Millisecond)
 	r.client.Close()
 	r.wait(t, 5*time.Second)
